@@ -1,0 +1,46 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Options;
+using Microsoft.Extensions.Options;
+
+namespace EndpointDlp.Agent.Services;
+
+// Talks only to the Express manager API -- never to Supabase directly.
+public class ManagerApiClient
+{
+    private readonly HttpClient _http;
+    private readonly IOptionsMonitor<AgentOptions> _options;
+
+    public ManagerApiClient(HttpClient http, IOptionsMonitor<AgentOptions> options)
+    {
+        _http = http;
+        _options = options;
+    }
+
+    private string BaseUrl => _options.CurrentValue.ManagerBaseUrl.TrimEnd('/');
+
+    public async Task<RegisterResponse> RegisterAsync(RegisterRequest request, CancellationToken ct)
+    {
+        using var response = await _http.PostAsJsonAsync($"{BaseUrl}/api/agents/register", request, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<RegisterResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty register response.");
+    }
+
+    public async Task<HeartbeatResponse> HeartbeatAsync(string apiToken, HeartbeatRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/heartbeat")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<HeartbeatResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty heartbeat response.");
+    }
+}

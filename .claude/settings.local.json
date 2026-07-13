@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm --version)",
+      "Bash(dotnet --version)",
+      "Bash(npm create *)",
+      "Bash(npm install *)",
+      "Bash(rm -f App.css assets/react.svg assets/vite.svg assets/hero.png)",
+      "Bash(rmdir assets *)",
+      "Bash(cp .env.example .env)",
+      "Bash(npx vite *)",
+      "PowerShell(winget *)",
+      "Bash(timeout 3 node src/index.js)",
+      "PowerShell($env:PATH += \";$env:ProgramFiles\\\\dotnet\"; dotnet --version)",
+      "Bash(kill %1)",
+      "Read(//tmp/**)",
+      "Bash(jobs -l)",
+      "Bash(rm -f \"/d/AegisDLP/manager/server/.env\" /tmp/server.log)",
+      "Bash(rm -rf \"/d/AegisDLP/agent/bin\" \"/d/AegisDLP/agent/obj\")",
+      "Bash(curl -s http://localhost:4000/health)",
+      "Bash(curl -s http://localhost:4000/api/endpoints)",
+      "Bash(curl -s http://localhost:5173/)",
+      "PowerShell(Test-Path *)",
+      "PowerShell(Get-Content *)"
+    ]
+  }
+}
