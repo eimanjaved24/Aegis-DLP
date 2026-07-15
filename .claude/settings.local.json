@@ -33,7 +33,9 @@
       "Bash(node -c src/lib/policyResolver.js)",
       "Bash(node -c src/index.js)",
       "Bash(npm run *)",
-      "Bash(dotnet build *)"
+      "Bash(dotnet build *)",
+      "Bash(dotnet clean *)",
+      "PowerShell(Out-Null *)"
     ]
   }
 }

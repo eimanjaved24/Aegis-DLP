@@ -24,6 +24,7 @@ builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent
 builder.Services.AddHttpClient<ManagerApiClient>();
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
+builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<PolicyWorker>();
 

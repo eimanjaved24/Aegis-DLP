@@ -5,14 +5,15 @@ Started as "Milestone 1: Agent Registration" -- a Windows agent securely
 registers with a central Manager and shows up (live) in an admin console.
 Since then: endpoint management (add/remove/rename/group/search via
 enrollment codes), admin authentication (Supabase Auth, roles, MFA, login
-history), and now a **policy pipeline**: admins can define policies in the
-console, the agent polls for and locally caches the ones that apply to it,
-and the console shows per-endpoint sync status. This is still a pipeline,
-not real enforcement -- the one policy type that exists so far
-(`block_usb_storage`) makes the agent *log* what it would do, not actually
-block a USB device. Real per-channel enforcement (USB, clipboard, printing,
-browser upload, etc.), sensitive data discovery, incident management,
-alerts, and reports all come in later milestones.
+history), a policy pipeline (admins define policies in the console, the
+agent polls for and locally caches the ones that apply to it, the console
+shows per-endpoint sync status), and now the project's **first real DLP
+control**: `block_usb_storage` actually disables USB mass storage on the
+endpoint, not just logs what it would do. See "Policies" below for how it
+works and its documented limitations. Every other enforcement channel
+(clipboard, printing, browser upload, etc.), sensitive data discovery,
+incident management, alerts, and reports all come in later milestones, each
+following the same `IUsbEnforcer`-style pattern established here.
 
 ## Architecture
 
@@ -122,10 +123,11 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   *resolved* policy set for the calling endpoint: one effective policy per
   `type`, after applying "most specific target wins" (device beats group
   beats all; ties break on most recently updated) -- see "Policies" below.
-- `POST /api/agents/policy/ack` -- agent calls after applying a changed
-  policy set, with `Authorization: Bearer <token>`. Records
-  `policy_acknowledgments` rows the console uses for sync-status. Rejects
-  (`409`) any `policy_ids` entry that isn't currently the effective
+- `POST /api/agents/policy/ack` -- agent calls after a changed policy set
+  has been **successfully enforced** (not merely fetched -- see "USB
+  storage enforcement" below), with `Authorization: Bearer <token>`.
+  Records `policy_acknowledgments` rows the console uses for sync-status.
+  Rejects (`409`) any `policy_ids` entry that isn't currently the effective
   (resolution-winning) policy for that endpoint -- acking an overridden
   policy would make sync-status lie about what's actually in effect.
 - `GET /api/endpoints` -- debug/passthrough list (the frontend normally
@@ -266,13 +268,77 @@ returns this resolved, de-duplicated set (one policy per type) -- the agent
 never has to do its own conflict resolution. This resolution logic lives in
 `manager/server/src/lib/policyResolver.js`.
 
+### USB storage enforcement (`block_usb_storage`)
+
+This is the first policy type with **real enforcement** behind it (everything
+above -- targeting, resolution, sync status -- was already real; only the
+"apply" step used to be a log line). Implementation:
+`agent/Services/IUsbEnforcer.cs` (the abstraction; future channels --
+clipboard, printing, etc. -- get their own implementation of the same
+shape) and `agent/Services/WindowsUsbStorageEnforcer.cs` (the mechanism).
+
+**Mechanism chosen: toggling the USBSTOR driver's registry `Start` value**
+(`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR\Start`, `4` = disabled,
+`3` = demand-start/Windows' own default), the same approach documented in
+Microsoft's own USB-storage-disabling guidance and used by most endpoint
+tools that predate Group Policy's device-installation-restriction feature.
+It was chosen over the alternative (active device-installation-restriction
+policy + device-class management) for being simpler and far better
+documented -- lower risk of a subtle scoping mistake for a first
+enforcement milestone. Two layers:
+
+1. **Registry write (authoritative)** -- what `Block()`/`Unblock()` actually
+   succeed or fail on. Read by the OS at every device arrival *and* at
+   boot, so a block survives a reboot on its own with no agent action
+   needed -- though the agent still explicitly re-applies it on every
+   service start anyway (see "startup reconciliation" below), as
+   defense-in-depth against drift, not because the registry value would
+   otherwise be lost.
+   **Limitation**: this layer alone only ever affects *future* device
+   arrivals -- the driver only (re)consults its `Start` value when a
+   device is (re)enumerated, so a USB drive already plugged in and already
+   working when a block is applied keeps working until it's unplugged and
+   replugged.
+2. **Best-effort live device-instance disable** -- closes the gap above.
+   Uses `CM_Disable_DevNode`/`CM_Enable_DevNode` (the same Win32 calls
+   Device Manager's "Disable device" button uses) against every
+   currently-connected device instance enumerated under `USBSTOR`, so a
+   drive already plugged in gets disabled immediately too, not just on
+   replug. This layer is opportunistic: if it fails for some reason, the
+   registry-level block above still holds for every future insertion --
+   `Block()` only reports failure if the registry write itself fails (e.g.
+   a permissions problem), never because this best-effort layer couldn't
+   reach a specific already-connected device.
+
+**Startup reconciliation**: on every service start, `PolicyWorker` reloads
+the last cached policy (`%ProgramData%\EndpointDLP\policy.json`) and
+immediately re-applies it via `IUsbEnforcer`, before the first poll --
+this is what makes a block (or unblock) survive a reboot/service restart,
+not just a live policy change.
+
+**Failure handling**: if `Block()`/`Unblock()` reports failure (the
+registry write itself failed -- e.g. a permissions problem), the agent
+logs it clearly at `Error` level and does **not** save the new policy as
+applied or ack it to the manager. The unchanged `resolved_hash` means the
+very next poll cycle retries automatically; sync status correctly keeps
+showing the endpoint as not synced the whole time, instead of the console
+being told enforcement succeeded when it didn't.
+
+**Uninstall**: `uninstall.ps1` unblocks USB storage (registry `Start` back
+to `3`, plus re-enabling any device instances it had disabled) *before*
+stopping and removing the service, and does this unconditionally -- even
+if the service is already stopped/broken -- so a machine is never left
+with USB storage disabled once nothing is managing it anymore.
+
 ### Sync status
 
 Every resolved policy set has a `resolved_hash` (a hash over the effective
-set). When the agent applies a changed set, it acks the policy ids it
-applied along with that hash. The console compares the endpoint's most
-recent ack hash against the *current* resolved hash for that endpoint to
-classify each endpoint as:
+set). The agent only acks a policy set -- and only saves it as its local
+"applied" cache -- **after real enforcement for it has actually succeeded**
+(see "Failure handling" above); a failed enforcement action is never
+reported as synced. The console compares the endpoint's most recent ack
+hash against the *current* resolved hash for that endpoint to classify each
+endpoint as:
 
 - **Synced** -- last ack matches the current resolved policy set.
 - **Pending** -- the endpoint has acked before, but something changed since
@@ -293,23 +359,57 @@ endpoint), or on the **Policies** page's "View sync status" per policy
 (per-endpoint breakdown for that policy's own target set, e.g. "3/5
 endpoints synced").
 
-### Verifying sync via agent logs
+### Verifying it's working
 
-`%ProgramData%\EndpointDLP\logs\agent.log` (or the console window if
-running via `dotnet run`) logs every policy change the agent applies,
-prefixed `[POLICY]`:
+**Via agent logs** (`%ProgramData%\EndpointDLP\logs\agent.log`, or the
+console window if running via `dotnet run`) -- every enforcement action is
+logged, prefixed `[POLICY]`, including no-ops and failures, not just
+"policy received":
 
 ```
-[POLICY] block_usb_storage = True -- USB storage would now be blocked.
+[POLICY] block_usb_storage = True. USBSTOR driver Start value 3 -> 4. 1/1 currently-connected USB mass-storage device instance(s) disabled live.
+[POLICY] block_usb_storage = False. USBSTOR driver Start value 4 -> 3. No USB mass-storage devices currently connected (nothing to enable).
 ```
 
 On startup, before its first successful fetch, it logs that it's running
 with a safe baseline (no restrictions). If it has a cached policy from a
-previous run, it re-logs that cached state immediately on startup too, so
-you can confirm what's actually enforced even before the manager is
-reachable. If a poll cycle fails (manager unreachable), it logs a warning
-naming the `resolved_hash` it's still enforcing from cache -- it never
-silently reverts to "no restrictions" just because the manager is down.
+previous run, it immediately reconciles (re-applies) that cached state on
+startup too -- log line starts with "Reconciling USB enforcement with last
+cached policy on startup" -- so a reboot or service restart doesn't
+silently drop an active block. If a poll cycle fails (manager unreachable),
+it logs a warning naming the `resolved_hash` it's still enforcing from
+cache -- it never silently reverts to "no restrictions" just because the
+manager is down. If enforcement itself fails, you'll see an `Error`-level
+`[POLICY] Failed to apply block_usb_storage = ...` line with the reason
+(e.g. a permissions problem writing the registry).
+
+**Live, on a VM or test machine you're comfortable with USB storage being
+disabled on** -- this is real enforcement, not a simulation, so this repo
+can't verify it for you beyond the build. A full pass:
+
+1. Install the agent on a test VM (see below) and confirm it registers.
+2. Plug in a USB flash drive; confirm it's usable (shows up in File
+   Explorer) before any policy is applied.
+3. In the console's **Policies** page, create a `block_usb_storage` policy
+   targeting that endpoint (or its group, or "All endpoints"), enabled.
+4. Within one policy poll interval (60s by default), confirm in
+   `agent.log` that it applied the block, and that the already-inserted
+   drive from step 2 stopped working (may require unplug/replug for that
+   *specific already-connected* drive -- see the live-disable limitation
+   above; a newly-plugged-in drive after this point should be blocked
+   immediately with no replug needed).
+5. Confirm the **Endpoints** page's "Policy Sync" column and the
+   **Policies** page's sync-status view both show "Synced" for that
+   endpoint.
+6. Disable the policy (or delete it) and confirm within one poll interval
+   that USB storage works again (plug in a drive after the unblock is
+   logged -- it should just work).
+7. Reboot the test VM with the policy enabled; confirm the block is still
+   in effect immediately after boot (this is the startup-reconciliation
+   path, not a live poll).
+8. Run `uninstall.ps1` while a block is active; confirm the console output
+   shows USB storage being unblocked, and confirm a drive works again
+   afterward.
 
 ## 6. Install/run the agent
 
@@ -381,11 +481,15 @@ Precedence (highest wins), all standard .NET configuration providers:
    -- a different loop/interval than heartbeat on purpose, so one never
    delays the other), calls `GET /api/agents/policy` with the same bearer
    token, compares the result against the local cache
-   (`%ProgramData%\EndpointDLP\policy.json`), and if it changed: saves the
-   new cache, logs what it would now enforce (`[POLICY] ...`), and calls
-   `POST /api/agents/policy/ack`. If the manager is unreachable, it keeps
-   enforcing (logging) whatever's in the cache -- it does not fail open to
-   "no restrictions". Before any policy has ever been fetched, the safe
+   (`%ProgramData%\EndpointDLP\policy.json`), and if it changed: applies
+   real enforcement via `IUsbEnforcer` (see "USB storage enforcement"
+   above), and only on success saves the new cache and calls
+   `POST /api/agents/policy/ack` -- a failed enforcement action is logged
+   at `Error` level and never reported to the manager as applied. On every
+   service start (covers reboot), it re-applies the last cached policy
+   immediately, before the first poll. If the manager is unreachable, it
+   keeps enforcing whatever's in the cache -- it does not fail open to "no
+   restrictions". Before any policy has ever been fetched, the safe
    baseline is no restrictions. See "Policies" above for the full picture.
 6. Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet --
    fine for this milestone, revisit later).
@@ -402,13 +506,15 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 
 ## Out of scope for this milestone
 
-Real enforcement for any channel (USB blocking, clipboard/file/print
-monitoring, browser upload detection -- `block_usb_storage` today only logs
-what it would do), sensitive data discovery, incident management, alerts,
-reports, remote actions, agent auto-update, self-protection/tamper
-resistance, and integrations. Also out of scope for the policy pipeline
-specifically: any policy `type` beyond `block_usb_storage` (each
-enforcement channel adds its own type in its own later milestone). Also
+Enforcement for any channel other than USB mass storage (Bluetooth,
+printer, clipboard, screenshot, email, browser upload, cloud storage, FTP,
+network-share blocking -- each is a separate future milestone, adding its
+own policy `type` and its own `IUsbEnforcer`-style enforcer implementation),
+device allowlisting by vendor/device ID, incident records/alerts for block
+events (the local `[POLICY]` logging done here is what will feed the
+Incident Management milestone later, but no incident records exist yet),
+sensitive data discovery, alerts, reports, remote actions, agent
+auto-update, self-protection/tamper resistance, and integrations. Also
 explicitly out of scope for the user-management milestone specifically:
 user deletion/deactivation (Supabase Auth user deletion has more edge cases
 -- follow-up), SSO/OAuth providers, session timeout policies, and audit

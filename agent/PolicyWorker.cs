@@ -13,14 +13,17 @@ namespace EndpointDlp.Agent;
 // fresh token after Worker re-registers post-401, instead of needing to
 // coordinate directly with that loop.
 //
-// This is a *pipeline* milestone: "applying" block_usb_storage means
-// logging what would happen, not actually blocking a device.
+// This is the first *real* enforcement milestone: block_usb_storage
+// actually disables USB mass storage via IUsbEnforcer (see
+// WindowsUsbStorageEnforcer for the mechanism and its documented
+// limitations), not just a log line.
 public class PolicyWorker : BackgroundService
 {
     private readonly ILogger<PolicyWorker> _logger;
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly PolicyStore _policyStore;
+    private readonly IUsbEnforcer _usbEnforcer;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -28,12 +31,14 @@ public class PolicyWorker : BackgroundService
         ManagerApiClient api,
         ConfigStore configStore,
         PolicyStore policyStore,
+        IUsbEnforcer usbEnforcer,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
         _api = api;
         _configStore = configStore;
         _policyStore = policyStore;
+        _usbEnforcer = usbEnforcer;
         _options = options;
     }
 
@@ -47,8 +52,17 @@ public class PolicyWorker : BackgroundService
         }
         else
         {
-            _logger.LogInformation("Loaded cached policy from last successful sync. Re-asserting it now.");
-            LogEffectivePolicies(cached);
+            // Covers the reboot/service-restart case: the registry-level
+            // USB block is itself persistent across reboot, but we
+            // explicitly re-assert here anyway as defense-in-depth against
+            // drift (e.g. something else touched the driver state, or the
+            // live already-connected-device disable needs re-running for a
+            // device that was replugged while the service was stopped).
+            _logger.LogInformation(
+                "Reconciling USB enforcement with last cached policy on startup (resolved_hash={Hash}). Current driver state: blocked={CurrentlyBlocked}.",
+                cached.ResolvedHash,
+                _usbEnforcer.IsCurrentlyBlocked());
+            ApplyEffectivePolicies(cached);
         }
 
         while (!stoppingToken.IsCancellationRequested)
@@ -103,10 +117,14 @@ public class PolicyWorker : BackgroundService
 
     // Fetches the current resolved policy set. If it's unchanged from what's
     // already cached (same resolved_hash), there's nothing to re-apply or
-    // re-ack. Otherwise saves the new set locally, logs the effective
-    // enforcement state, and acks it so the console's sync-status view
-    // reflects that this endpoint is up to date.
-    private async Task<PolicyResponse> PollOnceAsync(AgentIdentity identity, PolicyResponse? cached, CancellationToken ct)
+    // re-ack. Otherwise applies real enforcement; only on success does it
+    // save the new cache and ack -- a failed enforcement action must never
+    // be reported to the manager as applied (sync-status would lie about
+    // what's actually in effect on the machine), so on failure this
+    // deliberately returns the *old* cached value unchanged, which makes
+    // the resolved_hash comparison above keep retrying every subsequent
+    // poll cycle until it succeeds.
+    private async Task<PolicyResponse?> PollOnceAsync(AgentIdentity identity, PolicyResponse? cached, CancellationToken ct)
     {
         var response = await _api.GetPolicyAsync(identity.ApiToken, ct);
 
@@ -115,9 +133,20 @@ public class PolicyWorker : BackgroundService
             return cached;
         }
 
-        _policyStore.Save(response);
         _logger.LogInformation("Policy set changed (resolved_hash={Hash}). Applying.", response.ResolvedHash);
-        LogEffectivePolicies(response);
+        var applied = ApplyEffectivePolicies(response);
+
+        if (!applied)
+        {
+            _logger.LogError(
+                "Enforcement failed for the new policy set (resolved_hash={Hash}) -- NOT saving it as applied and NOT " +
+                "acknowledging it to the manager. Sync-status will correctly keep showing this endpoint as not synced " +
+                "until enforcement succeeds; will retry next poll cycle.",
+                response.ResolvedHash);
+            return cached;
+        }
+
+        _policyStore.Save(response);
 
         await _api.AckPolicyAsync(
             identity.ApiToken,
@@ -127,32 +156,52 @@ public class PolicyWorker : BackgroundService
         return response;
     }
 
-    private void LogEffectivePolicies(PolicyResponse policy)
+    // Applies real enforcement for every policy type this agent knows how
+    // to enforce (today: block_usb_storage only) and logs every action
+    // taken -- including no-ops ("already in that state") and failures, not
+    // just "policy received". Returns false if any enforcement action
+    // failed, so the caller can withhold the ack.
+    private bool ApplyEffectivePolicies(PolicyResponse policy)
     {
         if (policy.Policies.Count == 0)
         {
             _logger.LogInformation("[POLICY] No policies currently apply to this endpoint.");
-            return;
+        }
+
+        var usbItem = policy.Policies.Find(p => p.Type == "block_usb_storage");
+        var shouldBlock = usbItem?.Enabled ?? false;
+
+        var result = shouldBlock ? _usbEnforcer.Block() : _usbEnforcer.Unblock();
+
+        if (result.Success)
+        {
+            _logger.LogInformation(
+                "[POLICY] block_usb_storage = {ShouldBlock}. {Detail}",
+                shouldBlock,
+                result.Detail);
+        }
+        else
+        {
+            _logger.LogError(
+                "[POLICY] Failed to apply block_usb_storage = {ShouldBlock}: {Detail}",
+                shouldBlock,
+                result.Detail);
         }
 
         foreach (var item in policy.Policies)
         {
-            if (item.Type == "block_usb_storage")
-            {
-                _logger.LogInformation(
-                    "[POLICY] block_usb_storage = {Enabled} -- USB storage would now be {State}.",
-                    item.Enabled,
-                    item.Enabled ? "blocked" : "allowed");
-            }
-            else
+            if (item.Type != "block_usb_storage")
             {
                 // Future milestones add real enforcement per type; until
-                // then, log so an unrecognized type is still visible.
+                // then, log so an unrecognized type is still visible rather
+                // than silently ignored.
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",
                     item.Type,
                     item.Enabled);
             }
         }
+
+        return result.Success;
     }
 }

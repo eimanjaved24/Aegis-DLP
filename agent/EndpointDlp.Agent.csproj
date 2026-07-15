@@ -1,7 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.Worker">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- net8.0-windows (a strict superset of net8.0, so all existing
+         cross-platform package references stay compatible) rather than
+         plain net8.0: this is a Windows Service that calls Windows-only
+         APIs (registry, SetupAPI/CfgMgr32 for USB enforcement), and this
+         is what tells the platform-compatibility analyzer the whole
+         project is Windows-only, instead of needing a CA1416 suppression
+         at every call site. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>EndpointDlp.Agent</RootNamespace>

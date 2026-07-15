@@ -180,7 +180,9 @@ export default function EndpointsTable() {
               <Th>Agent Version</Th>
               <Th>Last Seen</Th>
               <Th>IP Address</Th>
-              <Th>Policy Sync</Th>
+              <Th title="Synced means the agent has already applied real enforcement (e.g. USB storage is actually disabled), not just fetched the policy. One caveat: a USB drive already plugged in before a block was applied may still need to be unplugged and replugged, even once this shows Synced.">
+                Policy Sync
+              </Th>
               {canWrite && <Th>Actions</Th>}
             </tr>
           </thead>
@@ -268,9 +270,12 @@ export default function EndpointsTable() {
   );
 }
 
-function Th({ children }) {
+function Th({ children, title }) {
   return (
-    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+    <th
+      title={title}
+      className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"
+    >
       {children}
     </th>
   );

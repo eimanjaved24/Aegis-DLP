@@ -225,6 +225,10 @@ function SyncStatusDetail({ loading, data }) {
         {summary.synced}/{syncable} endpoints synced
         {summary.overridden > 0 && ` (${summary.overridden} overridden by a more specific policy)`}
       </p>
+      <p className="text-xs text-slate-400">
+        "Synced" means the agent has already applied real enforcement, not just fetched the policy. A USB
+        drive already plugged in before a block was applied may still need to be unplugged and replugged.
+      </p>
       {endpoints.length === 0 ? (
         <p className="text-sm text-slate-400">No endpoints match this policy's target.</p>
       ) : (
