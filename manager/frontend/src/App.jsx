@@ -1,22 +1,60 @@
 import { useState } from 'react';
+import { AuthProvider, useAuth } from './hooks/useAuth';
 import Dashboard from './components/Dashboard';
 import EndpointsTable from './components/EndpointsTable';
+import LoginPage from './components/LoginPage';
+import ResetPasswordPage from './components/ResetPasswordPage';
+import MfaSettingsPage from './components/MfaSettingsPage';
+import MfaChallengeGate from './components/MfaChallengeGate';
+import UsersPage from './components/UsersPage';
+import LoginHistoryPage from './components/LoginHistoryPage';
 
-const TABS = [
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'endpoints', label: 'Endpoints' },
-];
+const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 
-function App() {
+function AppShell() {
+  const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
+    useAuth();
   const [tab, setTab] = useState('dashboard');
+
+  if (loading) {
+    return <FullScreenMessage>Loading...</FullScreenMessage>;
+  }
+
+  // Supabase parsed a password-reset link's token from the URL and set up
+  // a recovery session -- this takes priority over everything else.
+  if (passwordRecovery) {
+    return <ResetPasswordPage />;
+  }
+
+  if (!session) {
+    return <LoginPage />;
+  }
+
+  // admin/super_admin can't use any part of the console without MFA.
+  if (mfaRequired && !mfaEnrolled) {
+    return <MfaSettingsPage mandatory onDone={refresh} />;
+  }
+  // Enrolled but this session never completed the challenge (e.g. the tab
+  // was closed mid-challenge and reopened with the persisted aal1 session).
+  if (mfaRequired && !isFullyAuthenticated) {
+    return <MfaChallengeGate onVerified={refresh} title="Verify your authentication code to continue" />;
+  }
+
+  const tabs = [
+    { id: 'dashboard', label: 'Dashboard' },
+    { id: 'endpoints', label: 'Endpoints' },
+    ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
+    ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
+    { id: 'security', label: 'Security' },
+  ];
 
   return (
     <div className="min-h-screen bg-slate-100 p-8">
       <div className="mx-auto max-w-6xl">
         <div className="mb-6 flex items-center justify-between">
           <h1 className="text-2xl font-semibold text-slate-900">Aegis DLP Manager</h1>
-          <nav className="flex gap-2">
-            {TABS.map((t) => (
+          <nav className="flex items-center gap-2">
+            {tabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -28,11 +66,38 @@ function App() {
                 {t.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={signOut}
+              className="rounded-md px-3 py-1.5 text-sm font-medium text-slate-500 hover:bg-slate-200"
+            >
+              Sign out
+            </button>
           </nav>
         </div>
-        {tab === 'dashboard' ? <Dashboard /> : <EndpointsTable />}
+        {tab === 'dashboard' && <Dashboard />}
+        {tab === 'endpoints' && <EndpointsTable />}
+        {tab === 'login-history' && <LoginHistoryPage />}
+        {tab === 'users' && <UsersPage />}
+        {tab === 'security' && <MfaSettingsPage />}
       </div>
     </div>
+  );
+}
+
+function FullScreenMessage({ children }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-slate-100">
+      <p className="text-slate-500">{children}</p>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <AuthProvider>
+      <AppShell />
+    </AuthProvider>
   );
 }
 

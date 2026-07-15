@@ -1,16 +1,30 @@
 // Thin client for the admin write actions the Express API exposes. The
-// anon Supabase key used elsewhere in the app is read-only (see
-// supabaseClient.js), so any create/update/delete goes through here instead.
+// anon Supabase key used elsewhere in the app is read-only for
+// unauthenticated access (see supabaseClient.js) -- every route here
+// requires a signed-in session, so each request attaches the current
+// Supabase Auth access token as a bearer token for the server's
+// requireAuth/requireRole middleware to verify.
+import { supabase } from '../supabaseClient';
+
 const API_URL = import.meta.env.VITE_API_URL;
 
 if (!API_URL) {
   throw new Error('VITE_API_URL must be set (see .env.example).');
 }
 
-async function request(path, options) {
+async function request(path, options = {}) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (session?.access_token) {
+    headers.Authorization = `Bearer ${session.access_token}`;
+  }
+
   const res = await fetch(`${API_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers,
   });
 
   if (!res.ok) {
@@ -55,4 +69,25 @@ export function renameGroup(id, name) {
 
 export function deleteGroup(id) {
   return request(`/api/groups/${id}`, { method: 'DELETE' });
+}
+
+// Recorded right after a successful sign-in; identity is derived
+// server-side from the bearer token, not from anything sent here.
+export function recordLogin() {
+  return request('/api/auth/login-history', { method: 'POST' });
+}
+
+export function fetchLoginHistory(page = 1, pageSize = 50) {
+  return request(`/api/auth/login-history?page=${page}&pageSize=${pageSize}`);
+}
+
+export function listUsers() {
+  return request('/api/users');
+}
+
+export function updateUserRole(id, role) {
+  return request(`/api/users/${id}/role`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
 }

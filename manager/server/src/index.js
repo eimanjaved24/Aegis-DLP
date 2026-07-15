@@ -9,6 +9,8 @@ const agentsRouter = require('./routes/agents');
 const endpointsRouter = require('./routes/endpoints');
 const enrollmentCodesRouter = require('./routes/enrollmentCodes');
 const groupsRouter = require('./routes/groups');
+const authRouter = require('./routes/auth');
+const usersRouter = require('./routes/users');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 
 const app = express();
@@ -33,10 +35,14 @@ app.use(morgan('dev'));
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
+// Agent-facing routes authenticate via API token, not Supabase Auth --
+// unaffected by the auth middleware used everywhere else below.
 app.use('/api/agents', agentsRouter);
 app.use('/api', endpointsRouter);
 app.use('/api', enrollmentCodesRouter);
 app.use('/api', groupsRouter);
+app.use('/api', authRouter);
+app.use('/api', usersRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

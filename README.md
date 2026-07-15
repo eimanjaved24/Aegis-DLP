@@ -1,56 +1,83 @@
 
-# Endpoint DLP -- Milestone 1: Agent Registration
+# Endpoint DLP
 
-This milestone gets a Windows agent securely registered with a central
-Manager and showing up (live) in an admin console. No DLP enforcement
-(USB/clipboard/file monitoring, policies, alerts, etc.) is implemented yet.
+Started as "Milestone 1: Agent Registration" -- a Windows agent securely
+registers with a central Manager and shows up (live) in an admin console.
+Since then: endpoint management (add/remove/rename/group/search via
+enrollment codes), and now admin authentication (Supabase Auth, roles, MFA,
+login history). No DLP enforcement (USB/clipboard/file monitoring, policy
+engine, alerts) is implemented yet.
 
 ## Architecture
 
 ```
  Agent (C#/.NET Worker Service)
-    |  HTTPS, only ever talks to the Express API
+    |  HTTPS, only ever talks to the Express API (API token, not Supabase Auth)
     v
- Manager backend (Express)  --service role key-->  Supabase (Postgres)
-                                                        ^
-                                                        | anon key + RLS (read-only) + Realtime
-                                                        |
+ Manager backend (Express)  --service role key-->  Supabase (Postgres + Auth)
+    ^                                                   ^
+    | Supabase Auth JWT (Bearer)                        | Auth session + RLS (role/MFA-aware) + Realtime
+    |                                                    |
  Manager frontend (React) ------------------------------
 ```
 
 - The **agent never holds a Supabase key**. It only knows the Manager's
-  base URL and, after registering, its own bearer token.
+  base URL and, after registering, its own bearer token. Agent-facing
+  routes (`/api/agents/register`, `/api/agents/heartbeat`) authenticate via
+  that token, not Supabase Auth, and are unaffected by anything below.
 - The **Express server** holds the Supabase **service role key** (full
   read/write, bypasses Row Level Security) and is the only thing allowed to
-  write to the database. Env var only, never sent to a client.
+  write to the database. It also verifies the admin console's Supabase Auth
+  JWTs (delegated to Supabase itself via `supabase.auth.getUser()`, since
+  projects can sign tokens with either a legacy HS256 secret or newer
+  asymmetric keys and this works for both) and enforces role/MFA checks on
+  every admin-facing write route.
 - The **React frontend** holds the Supabase **anon key** and talks to
-  Supabase directly for reads, using Row Level Security to restrict it to
-  read-only access on one table. It also subscribes to Realtime changes so
-  the endpoints table updates live, without polling.
+  Supabase directly for reads. Since this milestone, reads require a signed-
+  in session -- Row Level Security checks both the caller's role (via a
+  `profiles` table) and, for `admin`/`super_admin`, that the session
+  actually completed an MFA challenge (`aal2`). It also subscribes to
+  Realtime changes so tables update live, without polling.
 
-Two tables back this: `endpoints` (hostname, status, last_seen, etc. --
-readable by the anon key) and `endpoint_secrets` (just `api_token_hash` --
-never exposed to anon/authenticated, only reachable via the service role
-key). Splitting them means the dashboard's public read policy can never leak
-a token hash.
+Key tables: `endpoints`/`endpoint_groups` (readable by any authenticated
+role), `endpoint_secrets`/`enrollment_codes` (service-role only, never
+exposed to anon/authenticated), `profiles` (app-level role per user, one row
+per signup), `login_history` (written by the server only, readable by
+`admin`/`auditor`/`super_admin`).
 
 ## 1. Create the Supabase project and run the migrations
 
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
    `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0004_enrollment_and_groups.sql` as of this milestone -- each one builds
-   on the last, so skipping ahead will fail).
+   `0005_user_management.sql` as of this milestone -- each one builds on the
+   last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
 3. In **Project Settings -> API**, note down:
    - **Project URL**
    - **anon / public key**
    - **service_role key** (click "Reveal") -- keep this one secret.
-4. In **Project Settings -> API -> Realtime**, confirm the `endpoints` table
-   is enabled for replication (the migration already runs
-   `alter publication supabase_realtime add table public.endpoints;`, so
-   this should already be on).
+   (No JWT secret needed -- the server verifies admin console sessions via
+   `supabase.auth.getUser()`, which works regardless of whether the project
+   signs tokens with a legacy shared secret or newer asymmetric keys.)
+4. In **Project Settings -> API -> Realtime**, confirm the `endpoints` and
+   `endpoint_groups` tables are enabled for replication (the migrations
+   already run `alter publication supabase_realtime add table ...`, so this
+   should already be on).
+5. **Enable email/password auth** (not scriptable via SQL migration --
+   manual dashboard steps):
+   - **Authentication -> Providers -> Email**: confirm it's enabled (on by
+     default for new projects).
+   - **Authentication -> Providers -> Email -> "Confirm email"**: for a
+     small internal admin console, disabling this is simplest (signups are
+     usable immediately instead of waiting on a confirmation email). Leave
+     it on if you want confirmation enforced.
+   - **Authentication -> URL Configuration**: set **Site URL** to your
+     frontend's URL (`http://localhost:5173` for local dev). This is where
+     password-reset emails link back to.
+   - MFA (TOTP) itself needs no dashboard toggle -- it's available by
+     default via the `auth.mfa` client APIs the frontend uses.
 
 ## 2. Env vars -- which key goes where
 
@@ -59,9 +86,11 @@ a token hash.
 | `SUPABASE_URL` | `manager/server/.env` | No |
 | `SUPABASE_SERVICE_ROLE_KEY` | `manager/server/.env` | **No, never** |
 | `VITE_SUPABASE_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
-| `VITE_SUPABASE_ANON_KEY` | `manager/frontend/.env` | Yes (safe -- RLS restricts it to read-only) |
+| `VITE_SUPABASE_ANON_KEY` | `manager/frontend/.env` | Yes (safe -- RLS restricts access by session role/MFA) |
+| `VITE_API_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
 
-The agent holds neither key -- only `Agent:ManagerBaseUrl` (see step 4).
+The agent holds neither key -- only `Agent:ManagerBaseUrl` and
+`Agent:EnrollmentCode` (see the agent section below).
 
 ## 3. Run the manager locally
 
@@ -89,7 +118,22 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   deleted too, so the next heartbeat with the old token gets a 401.
 - `POST /api/groups`, `PATCH /api/groups/:id`, `DELETE /api/groups/:id` --
   group CRUD (deleting a group un-groups its endpoints, doesn't delete them).
+- `POST /api/auth/login-history` -- frontend calls this right after a
+  successful sign-in; records the caller's own login (identity comes from
+  their verified JWT, not the request body).
+- `GET /api/auth/login-history` -- paginated login history. `admin`,
+  `auditor`, `super_admin` only.
+- `GET /api/users` -- list all users with their role. `super_admin` only.
+- `PATCH /api/users/:id/role` -- change a user's role. `super_admin` only;
+  you can't change your own role (avoids a lone super_admin locking
+  themselves out).
 - `GET /health` -- basic liveness check.
+
+All routes above except the agent-facing ones and `/health` require
+`Authorization: Bearer <supabase-access-token>`, and most also require a
+minimum role -- see "Roles and permissions" below. `admin`/`super_admin`
+additionally need an MFA-verified session (`aal2`) for **every** request,
+not just writes.
 
 ### Breaking change: `POST /api/agents/register` requires an enrollment code
 
@@ -115,11 +159,53 @@ npm install
 npm run dev
 ```
 
-Opens on `http://localhost:5173`. The "Endpoints" page reads `endpoints`
-directly from Supabase (anon key) and subscribes to realtime changes, so
-new registrations and heartbeats appear live with no polling.
+Opens on `http://localhost:5173`. You'll land on a sign-in/sign-up screen --
+see the next section to get your first user.
 
-## 4. Install/run the agent
+## 4. Bootstrap the first super_admin, roles, and MFA
+
+Every new signup gets a `profiles` row defaulting to the `read_only` role
+(via an `after insert on auth.users` trigger -- see migration
+`0005_user_management.sql`). There's no admin-creation endpoint on purpose:
+you sign up normally like anyone else, then **promote that one account by
+hand**, once, directly in SQL:
+
+```sql
+update public.profiles set role = 'super_admin' where email = 'you@example.com';
+```
+
+Run that in the Supabase dashboard's **SQL Editor**. After that, use the
+console's **Users** page (super_admin only) to promote/demote everyone
+else via the role dropdown -- no more manual SQL needed.
+
+### Roles and permissions
+
+| Role | Read endpoints/groups | Write endpoints/groups, generate enrollment codes | View login history | Manage user roles | MFA required |
+|---|---|---|---|---|---|
+| `read_only` | Yes | No | No | No | No |
+| `auditor` | Yes | No | Yes | No | No |
+| `admin` | Yes | Yes | Yes | No | **Yes** |
+| `super_admin` | Yes | Yes | Yes | Yes | **Yes** |
+
+`admin` and `super_admin` are mandatory-MFA roles: until that account has a
+verified TOTP factor, the console shows nothing but a forced "set up MFA"
+screen (`MfaSettingsPage` with `mandatory`), and the Express middleware
+independently rejects any of their requests unless the session's `aal`
+claim is `aal2` (i.e. actually completed a TOTP challenge this session) --
+so this isn't just a UI gate, it's enforced at the API and RLS layers too.
+`read_only`/`auditor` can optionally enable MFA from the **Security** page,
+but it's never required for them.
+
+### MFA (TOTP)
+
+Enrollment: **Security** page -> "Set up MFA" -> scan the QR code with an
+authenticator app (Google Authenticator, 1Password, etc.) -> enter the
+6-digit code to confirm. From then on, signing in prompts for a code right
+after the password step. `read_only`/`auditor` can disable it again from
+the same page; `admin`/`super_admin` can't remove their only factor (it's
+mandatory for those roles).
+
+## 5. Install/run the agent
 
 Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
 on the machine you build on, and the .NET 8 runtime on the machine the
@@ -192,7 +278,7 @@ Precedence (highest wins), all standard .NET configuration providers:
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, endpoint_secrets, RLS, realtime)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, realtime)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -202,8 +288,11 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 
 USB control, clipboard/file/print monitoring, policy engine, sensitive data
 discovery, incident management, alerts, reports, remote actions,
-self-protection/tamper resistance, integrations, and any admin console auth
-screen. All come later.
+self-protection/tamper resistance, and integrations. Also explicitly out of
+scope for the user-management milestone specifically: user
+deletion/deactivation (Supabase Auth user deletion has more edge cases --
+follow-up), SSO/OAuth providers, session timeout policies, and audit
+logging beyond login history. All come later.
 =======
 # Aegis-DLP
 

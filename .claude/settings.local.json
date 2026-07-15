@@ -25,7 +25,9 @@
       "Skill(dataviz)",
       "Bash(node --check src/routes/endpoints.js)",
       "Skill(run)",
-      "Bash(node --check src/routes/agents.js)"
+      "Bash(node --check src/routes/agents.js)",
+      "Bash(npx oxlint *)",
+      "Bash(node --check /d/AegisDLP/manager/server/src/middleware/auth.js)"
     ]
   }
 }

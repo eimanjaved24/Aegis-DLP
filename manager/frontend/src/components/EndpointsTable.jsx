@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { useGroups } from '../hooks/useGroups';
+import { useAuth } from '../hooks/useAuth';
 import { formatRelativeTime } from '../lib/time';
 import { removeEndpoint } from '../lib/api';
 import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
 
+const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
+
 export default function EndpointsTable() {
   const { endpoints, loading, error } = useEndpoints();
   const { groups } = useGroups();
+  const { role } = useAuth();
+  const canWrite = CAN_WRITE_ROLES.has(role);
   // Bumped every few seconds purely to force "X sec ago" labels to
   // re-render even when no realtime event has come in.
   const [, setClockTick] = useState(0);
@@ -90,20 +95,24 @@ export default function EndpointsTable() {
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          onClick={() => setShowGroupModal(true)}
-          className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-        >
-          Manage groups
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-        >
-          Add computer
-        </button>
+        {canWrite && (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowGroupModal(true)}
+              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Manage groups
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              Add computer
+            </button>
+          </>
+        )}
       </div>
 
       {actionError && <p className="text-sm text-red-600">{actionError}</p>}
@@ -120,13 +129,13 @@ export default function EndpointsTable() {
               <Th>Agent Version</Th>
               <Th>Last Seen</Th>
               <Th>IP Address</Th>
-              <Th>Actions</Th>
+              {canWrite && <Th>Actions</Th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={canWrite ? 9 : 8} className="px-4 py-6 text-center text-slate-400">
                   {endpoints.length === 0
                     ? 'No endpoints registered yet.'
                     : 'No endpoints match your search.'}
@@ -159,24 +168,26 @@ export default function EndpointsTable() {
                 <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                   {endpoint.ip_address || '—'}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3">
-                  <div className="flex gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setEditingEndpoint(endpoint)}
-                      className="text-slate-600 hover:text-slate-900"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(endpoint)}
-                      className="text-red-600 hover:text-red-800"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </td>
+                {canWrite && (
+                  <td className="whitespace-nowrap px-4 py-3">
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setEditingEndpoint(endpoint)}
+                        className="text-slate-600 hover:text-slate-900"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(endpoint)}
+                        className="text-red-600 hover:text-red-800"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

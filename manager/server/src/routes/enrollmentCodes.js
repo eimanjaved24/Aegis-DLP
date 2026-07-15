@@ -1,8 +1,11 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { generateEnrollmentCode } = require('../lib/token');
+const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
+
+router.use(requireAuth, requireRole(['admin', 'super_admin']));
 
 // POST /api/enrollment-codes
 // Admin action: mints a single-use code an installer pastes into

@@ -1,9 +1,13 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
+const { requireAuth, requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Every route in this file is a write -- group CRUD is admin/super_admin only.
+router.use(requireAuth, requireRole(['admin', 'super_admin']));
 
 // POST /api/groups
 router.post('/groups', async (req, res) => {
