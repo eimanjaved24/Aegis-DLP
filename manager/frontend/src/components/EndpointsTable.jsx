@@ -1,73 +1,64 @@
 import { useEffect, useMemo, useState } from 'react';
-import { supabase } from '../supabaseClient';
+import { useEndpoints } from '../hooks/useEndpoints';
+import { useGroups } from '../hooks/useGroups';
 import { formatRelativeTime } from '../lib/time';
+import { removeEndpoint } from '../lib/api';
+import AddComputerModal from './AddComputerModal';
+import EditEndpointModal from './EditEndpointModal';
+import GroupManagerModal from './GroupManagerModal';
 
 export default function EndpointsTable() {
-  const [endpoints, setEndpoints] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { endpoints, loading, error } = useEndpoints();
+  const { groups } = useGroups();
   // Bumped every few seconds purely to force "X sec ago" labels to
   // re-render even when no realtime event has come in.
   const [, setClockTick] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadInitial() {
-      const { data, error: fetchError } = await supabase
-        .from('endpoints')
-        .select('*')
-        .order('hostname', { ascending: true });
-
-      if (cancelled) return;
-      if (fetchError) {
-        setError(fetchError.message);
-      } else {
-        setEndpoints(data || []);
-      }
-      setLoading(false);
-    }
-
-    loadInitial();
-
-    const channel = supabase
-      .channel('endpoints-changes')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'endpoints' },
-        (payload) => {
-          setEndpoints((current) => {
-            if (payload.eventType === 'INSERT') {
-              const exists = current.some((e) => e.id === payload.new.id);
-              return exists ? current : [...current, payload.new];
-            }
-            if (payload.eventType === 'UPDATE') {
-              return current.map((e) => (e.id === payload.new.id ? payload.new : e));
-            }
-            if (payload.eventType === 'DELETE') {
-              return current.filter((e) => e.id !== payload.old.id);
-            }
-            return current;
-          });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      cancelled = true;
-      supabase.removeChannel(channel);
-    };
-  }, []);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState(null);
+  const [actionError, setActionError] = useState(null);
 
   useEffect(() => {
     const interval = setInterval(() => setClockTick((t) => t + 1), 5000);
     return () => clearInterval(interval);
   }, []);
 
-  const sorted = useMemo(
-    () => [...endpoints].sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    [endpoints]
-  );
+  const groupNameById = useMemo(() => {
+    const map = new Map();
+    for (const group of groups) map.set(group.id, group.name);
+    return map;
+  }, [groups]);
+
+  const sorted = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return endpoints
+      .filter((e) => {
+        if (groupFilter !== 'all' && (e.group_id || '') !== groupFilter) return false;
+        if (!term) return true;
+        const displayName = (e.display_name || e.hostname || '').toLowerCase();
+        const groupName = (groupNameById.get(e.group_id) || '').toLowerCase();
+        return (
+          displayName.includes(term) ||
+          e.hostname?.toLowerCase().includes(term) ||
+          e.ip_address?.toLowerCase().includes(term) ||
+          groupName.includes(term)
+        );
+      })
+      .sort((a, b) => (a.display_name || a.hostname).localeCompare(b.display_name || b.hostname));
+  }, [endpoints, searchTerm, groupFilter, groupNameById]);
+
+  async function handleDelete(endpoint) {
+    const label = endpoint.display_name || endpoint.hostname;
+    if (!window.confirm(`Remove ${label}? This cannot be undone.`)) return;
+    setActionError(null);
+    try {
+      await removeEndpoint(endpoint.id);
+    } catch (err) {
+      setActionError(err.message);
+    }
+  }
 
   if (loading) {
     return <p className="p-6 text-slate-500">Loading endpoints...</p>;
@@ -78,50 +69,129 @@ export default function EndpointsTable() {
   }
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200">
-      <table className="min-w-full divide-y divide-slate-200 text-sm">
-        <thead className="bg-slate-50">
-          <tr>
-            <Th>Hostname</Th>
-            <Th>Status</Th>
-            <Th>OS Version</Th>
-            <Th>Agent Version</Th>
-            <Th>Last Seen</Th>
-            <Th>IP Address</Th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100 bg-white">
-          {sorted.length === 0 && (
-            <tr>
-              <td colSpan={6} className="px-4 py-6 text-center text-slate-400">
-                No endpoints registered yet.
-              </td>
-            </tr>
-          )}
-          {sorted.map((endpoint) => (
-            <tr key={endpoint.id} className="hover:bg-slate-50">
-              <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                {endpoint.hostname}
-              </td>
-              <td className="whitespace-nowrap px-4 py-3">
-                <StatusBadge status={endpoint.status} />
-              </td>
-              <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                {endpoint.os_version || '—'}
-              </td>
-              <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                {endpoint.agent_version || '—'}
-              </td>
-              <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                {formatRelativeTime(endpoint.last_seen_at)}
-              </td>
-              <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                {endpoint.ip_address || '—'}
-              </td>
-            </tr>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="Search by name, hostname, IP, or group..."
+          className="min-w-[220px] flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+        />
+        <select
+          value={groupFilter}
+          onChange={(e) => setGroupFilter(e.target.value)}
+          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+        >
+          <option value="all">All groups</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
           ))}
-        </tbody>
-      </table>
+        </select>
+        <button
+          type="button"
+          onClick={() => setShowGroupModal(true)}
+          className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Manage groups
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowAddModal(true)}
+          className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+        >
+          Add computer
+        </button>
+      </div>
+
+      {actionError && <p className="text-sm text-red-600">{actionError}</p>}
+
+      <div className="overflow-x-auto rounded-lg border border-slate-200">
+        <table className="min-w-full divide-y divide-slate-200 text-sm">
+          <thead className="bg-slate-50">
+            <tr>
+              <Th>Name</Th>
+              <Th>Group</Th>
+              <Th>Status</Th>
+              <Th>Logged-in User</Th>
+              <Th>OS Version</Th>
+              <Th>Agent Version</Th>
+              <Th>Last Seen</Th>
+              <Th>IP Address</Th>
+              <Th>Actions</Th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 bg-white">
+            {sorted.length === 0 && (
+              <tr>
+                <td colSpan={9} className="px-4 py-6 text-center text-slate-400">
+                  {endpoints.length === 0
+                    ? 'No endpoints registered yet.'
+                    : 'No endpoints match your search.'}
+                </td>
+              </tr>
+            )}
+            {sorted.map((endpoint) => (
+              <tr key={endpoint.id} className="hover:bg-slate-50">
+                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+                  {endpoint.display_name || endpoint.hostname}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {groupNameById.get(endpoint.group_id) || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3">
+                  <StatusBadge status={endpoint.status} />
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {endpoint.logged_in_user || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {endpoint.os_version || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {endpoint.agent_version || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {formatRelativeTime(endpoint.last_seen_at)}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  {endpoint.ip_address || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3">
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setEditingEndpoint(endpoint)}
+                      className="text-slate-600 hover:text-slate-900"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(endpoint)}
+                      className="text-red-600 hover:text-red-800"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {showAddModal && <AddComputerModal onClose={() => setShowAddModal(false)} />}
+      {showGroupModal && <GroupManagerModal onClose={() => setShowGroupModal(false)} />}
+      {editingEndpoint && (
+        <EditEndpointModal
+          endpoint={editingEndpoint}
+          onClose={() => setEditingEndpoint(null)}
+          onSaved={() => {}}
+        />
+      )}
     </div>
   );
 }

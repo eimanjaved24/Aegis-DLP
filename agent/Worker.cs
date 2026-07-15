@@ -128,7 +128,9 @@ public class Worker : BackgroundService
             Hostname: Environment.MachineName,
             OsVersion: RuntimeInformation.OSDescription,
             AgentVersion: AgentVersion,
-            DeviceGuid: deviceGuid);
+            DeviceGuid: deviceGuid,
+            LoggedInUser: LoggedInUserResolver.GetActiveConsoleUser(),
+            EnrollmentCode: _options.CurrentValue.EnrollmentCode);
 
         var response = await _api.RegisterAsync(request, ct);
 
@@ -142,7 +144,8 @@ public class Worker : BackgroundService
     private static HeartbeatRequest BuildHeartbeatRequest() => new(
         Hostname: Environment.MachineName,
         OsVersion: RuntimeInformation.OSDescription,
-        AgentVersion: AgentVersion);
+        AgentVersion: AgentVersion,
+        LoggedInUser: LoggedInUserResolver.GetActiveConsoleUser());
 
     private static async Task<TimeSpan> DelayWithBackoff(TimeSpan backoff, CancellationToken ct)
     {

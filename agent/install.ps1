@@ -3,10 +3,16 @@
   Publishes the agent and installs it as a Windows Service.
 
   Usage:
-    .\install.ps1 -ManagerUrl "http://manager-host:4000"
+    .\install.ps1 -EnrollmentCode "ABCD2345" -ManagerUrl "http://manager-host:4000"
+
+  Get an enrollment code from the manager console's "Add computer" button
+  first -- it's single-use and expires after 24h, so generate it right
+  before you run this.
 #>
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory = $true)]
+    [string]$EnrollmentCode,
     [string]$ManagerUrl = "http://localhost:4000",
     [string]$InstallDir = "$env:ProgramFiles\EndpointDLP\Agent",
     [string]$ServiceName = "EndpointDLPAgent"
@@ -28,7 +34,7 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item "$publishDir\*" $InstallDir -Recurse -Force
 
 $exePath = Join-Path $InstallDir "EndpointDlp.Agent.exe"
-$binPath = "`"$exePath`" --Agent:ManagerBaseUrl=$ManagerUrl"
+$binPath = "`"$exePath`" --Agent:ManagerBaseUrl=$ManagerUrl --Agent:EnrollmentCode=$EnrollmentCode"
 
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {

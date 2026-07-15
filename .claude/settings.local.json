@@ -21,7 +21,11 @@
       "Bash(curl -s http://localhost:4000/api/endpoints)",
       "Bash(curl -s http://localhost:5173/)",
       "PowerShell(Test-Path *)",
-      "PowerShell(Get-Content *)"
+      "PowerShell(Get-Content *)",
+      "Skill(dataviz)",
+      "Bash(node --check src/routes/endpoints.js)",
+      "Skill(run)",
+      "Bash(node --check src/routes/agents.js)"
     ]
   }
 }

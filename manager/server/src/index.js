@@ -7,6 +7,8 @@ const morgan = require('morgan');
 
 const agentsRouter = require('./routes/agents');
 const endpointsRouter = require('./routes/endpoints');
+const enrollmentCodesRouter = require('./routes/enrollmentCodes');
+const groupsRouter = require('./routes/groups');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 
 const app = express();
@@ -33,6 +35,8 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 
 app.use('/api/agents', agentsRouter);
 app.use('/api', endpointsRouter);
+app.use('/api', enrollmentCodesRouter);
+app.use('/api', groupsRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

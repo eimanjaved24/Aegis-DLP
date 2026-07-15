@@ -34,11 +34,13 @@ never exposed to anon/authenticated, only reachable via the service role
 key). Splitting them means the dashboard's public read policy can never leak
 a token hash.
 
-## 1. Create the Supabase project and run the migration
+## 1. Create the Supabase project and run the migrations
 
 1. Create a new project at [supabase.com](https://supabase.com).
-2. In the Supabase dashboard, open **SQL Editor** and run the contents of
-   [`manager/supabase/migrations/0001_init.sql`](manager/supabase/migrations/0001_init.sql).
+2. In the Supabase dashboard, open **SQL Editor** and run each file in
+   `manager/supabase/migrations/` **in order** (`0001_init.sql` through
+   `0004_enrollment_and_groups.sql` as of this milestone -- each one builds
+   on the last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
 3. In **Project Settings -> API**, note down:
@@ -74,11 +76,31 @@ npm run dev              # or: npm start
 
 Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
 
-- `POST /api/agents/register` -- agent calls once on first startup.
+- `POST /api/agents/register` -- agent calls once on first startup. **Now
+  requires `enrollment_code`** (see "Breaking change" below).
 - `POST /api/agents/heartbeat` -- agent calls every 30s with `Authorization: Bearer <token>`.
 - `GET /api/endpoints` -- debug/passthrough list (the frontend normally
   reads Supabase directly instead).
+- `POST /api/enrollment-codes` -- admin console generates a single-use,
+  24h-expiry code (`{ code, expires_at }`) for the "Add computer" flow.
+- `PATCH /api/endpoints/:id` -- admin rename (`display_name`) and/or
+  regroup (`group_id`).
+- `DELETE /api/endpoints/:id` -- admin removes an endpoint; its secret is
+  deleted too, so the next heartbeat with the old token gets a 401.
+- `POST /api/groups`, `PATCH /api/groups/:id`, `DELETE /api/groups/:id` --
+  group CRUD (deleting a group un-groups its endpoints, doesn't delete them).
 - `GET /health` -- basic liveness check.
+
+### Breaking change: `POST /api/agents/register` requires an enrollment code
+
+Milestone 1 let an agent self-generate a `device_guid` and register itself
+unsolicited -- nothing proved it was an authorized device. As of this
+milestone, the manager console's **"Add computer"** button must generate a
+single-use, time-limited enrollment code first, and `POST /api/agents/register`
+rejects any request that's missing `enrollment_code`, or whose code is
+invalid, expired, or already used (`401`, with a clear `error` message for
+each case). Existing milestone-1 agents predating this change will fail to
+(re-)register until reinstalled with a valid code.
 
 A background sweep (every `OFFLINE_SWEEP_INTERVAL_SECONDS`, default 30s)
 flips any endpoint with no heartbeat in `HEARTBEAT_TIMEOUT_SECONDS` (default
@@ -105,9 +127,12 @@ agent runs on (a framework-dependent publish is used below).
 
 ### Quick local test (runs as a console app, not a service)
 
+Generate an enrollment code first from the admin console's "Add computer"
+button (or `POST /api/enrollment-codes` directly), then:
+
 ```powershell
 cd agent
-dotnet run -- --Agent:ManagerBaseUrl=http://localhost:4000
+dotnet run -- --Agent:ManagerBaseUrl=http://localhost:4000 --Agent:EnrollmentCode=<code>
 ```
 
 `AddWindowsService()` is a no-op when the process isn't actually running
@@ -116,11 +141,14 @@ without installing anything.
 
 ### Install as a real Windows Service
 
-From an **elevated** PowerShell prompt:
+1. In the admin console, open **Endpoints -> Add computer** to generate a
+   single-use enrollment code (expires in 24h -- generate it right before
+   you install, not in advance).
+2. From an **elevated** PowerShell prompt on the target machine:
 
 ```powershell
 cd agent
-.\install.ps1 -ManagerUrl "http://your-manager-host:4000"
+.\install.ps1 -EnrollmentCode "<code>" -ManagerUrl "http://your-manager-host:4000"
 ```
 
 This publishes the project, copies it to
@@ -146,8 +174,10 @@ Precedence (highest wins), all standard .NET configuration providers:
 
 1. On first run, checks for `%ProgramData%\EndpointDLP\config.json`. If
    absent, generates a device GUID and calls `POST /api/agents/register`
-   with hostname/OS version/agent version/device GUID, then saves the
-   returned token + GUID to that file.
+   with hostname/OS version/agent version/device GUID/logged-in user/the
+   configured enrollment code, then saves the returned token + GUID to that
+   file. Registration fails if the code is missing, invalid, expired, or
+   already used -- generate a fresh one and reinstall in that case.
 2. Every 30s (configurable via `Agent:HeartbeatIntervalSeconds`), calls
    `POST /api/agents/heartbeat` with `Authorization: Bearer <token>`.
 3. On a `401` (manager doesn't recognize the token -- e.g. the Supabase

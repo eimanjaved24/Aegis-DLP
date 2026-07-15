@@ -6,7 +6,9 @@ public record RegisterRequest(
     [property: JsonPropertyName("hostname")] string Hostname,
     [property: JsonPropertyName("os_version")] string OsVersion,
     [property: JsonPropertyName("agent_version")] string AgentVersion,
-    [property: JsonPropertyName("device_guid")] string DeviceGuid);
+    [property: JsonPropertyName("device_guid")] string DeviceGuid,
+    [property: JsonPropertyName("logged_in_user")] string? LoggedInUser,
+    [property: JsonPropertyName("enrollment_code")] string EnrollmentCode);
 
 public record RegisterResponse(
     [property: JsonPropertyName("token")] string Token,
