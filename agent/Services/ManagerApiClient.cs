@@ -43,4 +43,31 @@ public class ManagerApiClient
         var result = await response.Content.ReadFromJsonAsync<HeartbeatResponse>(cancellationToken: ct);
         return result ?? throw new InvalidOperationException("Manager returned an empty heartbeat response.");
     }
+
+    public async Task<PolicyResponse> GetPolicyAsync(string apiToken, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/agents/policy");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<PolicyResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty policy response.");
+    }
+
+    public async Task<PolicyAckResponse> AckPolicyAsync(string apiToken, PolicyAckRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/policy/ack")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<PolicyAckResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty policy ack response.");
+    }
 }

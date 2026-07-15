@@ -23,7 +23,9 @@ builder.Services.AddWindowsService(options =>
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent"));
 builder.Services.AddHttpClient<ManagerApiClient>();
 builder.Services.AddSingleton<ConfigStore>();
+builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddHostedService<Worker>();
+builder.Services.AddHostedService<PolicyWorker>();
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

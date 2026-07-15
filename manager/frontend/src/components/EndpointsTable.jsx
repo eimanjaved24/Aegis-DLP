@@ -3,17 +3,68 @@ import { useEndpoints } from '../hooks/useEndpoints';
 import { useGroups } from '../hooks/useGroups';
 import { useAuth } from '../hooks/useAuth';
 import { formatRelativeTime } from '../lib/time';
-import { removeEndpoint } from '../lib/api';
+import { removeEndpoint, fetchEndpointsSyncStatus } from '../lib/api';
 import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
+const SYNC_STATUS_LABELS = {
+  synced: 'Synced',
+  pending: 'Pending',
+  never_synced: 'Never synced',
+  no_policies: 'No policies',
+};
+
+const SYNC_STATUS_CLASSES = {
+  synced: 'text-green-700',
+  pending: 'text-amber-700',
+  never_synced: 'text-slate-500',
+  no_policies: 'text-slate-400',
+};
+
+// Polled separately from useEndpoints' realtime subscription -- sync status
+// depends on policy_acknowledgments rows written by the agent's own
+// ack call, not on any change to the endpoints table itself, so there's no
+// realtime event to key off of here.
+const SYNC_STATUS_POLL_MS = 15000;
+
+function useEndpointsSyncStatus() {
+  const [statusById, setStatusById] = useState({});
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      try {
+        const data = await fetchEndpointsSyncStatus();
+        if (cancelled) return;
+        const map = {};
+        for (const row of data) map[row.endpoint_id] = row.status;
+        setStatusById(map);
+      } catch {
+        // Best-effort -- a failed poll just leaves the column showing
+        // whatever it last knew (or blank on first load).
+      }
+    }
+
+    load();
+    const interval = setInterval(load, SYNC_STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, []);
+
+  return statusById;
+}
+
 export default function EndpointsTable() {
   const { endpoints, loading, error } = useEndpoints();
   const { groups } = useGroups();
   const { role } = useAuth();
+  const syncStatusById = useEndpointsSyncStatus();
   const canWrite = CAN_WRITE_ROLES.has(role);
   // Bumped every few seconds purely to force "X sec ago" labels to
   // re-render even when no realtime event has come in.
@@ -129,13 +180,14 @@ export default function EndpointsTable() {
               <Th>Agent Version</Th>
               <Th>Last Seen</Th>
               <Th>IP Address</Th>
+              <Th>Policy Sync</Th>
               {canWrite && <Th>Actions</Th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={canWrite ? 9 : 8} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={canWrite ? 10 : 9} className="px-4 py-6 text-center text-slate-400">
                   {endpoints.length === 0
                     ? 'No endpoints registered yet.'
                     : 'No endpoints match your search.'}
@@ -167,6 +219,15 @@ export default function EndpointsTable() {
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                   {endpoint.ip_address || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3">
+                  {syncStatusById[endpoint.id] ? (
+                    <span className={SYNC_STATUS_CLASSES[syncStatusById[endpoint.id]]}>
+                      {SYNC_STATUS_LABELS[syncStatusById[endpoint.id]]}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">—</span>
+                  )}
                 </td>
                 {canWrite && (
                   <td className="whitespace-nowrap px-4 py-3">

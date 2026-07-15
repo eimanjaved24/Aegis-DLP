@@ -27,7 +27,13 @@
       "Skill(run)",
       "Bash(node --check src/routes/agents.js)",
       "Bash(npx oxlint *)",
-      "Bash(node --check /d/AegisDLP/manager/server/src/middleware/auth.js)"
+      "Bash(node --check /d/AegisDLP/manager/server/src/middleware/auth.js)",
+      "Bash(node -c src/routes/policies.js)",
+      "Bash(node -c src/routes/agents.js)",
+      "Bash(node -c src/lib/policyResolver.js)",
+      "Bash(node -c src/index.js)",
+      "Bash(npm run *)",
+      "Bash(dotnet build *)"
     ]
   }
 }

@@ -4,9 +4,15 @@
 Started as "Milestone 1: Agent Registration" -- a Windows agent securely
 registers with a central Manager and shows up (live) in an admin console.
 Since then: endpoint management (add/remove/rename/group/search via
-enrollment codes), and now admin authentication (Supabase Auth, roles, MFA,
-login history). No DLP enforcement (USB/clipboard/file monitoring, policy
-engine, alerts) is implemented yet.
+enrollment codes), admin authentication (Supabase Auth, roles, MFA, login
+history), and now a **policy pipeline**: admins can define policies in the
+console, the agent polls for and locally caches the ones that apply to it,
+and the console shows per-endpoint sync status. This is still a pipeline,
+not real enforcement -- the one policy type that exists so far
+(`block_usb_storage`) makes the agent *log* what it would do, not actually
+block a USB device. Real per-channel enforcement (USB, clipboard, printing,
+browser upload, etc.), sensitive data discovery, incident management,
+alerts, and reports all come in later milestones.
 
 ## Architecture
 
@@ -43,14 +49,17 @@ Key tables: `endpoints`/`endpoint_groups` (readable by any authenticated
 role), `endpoint_secrets`/`enrollment_codes` (service-role only, never
 exposed to anon/authenticated), `profiles` (app-level role per user, one row
 per signup), `login_history` (written by the server only, readable by
-`admin`/`auditor`/`super_admin`).
+`admin`/`auditor`/`super_admin`), `policies`/`policy_acknowledgments`
+(readable by any authenticated role; `policies` writes are admin/super_admin
+only via Express, `policy_acknowledgments` writes only ever come from the
+agent's own token-authenticated ack call).
 
 ## 1. Create the Supabase project and run the migrations
 
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
    `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0005_user_management.sql` as of this milestone -- each one builds on the
+   `0006_policies.sql` as of this milestone -- each one builds on the
    last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
@@ -61,10 +70,10 @@ per signup), `login_history` (written by the server only, readable by
    (No JWT secret needed -- the server verifies admin console sessions via
    `supabase.auth.getUser()`, which works regardless of whether the project
    signs tokens with a legacy shared secret or newer asymmetric keys.)
-4. In **Project Settings -> API -> Realtime**, confirm the `endpoints` and
-   `endpoint_groups` tables are enabled for replication (the migrations
-   already run `alter publication supabase_realtime add table ...`, so this
-   should already be on).
+4. In **Project Settings -> API -> Realtime**, confirm the `endpoints`,
+   `endpoint_groups`, and `policies` tables are enabled for replication (the
+   migrations already run `alter publication supabase_realtime add table
+   ...`, so this should already be on).
 5. **Enable email/password auth** (not scriptable via SQL migration --
    manual dashboard steps):
    - **Authentication -> Providers -> Email**: confirm it's enabled (on by
@@ -108,8 +117,22 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
 - `POST /api/agents/register` -- agent calls once on first startup. **Now
   requires `enrollment_code`** (see "Breaking change" below).
 - `POST /api/agents/heartbeat` -- agent calls every 30s with `Authorization: Bearer <token>`.
+- `GET /api/agents/policy` -- agent calls on its own poll interval (every
+  60s by default) with `Authorization: Bearer <token>`. Returns the
+  *resolved* policy set for the calling endpoint: one effective policy per
+  `type`, after applying "most specific target wins" (device beats group
+  beats all; ties break on most recently updated) -- see "Policies" below.
+- `POST /api/agents/policy/ack` -- agent calls after applying a changed
+  policy set, with `Authorization: Bearer <token>`. Records
+  `policy_acknowledgments` rows the console uses for sync-status. Rejects
+  (`409`) any `policy_ids` entry that isn't currently the effective
+  (resolution-winning) policy for that endpoint -- acking an overridden
+  policy would make sync-status lie about what's actually in effect.
 - `GET /api/endpoints` -- debug/passthrough list (the frontend normally
   reads Supabase directly instead).
+- `GET /api/endpoints/sync-status` -- per-endpoint overall policy sync
+  status (`synced` / `pending` / `never_synced` / `no_policies`), used for
+  the Endpoints page's "Policy Sync" column.
 - `POST /api/enrollment-codes` -- admin console generates a single-use,
   24h-expiry code (`{ code, expires_at }`) for the "Add computer" flow.
 - `PATCH /api/endpoints/:id` -- admin rename (`display_name`) and/or
@@ -127,6 +150,14 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
 - `PATCH /api/users/:id/role` -- change a user's role. `super_admin` only;
   you can't change your own role (avoids a lone super_admin locking
   themselves out).
+- `GET /api/policies`, `POST /api/policies`, `PATCH /api/policies/:id`,
+  `DELETE /api/policies/:id` -- policy CRUD. Any authenticated role can
+  read (the frontend normally reads Supabase directly with realtime
+  instead, like endpoints/groups); `admin`/`super_admin` only to write.
+- `GET /api/policies/:id/sync-status` -- per-endpoint status for one
+  policy's own target set: `synced`, `pending`, `never_synced`, or
+  `overridden` (a more specific policy of the same type wins at that
+  endpoint, so this one isn't actually in effect there).
 - `GET /health` -- basic liveness check.
 
 All routes above except the agent-facing ones and `/health` require
@@ -205,7 +236,82 @@ after the password step. `read_only`/`auditor` can disable it again from
 the same page; `admin`/`super_admin` can't remove their only factor (it's
 mandatory for those roles).
 
-## 5. Install/run the agent
+## 5. Policies
+
+The **Policies** page (any authenticated role can view it; create/edit/
+delete controls are hidden for `auditor`/`read_only`, same gating pattern as
+the rest of the console) is where you create a policy:
+
+1. **New policy** -> give it a name, pick a **type** (only `block_usb_storage`
+   exists so far -- more types arrive one per future milestone, each adding
+   real enforcement for one channel), toggle **Enabled**, and pick a
+   **target**:
+   - **All endpoints** -- applies everywhere.
+   - **Specific endpoint** -- picked from the same endpoint dropdown used
+     elsewhere in the console.
+   - **Group** -- picked from the same group dropdown.
+2. Save. Every endpoint matching that target picks it up on its next policy
+   poll (every 60s by default).
+
+### How targeting/precedence works
+
+An endpoint can match more than one policy of the same `type` at once (e.g.
+an "All endpoints" `block_usb_storage` policy *and* a group-targeted one for
+a group that endpoint belongs to). The manager resolves this server-side,
+per type, before the agent ever sees it -- **most specific target wins**:
+device-targeted beats group-targeted beats all-targeted; if two policies
+tie on specificity (e.g. two "All endpoints" policies of the same type),
+the most recently updated one wins. `GET /api/agents/policy` only ever
+returns this resolved, de-duplicated set (one policy per type) -- the agent
+never has to do its own conflict resolution. This resolution logic lives in
+`manager/server/src/lib/policyResolver.js`.
+
+### Sync status
+
+Every resolved policy set has a `resolved_hash` (a hash over the effective
+set). When the agent applies a changed set, it acks the policy ids it
+applied along with that hash. The console compares the endpoint's most
+recent ack hash against the *current* resolved hash for that endpoint to
+classify each endpoint as:
+
+- **Synced** -- last ack matches the current resolved policy set.
+- **Pending** -- the endpoint has acked before, but something changed since
+  (a policy was edited, or a new one now applies) and it hasn't re-synced
+  yet.
+- **Never synced** -- policies apply to this endpoint but it has never
+  acked (agent not yet running/reachable, or still on its first poll
+  cycle).
+- **No policies** -- nothing currently targets this endpoint. Deliberately
+  distinct from the other three: nothing is actually owed, so it's not
+  "pending" or "never synced" anything.
+- **Overridden** (policy-level sync-status view only) -- this specific
+  policy isn't the one in effect at that endpoint because a more specific
+  policy of the same type won instead.
+
+See it on the **Endpoints** page's "Policy Sync" column (overall status per
+endpoint), or on the **Policies** page's "View sync status" per policy
+(per-endpoint breakdown for that policy's own target set, e.g. "3/5
+endpoints synced").
+
+### Verifying sync via agent logs
+
+`%ProgramData%\EndpointDLP\logs\agent.log` (or the console window if
+running via `dotnet run`) logs every policy change the agent applies,
+prefixed `[POLICY]`:
+
+```
+[POLICY] block_usb_storage = True -- USB storage would now be blocked.
+```
+
+On startup, before its first successful fetch, it logs that it's running
+with a safe baseline (no restrictions). If it has a cached policy from a
+previous run, it re-logs that cached state immediately on startup too, so
+you can confirm what's actually enforced even before the manager is
+reachable. If a poll cycle fails (manager unreachable), it logs a warning
+naming the `resolved_hash` it's still enforcing from cache -- it never
+silently reverts to "no restrictions" just because the manager is down.
+
+## 6. Install/run the agent
 
 Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
 on the machine you build on, and the .NET 8 runtime on the machine the
@@ -271,14 +377,24 @@ Precedence (highest wins), all standard .NET configuration providers:
    reissues a fresh token server-side.
 4. Network/manager failures retry with exponential backoff (5s up to 5min)
    instead of crashing the service.
-5. Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet --
+5. Separately, every 60s (configurable via `Agent:PolicyPollIntervalSeconds`
+   -- a different loop/interval than heartbeat on purpose, so one never
+   delays the other), calls `GET /api/agents/policy` with the same bearer
+   token, compares the result against the local cache
+   (`%ProgramData%\EndpointDLP\policy.json`), and if it changed: saves the
+   new cache, logs what it would now enforce (`[POLICY] ...`), and calls
+   `POST /api/agents/policy/ack`. If the manager is unreachable, it keeps
+   enforcing (logging) whatever's in the cache -- it does not fail open to
+   "no restrictions". Before any policy has ever been fetched, the safe
+   baseline is no restrictions. See "Policies" above for the full picture.
+6. Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet --
    fine for this milestone, revisit later).
 
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, realtime)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, realtime)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -286,12 +402,16 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 
 ## Out of scope for this milestone
 
-USB control, clipboard/file/print monitoring, policy engine, sensitive data
-discovery, incident management, alerts, reports, remote actions,
-self-protection/tamper resistance, and integrations. Also explicitly out of
-scope for the user-management milestone specifically: user
-deletion/deactivation (Supabase Auth user deletion has more edge cases --
-follow-up), SSO/OAuth providers, session timeout policies, and audit
+Real enforcement for any channel (USB blocking, clipboard/file/print
+monitoring, browser upload detection -- `block_usb_storage` today only logs
+what it would do), sensitive data discovery, incident management, alerts,
+reports, remote actions, agent auto-update, self-protection/tamper
+resistance, and integrations. Also out of scope for the policy pipeline
+specifically: any policy `type` beyond `block_usb_storage` (each
+enforcement channel adds its own type in its own later milestone). Also
+explicitly out of scope for the user-management milestone specifically:
+user deletion/deactivation (Supabase Auth user deletion has more edge cases
+-- follow-up), SSO/OAuth providers, session timeout policies, and audit
 logging beyond login history. All come later.
 =======
 # Aegis-DLP

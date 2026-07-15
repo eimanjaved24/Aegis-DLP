@@ -91,3 +91,33 @@ export function updateUserRole(id, role) {
     body: JSON.stringify({ role }),
   });
 }
+
+// Policies -- the list itself is normally read directly from Supabase with
+// realtime (see hooks/usePolicies.js, same pattern as useGroups); these
+// cover the writes and the sync-status views, which need server-side
+// resolution logic (see manager/server/src/lib/policyResolver.js).
+export function createPolicy(policy) {
+  return request('/api/policies', {
+    method: 'POST',
+    body: JSON.stringify(policy),
+  });
+}
+
+export function updatePolicy(id, updates) {
+  return request(`/api/policies/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+}
+
+export function deletePolicy(id) {
+  return request(`/api/policies/${id}`, { method: 'DELETE' });
+}
+
+export function fetchPolicySyncStatus(id) {
+  return request(`/api/policies/${id}/sync-status`);
+}
+
+export function fetchEndpointsSyncStatus() {
+  return request('/api/endpoints/sync-status');
+}
