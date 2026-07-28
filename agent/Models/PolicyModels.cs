@@ -9,7 +9,11 @@ public record PolicyItem(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("enabled")] bool Enabled,
-    [property: JsonPropertyName("updated_at")] string UpdatedAt);
+    [property: JsonPropertyName("updated_at")] string UpdatedAt,
+    // Only populated for type="block_file_copy" (null for every other
+    // type) -- the extensions to delete on sight when found on a USB
+    // drive. See IFileCopyEnforcer for the enforcement mechanism.
+    [property: JsonPropertyName("extensions")] List<string>? Extensions = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known

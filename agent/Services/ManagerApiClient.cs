@@ -70,4 +70,19 @@ public class ManagerApiClient
         var result = await response.Content.ReadFromJsonAsync<PolicyAckResponse>(cancellationToken: ct);
         return result ?? throw new InvalidOperationException("Manager returned an empty policy ack response.");
     }
+
+    public async Task<FileEventBatchResponse> UploadFileEventsAsync(string apiToken, FileEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/file-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<FileEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty file-events response.");
+    }
 }

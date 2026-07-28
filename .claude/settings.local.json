@@ -35,7 +35,17 @@
       "Bash(npm run *)",
       "Bash(dotnet build *)",
       "Bash(dotnet clean *)",
-      "PowerShell(Out-Null *)"
+      "PowerShell(Out-Null *)",
+      "Bash(dotnet --list-sdks)",
+      "PowerShell(dotnet --version)",
+      "Bash(node --check src/routes/fileEvents.js)",
+      "Bash(node --check src/index.js)",
+      "PowerShell(Get-Command *)",
+      "Bash(node --check src/routes/policies.js)",
+      "Bash(node --check src/lib/policyResolver.js)",
+      "Bash(xargs -0 -n1 node --check)",
+      "Bash(npm test *)",
+      "Bash(node --check test/policyResolver.test.js)"
     ]
   }
 }

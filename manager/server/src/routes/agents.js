@@ -10,6 +10,13 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HEARTBEAT_INTERVAL_SECONDS = Number(process.env.HEARTBEAT_INTERVAL_SECONDS || 30);
 const POLICY_POLL_INTERVAL_SECONDS = Number(process.env.POLICY_POLL_INTERVAL_SECONDS || 60);
 
+const VALID_FILE_EVENT_TYPES = new Set(['create', 'delete', 'rename', 'modify', 'move']);
+const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
+// Hard cap on events accepted per call -- the agent is expected to flush
+// well under this (see FileActivityWatcher's batch size default), this is
+// just a backstop against one oversized/malformed request.
+const MAX_FILE_EVENTS_PER_BATCH = 1000;
+
 // Shared by every agent-facing route below the register call: resolves
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
@@ -188,6 +195,11 @@ router.get('/policy', async (req, res) => {
       type: p.type,
       enabled: p.enabled,
       updated_at: p.updated_at,
+      // Only meaningful for block_file_copy (null for every other type) --
+      // included unconditionally since it's harmless for types that don't
+      // use it, same as this route omits target_type/target_id, which the
+      // agent also never needs to see (resolution already happened here).
+      extensions: p.extensions ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -250,6 +262,93 @@ router.post('/policy/ack', async (req, res) => {
   }
 
   return res.status(200).json({ ok: true, acknowledged: rows.length });
+});
+
+// Validates one item of the `events` array against the file_events check
+// constraints (migration 0007). Returns an error string, or null if valid.
+function validateFileEventItem(item, index) {
+  if (!item || typeof item !== 'object') {
+    return `events[${index}] must be an object`;
+  }
+  const { event_type: eventType, file_path: filePath, file_name: fileName, location_type: locationType, occurred_at: occurredAt } =
+    item;
+
+  if (!eventType || !VALID_FILE_EVENT_TYPES.has(eventType)) {
+    return `events[${index}].event_type must be one of: ${[...VALID_FILE_EVENT_TYPES].join(', ')}`;
+  }
+  if (!filePath || typeof filePath !== 'string') {
+    return `events[${index}].file_path is required`;
+  }
+  if (!fileName || typeof fileName !== 'string') {
+    return `events[${index}].file_name is required`;
+  }
+  if (!locationType || !VALID_LOCATION_TYPES.has(locationType)) {
+    return `events[${index}].location_type must be one of: ${[...VALID_LOCATION_TYPES].join(', ')}`;
+  }
+  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
+    return `events[${index}].occurred_at must be a valid timestamp`;
+  }
+  if (item.extension !== undefined && item.extension !== null && typeof item.extension !== 'string') {
+    return `events[${index}].extension must be a string or null`;
+  }
+  if (
+    item.file_size_bytes !== undefined &&
+    item.file_size_bytes !== null &&
+    (typeof item.file_size_bytes !== 'number' || item.file_size_bytes < 0)
+  ) {
+    return `events[${index}].file_size_bytes must be a non-negative number or null`;
+  }
+
+  return null;
+}
+
+// POST /api/agents/file-events
+// Requires "Authorization: Bearer <token>". Batch ingest for the file
+// activity monitoring milestone -- the agent buffers locally (see
+// agent/Services/FileEventQueue.cs) and flushes periodically rather than
+// calling this once per file event. Detection/logging only: this route
+// never blocks or rejects a request based on what the events describe.
+router.post('/file-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_FILE_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_FILE_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateFileEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => ({
+    endpoint_id: endpoint.id,
+    event_type: item.event_type,
+    file_path: item.file_path,
+    file_name: item.file_name,
+    extension: item.extension || null,
+    location_type: item.location_type,
+    file_size_bytes: item.file_size_bytes ?? null,
+    occurred_at: item.occurred_at,
+  }));
+
+  const { error } = await supabase.from('file_events').insert(rows);
+
+  if (error) {
+    console.error('[file-events] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
 module.exports = router;

@@ -121,3 +121,16 @@ export function fetchPolicySyncStatus(id) {
 export function fetchEndpointsSyncStatus() {
   return request('/api/endpoints/sync-status');
 }
+
+// File activity -- read_only+ (any authenticated role) via Express rather
+// than a direct Supabase read (see routes/fileEvents.js): filtering/
+// pagination logic lives server-side, same reasoning as login-history.
+export function fetchFileEvents(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/file-events?${params.toString()}`);
+}

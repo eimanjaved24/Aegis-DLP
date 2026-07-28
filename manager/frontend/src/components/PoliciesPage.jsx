@@ -8,13 +8,14 @@ import PolicyFormModal from './PolicyFormModal';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
-const TYPE_LABELS = { block_usb_storage: 'Block USB storage' };
+const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy' };
 
 const STATUS_LABELS = {
   synced: 'Synced',
   pending: 'Pending',
   never_synced: 'Never synced',
   overridden: 'Overridden',
+  excluded: 'Excluded',
 };
 
 const STATUS_CLASSES = {
@@ -22,6 +23,7 @@ const STATUS_CLASSES = {
   pending: 'text-amber-700',
   never_synced: 'text-slate-500',
   overridden: 'text-slate-400',
+  excluded: 'text-slate-400',
 };
 
 export default function PoliciesPage() {
@@ -113,6 +115,12 @@ export default function PoliciesPage() {
 
       {actionError && <p className="text-sm text-red-600">{actionError}</p>}
 
+      <p className="text-xs text-slate-400">
+        "Block file copy" is reactive, not preventive: the agent deletes a matching file immediately after
+        detecting it land on a USB drive, it does not stop the write in progress. A very fast copy can
+        complete before removal -- see the root README for the full explanation.
+      </p>
+
       <div className="overflow-x-auto rounded-lg border border-slate-200">
         <table className="min-w-full divide-y divide-slate-200 text-sm">
           <thead className="bg-slate-50">
@@ -140,8 +148,20 @@ export default function PoliciesPage() {
                   <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{policy.name}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {TYPE_LABELS[policy.type] || policy.type}
+                    {policy.type === 'block_file_copy' && policy.extensions?.length > 0 && (
+                      <div className="text-xs text-slate-400">
+                        Blocks: {policy.extensions.map((ext) => `*.${ext}`).join(', ')}
+                      </div>
+                    )}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">{targetLabel(policy)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                    {targetLabel(policy)}
+                    {policy.excluded_group_id && (
+                      <div className="text-xs text-slate-400">
+                        Except: {groupById.get(policy.excluded_group_id) || 'Unknown group'}
+                      </div>
+                    )}
+                  </td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {policy.enabled ? 'Yes' : 'No'}
                   </td>
@@ -217,13 +237,14 @@ function SyncStatusDetail({ loading, data }) {
   }
 
   const { summary, endpoints } = data;
-  const syncable = summary.total - summary.overridden;
+  const syncable = summary.total - summary.overridden - (summary.excluded || 0);
 
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium text-slate-700">
         {summary.synced}/{syncable} endpoints synced
         {summary.overridden > 0 && ` (${summary.overridden} overridden by a more specific policy)`}
+        {summary.excluded > 0 && ` (${summary.excluded} excluded)`}
       </p>
       <p className="text-xs text-slate-400">
         "Synced" means the agent has already applied real enforcement, not just fetched the policy. A USB

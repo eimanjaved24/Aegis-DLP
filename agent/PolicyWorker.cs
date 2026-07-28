@@ -13,10 +13,10 @@ namespace EndpointDlp.Agent;
 // fresh token after Worker re-registers post-401, instead of needing to
 // coordinate directly with that loop.
 //
-// This is the first *real* enforcement milestone: block_usb_storage
-// actually disables USB mass storage via IUsbEnforcer (see
-// WindowsUsbStorageEnforcer for the mechanism and its documented
-// limitations), not just a log line.
+// Two enforcement channels today: block_usb_storage (preventive -- see
+// IUsbEnforcer/WindowsUsbStorageEnforcer) and block_file_copy (reactive
+// detect-and-delete, NOT prevention -- see IFileCopyEnforcer's doc comment
+// before assuming otherwise).
 public class PolicyWorker : BackgroundService
 {
     private readonly ILogger<PolicyWorker> _logger;
@@ -24,6 +24,7 @@ public class PolicyWorker : BackgroundService
     private readonly ConfigStore _configStore;
     private readonly PolicyStore _policyStore;
     private readonly IUsbEnforcer _usbEnforcer;
+    private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -32,6 +33,7 @@ public class PolicyWorker : BackgroundService
         ConfigStore configStore,
         PolicyStore policyStore,
         IUsbEnforcer usbEnforcer,
+        IFileCopyEnforcer fileCopyEnforcer,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -39,6 +41,7 @@ public class PolicyWorker : BackgroundService
         _configStore = configStore;
         _policyStore = policyStore;
         _usbEnforcer = usbEnforcer;
+        _fileCopyEnforcer = fileCopyEnforcer;
         _options = options;
     }
 
@@ -59,9 +62,10 @@ public class PolicyWorker : BackgroundService
             // live already-connected-device disable needs re-running for a
             // device that was replugged while the service was stopped).
             _logger.LogInformation(
-                "Reconciling USB enforcement with last cached policy on startup (resolved_hash={Hash}). Current driver state: blocked={CurrentlyBlocked}.",
+                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}.",
                 cached.ResolvedHash,
-                _usbEnforcer.IsCurrentlyBlocked());
+                _usbEnforcer.IsCurrentlyBlocked(),
+                _fileCopyEnforcer.IsCurrentlyBlocked());
             ApplyEffectivePolicies(cached);
         }
 
@@ -157,7 +161,7 @@ public class PolicyWorker : BackgroundService
     }
 
     // Applies real enforcement for every policy type this agent knows how
-    // to enforce (today: block_usb_storage only) and logs every action
+    // to enforce (block_usb_storage, block_file_copy) and logs every action
     // taken -- including no-ops ("already in that state") and failures, not
     // just "policy received". Returns false if any enforcement action
     // failed, so the caller can withhold the ack.
@@ -169,28 +173,66 @@ public class PolicyWorker : BackgroundService
         }
 
         var usbItem = policy.Policies.Find(p => p.Type == "block_usb_storage");
-        var shouldBlock = usbItem?.Enabled ?? false;
+        var shouldBlockUsb = usbItem?.Enabled ?? false;
 
-        var result = shouldBlock ? _usbEnforcer.Block() : _usbEnforcer.Unblock();
+        var usbResult = shouldBlockUsb ? _usbEnforcer.Block() : _usbEnforcer.Unblock();
 
-        if (result.Success)
+        if (usbResult.Success)
         {
             _logger.LogInformation(
                 "[POLICY] block_usb_storage = {ShouldBlock}. {Detail}",
-                shouldBlock,
-                result.Detail);
+                shouldBlockUsb,
+                usbResult.Detail);
         }
         else
         {
             _logger.LogError(
                 "[POLICY] Failed to apply block_usb_storage = {ShouldBlock}: {Detail}",
-                shouldBlock,
-                result.Detail);
+                shouldBlockUsb,
+                usbResult.Detail);
+        }
+
+        var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
+        var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
+        var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
+
+        FileCopyEnforcementResult fileCopyResult;
+        if (shouldBlockFileCopy && hasExtensions)
+        {
+            fileCopyResult = _fileCopyEnforcer.Block(fileCopyItem!.Extensions!);
+        }
+        else
+        {
+            fileCopyResult = _fileCopyEnforcer.Unblock();
+            if (shouldBlockFileCopy && !hasExtensions)
+            {
+                // Shouldn't happen -- Express requires extensions whenever
+                // type is block_file_copy (migration 0008) -- but if it
+                // ever does, fail safe to "not blocking" rather than
+                // calling Block() with nothing to match, and say so loudly.
+                _logger.LogWarning(
+                    "[POLICY] block_file_copy is enabled but has no extensions configured -- treating as unblocked until the policy is fixed in the console.");
+            }
+        }
+
+        if (fileCopyResult.Success)
+        {
+            _logger.LogInformation(
+                "[POLICY] block_file_copy = {ShouldBlock}. {Detail}",
+                shouldBlockFileCopy && hasExtensions,
+                fileCopyResult.Detail);
+        }
+        else
+        {
+            _logger.LogError(
+                "[POLICY] Failed to apply block_file_copy = {ShouldBlock}: {Detail}",
+                shouldBlockFileCopy,
+                fileCopyResult.Detail);
         }
 
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy")
             {
                 // Future milestones add real enforcement per type; until
                 // then, log so an unrecognized type is still visible rather
@@ -202,6 +244,6 @@ public class PolicyWorker : BackgroundService
             }
         }
 
-        return result.Success;
+        return usbResult.Success && fileCopyResult.Success;
     }
 }
