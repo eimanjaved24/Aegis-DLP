@@ -5,13 +5,13 @@
 // tiles stay in muted ink so they never masquerade as live data.
 export default function StatTile({ label, value, tone = 'neutral', note }) {
   const toneClass =
-    tone === 'good' ? 'text-[#0ca30c]' : tone === 'critical' ? 'text-[#d03b3b]' : 'text-slate-900';
+    tone === 'good' ? 'text-[#34d399]' : tone === 'critical' ? 'text-[#f87171]' : 'text-ink';
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4">
-      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+    <div className="rounded-lg border border-line bg-surface-2 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">{label}</p>
       <p className={`mt-1 text-2xl font-semibold ${toneClass}`}>{value}</p>
-      {note && <p className="mt-1 text-xs text-slate-400">{note}</p>}
+      {note && <p className="mt-1 text-xs text-ink-faint">{note}</p>}
     </div>
   );
 }

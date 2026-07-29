@@ -1,8 +1,27 @@
 import { useEffect, useState } from 'react';
 import { listUsers, updateUserRole } from '../lib/api';
 import { useAuth } from '../hooks/useAuth';
+import PageHeader from './PageHeader';
 
 const ROLES = ['super_admin', 'admin', 'auditor', 'read_only'];
+
+const ROLE_LABELS = {
+  super_admin: 'Super admin',
+  admin: 'Admin',
+  auditor: 'Auditor',
+  read_only: 'Read only',
+};
+
+// Color-codes the role select itself so tiers are scannable at a glance,
+// the same way DetectionsPage/PoliciesPage color-code status -- rather
+// than adding a separate read-only badge next to an otherwise-plain
+// dropdown.
+const ROLE_CLASSES = {
+  super_admin: 'border-violet-500/30 bg-violet-500/15 text-violet-300',
+  admin: 'border-blue-500/30 bg-blue-500/15 text-blue-300',
+  auditor: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
+  read_only: 'border-line bg-surface-1 text-ink-muted',
+};
 
 export default function UsersPage() {
   const { user } = useAuth();
@@ -38,43 +57,45 @@ export default function UsersPage() {
     }
   }
 
-  if (loading) return <p className="p-6 text-slate-500">Loading users...</p>;
-  if (error) return <p className="p-6 text-red-600">Failed to load users: {error}</p>;
+  if (loading) return <p className="p-6 text-ink-muted">Loading users...</p>;
+  if (error) return <p className="p-6 text-red-400">Failed to load users: {error}</p>;
 
   return (
     <div className="space-y-3">
-      {actionError && <p className="text-sm text-red-600">{actionError}</p>}
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
-          <thead className="bg-slate-50">
+      <PageHeader title="Users" description="Manage roles and access across your team." />
+
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
+      <div className="overflow-x-auto rounded-lg border border-line">
+        <table className="min-w-full divide-y divide-line text-sm">
+          <thead className="bg-surface-1">
             <tr>
               <Th>Email</Th>
               <Th>Role</Th>
               <Th>Joined</Th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 bg-white">
+          <tbody className="divide-y divide-line bg-surface-2">
             {users.map((u) => (
-              <tr key={u.id} className="hover:bg-slate-50">
-                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+              <tr key={u.id} className="hover:bg-surface-1">
+                <td className="whitespace-nowrap px-4 py-3 font-medium text-ink">
                   {u.email}
-                  {u.id === user.id && <span className="ml-2 text-xs text-slate-400">(you)</span>}
+                  {u.id === user.id && <span className="ml-2 text-xs text-ink-faint">(you)</span>}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3">
                   <select
                     value={u.role}
                     disabled={u.id === user.id}
                     onChange={(e) => handleRoleChange(u.id, e.target.value)}
-                    className="rounded-md border border-slate-300 px-2 py-1 text-sm disabled:opacity-50"
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-50 ${ROLE_CLASSES[u.role] || ROLE_CLASSES.read_only}`}
                   >
                     {ROLES.map((r) => (
                       <option key={r} value={r}>
-                        {r}
+                        {ROLE_LABELS[r] || r}
                       </option>
                     ))}
                   </select>
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {new Date(u.created_at).toLocaleDateString()}
                 </td>
               </tr>
@@ -88,7 +109,7 @@ export default function UsersPage() {
 
 function Th({ children }) {
   return (
-    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-ink-muted">
       {children}
     </th>
   );

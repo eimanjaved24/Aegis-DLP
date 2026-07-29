@@ -122,15 +122,14 @@ export function fetchEndpointsSyncStatus() {
   return request('/api/endpoints/sync-status');
 }
 
-// File activity -- read_only+ (any authenticated role) via Express rather
-// than a direct Supabase read (see routes/fileEvents.js): filtering/
-// pagination logic lives server-side, same reasoning as login-history.
-export function fetchFileEvents(filters = {}) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined && value !== null && value !== '') {
-      params.set(key, value);
-    }
-  }
-  return request(`/api/file-events?${params.toString()}`);
+// Detections -- the list itself is read directly from Supabase with
+// realtime (see hooks/useDetections.js, same pattern as usePolicies);
+// this covers the one write action available from the console: triaging
+// an alert (acknowledge/resolve/mark false positive). admin/super_admin
+// only, same tier as policy writes.
+export function updateDetectionStatus(id, status) {
+  return request(`/api/detections/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
 }

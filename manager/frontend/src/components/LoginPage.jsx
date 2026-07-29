@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { supabase } from '../supabaseClient';
-import { recordLogin } from '../lib/api';
 import MfaChallengeGate from './MfaChallengeGate';
 
 // Internal steps: 'credentials' (sign in or sign up) -> 'mfa-challenge'
@@ -17,14 +16,6 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-
-  async function completeLogin() {
-    try {
-      await recordLogin();
-    } catch {
-      // Non-fatal -- don't block access to the console over a logging call.
-    }
-  }
 
   async function handleCredentialsSubmit(e) {
     e.preventDefault();
@@ -43,7 +34,8 @@ export default function LoginPage() {
           return;
         }
         // Email confirmations disabled -- signUp already returned a session.
-        await completeLogin();
+        // Login recording happens centrally in useAuth.jsx once the session
+        // is fully authenticated -- nothing to do here.
         setSubmitting(false);
         return;
       }
@@ -60,7 +52,8 @@ export default function LoginPage() {
         return;
       }
 
-      await completeLogin();
+      // Login recording happens centrally in useAuth.jsx once the session
+      // is fully authenticated -- nothing to do here.
       setSubmitting(false);
     } catch (err) {
       setError(err.message);
@@ -89,7 +82,11 @@ export default function LoginPage() {
   }
 
   if (step === 'mfa-challenge') {
-    return <MfaChallengeGate onVerified={completeLogin} />;
+    // In practice, App.jsx's own MFA gate takes over before this branch
+    // ever renders for an MFA-required account (see useAuth.jsx's comment
+    // on the login-recording effect for why) -- kept as a defensive
+    // fallback rather than removed, in case that timing ever changes.
+    return <MfaChallengeGate onVerified={() => {}} />;
   }
 
   if (mode === 'forgot') {
@@ -103,20 +100,20 @@ export default function LoginPage() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
           />
-          {error && <p className="text-sm text-red-600">{error}</p>}
+          {error && <p className="text-sm text-red-400">{error}</p>}
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
             {submitting ? 'Sending...' : 'Send reset link'}
           </button>
           <button
             type="button"
             onClick={() => setMode('signin')}
-            className="w-full text-center text-sm text-slate-500 hover:underline"
+            className="w-full text-center text-sm text-ink-muted hover:underline"
           >
             Back to sign in
           </button>
@@ -135,7 +132,7 @@ export default function LoginPage() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="you@example.com"
-          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
         />
         <input
           required
@@ -144,14 +141,14 @@ export default function LoginPage() {
           onChange={(e) => setPassword(e.target.value)}
           placeholder="Password"
           minLength={8}
-          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
         />
-        {notice && <p className="text-sm text-slate-600">{notice}</p>}
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {notice && <p className="text-sm text-ink-muted">{notice}</p>}
+        {error && <p className="text-sm text-red-400">{error}</p>}
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
         >
           {submitting ? 'Please wait...' : mode === 'signup' ? 'Sign up' : 'Sign in'}
         </button>
@@ -159,12 +156,12 @@ export default function LoginPage() {
           <button
             type="button"
             onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')}
-            className="text-slate-500 hover:underline"
+            className="text-ink-muted hover:underline"
           >
             {mode === 'signup' ? 'Have an account? Sign in' : "Don't have an account? Sign up"}
           </button>
           {mode === 'signin' && (
-            <button type="button" onClick={() => setMode('forgot')} className="text-slate-500 hover:underline">
+            <button type="button" onClick={() => setMode('forgot')} className="text-ink-muted hover:underline">
               Forgot password?
             </button>
           )}
@@ -176,9 +173,9 @@ export default function LoginPage() {
 
 function AuthShell({ title, children }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-      <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="mb-6 text-xl font-semibold text-slate-900">{title}</h1>
+    <div className="flex min-h-screen items-center justify-center bg-surface-0 p-8">
+      <div className="w-full max-w-sm rounded-lg border border-line bg-surface-2 p-6 shadow-sm">
+        <h1 className="mb-6 text-xl font-semibold text-ink">{title}</h1>
         {children}
       </div>
     </div>

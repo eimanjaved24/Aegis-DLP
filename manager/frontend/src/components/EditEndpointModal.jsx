@@ -31,25 +31,25 @@ export default function EditEndpointModal({ endpoint, onClose, onSaved }) {
     <Modal title="Edit endpoint" onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700">Display name</label>
+          <label className="mb-1 block text-sm font-medium text-ink">Display name</label>
           <input
             autoFocus
             required
             value={displayName}
             onChange={(e) => setDisplayName(e.target.value)}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
           />
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-ink-faint">
             Manager-only label. Actual hostname ({endpoint.hostname}) is still reported by the
             agent.
           </p>
         </div>
         <div>
-          <label className="mb-1 block text-sm font-medium text-slate-700">Group</label>
+          <label className="mb-1 block text-sm font-medium text-ink">Group</label>
           <select
             value={groupId}
             onChange={(e) => setGroupId(e.target.value)}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+            className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
           >
             <option value="">No group</option>
             {groups.map((group) => (
@@ -59,11 +59,11 @@ export default function EditEndpointModal({ endpoint, onClose, onSaved }) {
             ))}
           </select>
         </div>
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <p className="text-sm text-red-400">{error}</p>}
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
         >
           {submitting ? 'Saving...' : 'Save changes'}
         </button>

@@ -1,0 +1,293 @@
+Label,DetectionType,Length,DigitRatio,HasChecksum,ChecksumValid,PositiveKeywordHits,NegativeKeywordHits,ContextWindow
+true,card_number,16,1.0,1,1,2,0,please charge my visa card for the payment below
+true,card_number,16,1.0,1,1,3,0,update your mastercard debit details for the subscription
+true,card_number,16,1.0,1,1,2,0,enter your credit card number to complete checkout
+true,card_number,16,1.0,1,1,3,0,cvv and expiry required along with the card number
+true,card_number,16,1.0,1,1,1,0,customer provided their card during onboarding for billing
+false,card_number,16,1.0,1,1,1,2,for testing purposes use card number as a dummy value here
+false,card_number,16,1.0,1,1,1,2,example payment card used in the documentation sample below
+false,card_number,16,1.0,1,1,1,2,sample invoice includes a placeholder card number for reference
+false,card_number,16,1.0,1,1,1,3,lorem ipsum dummy card number inserted for layout testing
+false,card_number,16,1.0,1,1,1,3,version two test suite validates card parsing with a dummy input
+true,iban,24,0.83,1,1,3,0,please transfer the payment to this bank account iban below
+true,iban,24,0.83,1,1,4,0,beneficiary account and swift code are listed with the iban
+true,iban,24,0.83,1,1,2,0,update the account details to include the correct iban
+true,iban,24,0.83,1,1,3,0,salary will be credited to the bank account using this iban
+true,iban,24,0.83,1,1,1,0,vendor provided their iban for the payment settlement
+false,iban,24,0.83,1,1,3,2,example bank account iban shown in the documentation sample
+false,iban,24,0.83,1,1,2,2,sample iban used for testing the account validation logic
+false,iban,24,0.83,1,1,0,2,placeholder value inserted for the demo record reference
+false,iban,24,0.83,1,1,1,3,lorem ipsum dummy iban value for layout testing purposes
+false,iban,24,0.83,1,1,0,0,tracking reference for the shipment update logged here
+true,national_id,13,1.0,0,0,2,0,please attach a copy of your cnic identity card for verification
+true,national_id,13,1.0,0,0,2,0,nadra records show this cnic linked to the applicant
+true,national_id,13,1.0,0,0,1,0,the cnic number is required for the bank account opening
+true,national_id,13,1.0,0,0,3,0,identity verification requires the cnic and a valid id card
+true,national_id,13,1.0,0,0,1,0,employee cnic on file for hr records
+false,national_id,13,1.0,0,0,0,3,sample record with a dummy identification number for testing
+false,national_id,13,1.0,0,0,0,0,invoice reference number logged for the shipment record
+false,national_id,13,1.0,0,0,0,4,lorem ipsum dummy placeholder number used for layout testing
+false,national_id,13,1.0,0,0,0,1,version tracking number updated in the changelog today
+false,national_id,13,1.0,0,0,1,2,example cnic shown in the sample documentation guide
+true,email,22,0.05,0,0,3,0,please contact me via email or reply to this mail
+true,email,18,0.0,0,0,2,0,customer email captured during the signup process
+true,email,20,0.0,0,0,1,0,send the confirmation to my personal mail account
+true,email,19,0.0,0,0,2,0,employee personal email stored in the hr system
+true,email,21,0.0,0,0,2,0,client provided their email for correspondence
+false,email,24,0.0,0,0,1,2,example contact form was filled with sample data here
+false,email,20,0.0,0,0,0,2,dummy record inserted for testing the export pipeline
+false,email,23,0.0,0,0,0,3,lorem ipsum placeholder text generated for the sample layout
+false,email,25,0.0,0,0,0,0,invoice reference attached for the shipment tracking update
+false,email,18,0.0,0,0,1,2,example mail address used in the test documentation
+true,phone,11,0.91,0,0,3,0,please call my mobile phone number for urgent updates
+true,phone,11,0.91,0,0,1,0,customer contact number stored for delivery updates
+true,phone,11,0.91,0,0,1,0,employee cell number recorded in the directory
+true,phone,11,0.91,0,0,3,0,reach out on my mobile or call the office phone
+true,phone,11,0.91,0,0,1,0,driver phone number shared for the pickup
+false,phone,11,0.91,0,0,0,2,example number listed in the sample directory template
+false,phone,11,0.91,0,0,1,2,dummy contact inserted for testing the form validation
+false,phone,11,0.91,0,0,0,3,lorem ipsum placeholder digits used for layout testing
+false,phone,11,0.91,0,0,0,1,version tracking number logged for the release notes
+false,phone,11,0.91,0,0,1,2,example phone shown in the sample configuration file
+true,passport_number,9,0.78,0,0,1,0,please provide your passport number for the visa application
+true,passport_number,9,0.78,0,0,1,0,passport details recorded for the travel booking
+true,passport_number,9,0.78,0,0,2,0,the travel document and passport number must match
+true,passport_number,9,0.78,0,0,1,0,applicant passport copy attached to the file
+true,passport_number,9,0.78,0,0,1,0,passport verified against the immigration database
+false,passport_number,9,0.78,0,0,0,2,example code shown in the sample product catalog
+false,passport_number,9,0.78,0,0,1,2,dummy passport used in the testing environment only
+false,passport_number,9,0.78,0,0,0,3,lorem ipsum placeholder code inserted for layout testing
+false,passport_number,9,0.78,0,0,0,1,version tracking code updated in the release notes
+false,passport_number,9,0.78,0,0,1,2,sample passport format shown in the documentation example
+true,ip_address,13,0.77,0,0,2,0,the production server is reachable at this ip address
+true,ip_address,13,0.77,0,0,3,0,configure the host and network settings for the endpoint
+true,ip_address,12,0.75,0,0,1,0,database server listening on the internal address
+true,ip_address,13,0.77,0,0,1,0,firewall rule allows traffic from this endpoint
+true,ip_address,13,0.77,0,0,2,0,router assigns this address to the network host
+false,ip_address,13,0.77,0,0,0,2,example address shown in the sample configuration guide
+false,ip_address,13,0.77,0,0,1,2,dummy value used for testing the network diagram only
+false,ip_address,13,0.77,0,0,0,3,lorem ipsum placeholder address inserted for layout testing
+false,ip_address,13,0.77,0,0,0,1,version number listed in the release tracking sheet
+false,ip_address,13,0.77,0,0,1,2,example server address shown in the sample documentation
+true,cloud_credential,20,0.3,1,1,3,0,store the api key and secret securely in the vault
+true,cloud_credential,40,0.2,1,1,1,0,the access token was committed to the repository by mistake
+true,cloud_credential,20,0.3,1,1,1,0,deployment script reads the credential from the environment
+true,cloud_credential,20,0.3,1,1,2,0,rotate the api key after the security incident
+true,cloud_credential,40,0.2,1,1,2,0,leaked token and secret found in the public repository
+false,cloud_credential,20,0.3,1,1,2,2,example api key format shown in the documentation sample
+false,cloud_credential,20,0.3,1,1,1,2,dummy secret value used only for testing the integration
+false,cloud_credential,20,0.3,1,1,0,3,lorem ipsum placeholder string inserted for layout testing
+false,cloud_credential,20,0.3,1,1,1,2,sample credential shown in the tutorial documentation example
+false,cloud_credential,20,0.3,1,1,1,4,version test key placeholder used in the demo script
+true,card_number,16,1.0,1,1,2,0,please charge the invoice using my visa card ending as agreed
+true,card_number,16,1.0,1,1,2,0,for order number 88213 the customer's credit card was charged today
+false,card_number,16,1.0,1,1,0,0,the report lists a sixteen digit sequence among other numeric fields in the export
+false,card_number,16,1.0,1,1,0,0,quarterly figures include a long numeric identifier next to the audit column
+true,iban,24,0.83,1,1,2,0,reference the attached invoice and wire the balance to this bank account
+true,iban,24,0.83,1,1,2,0,order fulfilment team confirmed the beneficiary account for the refund
+false,iban,24,0.83,1,1,0,0,the spreadsheet cell contains a long alphanumeric code next to the totals
+false,iban,24,0.83,1,1,0,0,system generated a random identifier while rebuilding the search index
+true,national_id,13,1.0,0,0,1,0,reference number for the file matches the applicant's cnic on record
+true,national_id,13,1.0,0,0,1,0,order desk asked hr to confirm the employee cnic before releasing pay
+false,national_id,13,1.0,0,0,0,0,the ticket shows a thirteen digit code stamped on the shipping label
+false,national_id,13,1.0,0,0,0,0,warehouse scanner logged a numeric code while sorting the pallets
+true,email,20,0.0,0,0,1,0,order confirmation should be sent to the customer's personal mail address
+true,email,20,0.0,0,0,2,0,reference this thread and reply directly to the client's email above
+false,email,20,0.0,0,0,0,0,the log file shows an at-sign pattern buried in an unrelated stack trace
+false,email,20,0.0,0,0,0,0,parser output included a string matching that shape in the raw dump
+true,phone,11,0.91,0,0,1,0,order status text messages go to the customer's mobile number nightly
+true,phone,11,0.91,0,0,1,0,reference the delivery slip and call the driver on the number listed
+false,phone,11,0.91,0,0,0,0,the directory export contains an eleven digit code next to each row
+false,phone,11,0.91,0,0,0,0,batch job printed a numeric string while reconciling the ledger
+true,passport_number,9,0.78,0,0,1,0,order the visa renewal and attach the applicant's passport number
+true,passport_number,9,0.78,0,0,1,0,reference the travel booking confirmation against the passport on file
+false,passport_number,9,0.78,0,0,0,0,the manifest lists a nine character code next to the crate contents
+false,passport_number,9,0.78,0,0,0,0,inventory system assigned a code matching that pattern to the batch
+true,ip_address,13,0.77,0,0,1,0,order the firewall change so the endpoint stays reachable overnight
+true,ip_address,13,0.77,0,0,2,0,reference this ticket when the network team reassigns the host address
+false,ip_address,13,0.77,0,0,0,0,the coordinates in the puzzle happened to look like a dotted numeric run
+false,ip_address,13,0.77,0,0,0,0,a product model number in the catalog is formatted with dots like this
+true,cloud_credential,20,0.3,1,1,2,0,order was placed to rotate the leaked api key found in the repository
+true,cloud_credential,40,0.2,1,1,2,0,reference this incident report describing the exposed secret token
+false,cloud_credential,20,0.3,1,1,0,0,the config file shows a long alphanumeric string next to a comment
+false,cloud_credential,20,0.3,1,1,0,0,build output printed a random looking string during the packaging step
+true,order_id,10,0.6,0,0,1,0,customer's order id is required to process the return request
+true,order_id,10,0.6,0,0,2,0,please check the order status before the shipment leaves the warehouse
+true,order_id,10,0.6,0,0,2,0,order confirmation was sent once the payment checkout completed
+true,order_id,10,0.6,0,0,2,0,the warehouse team confirmed the order before it was placed on the truck
+true,order_id,10,0.6,0,0,1,0,support agent looked up the order to resolve the delivery complaint
+false,order_id,10,0.6,0,0,1,2,example order id format shown in the api documentation sample
+false,order_id,10,0.6,0,0,2,2,dummy order number used for testing the checkout flow
+false,order_id,10,0.6,0,0,1,3,lorem ipsum placeholder order value inserted for layout testing
+false,order_id,10,0.6,0,0,1,2,sample order record generated for the demo environment
+false,order_id,10,0.6,0,0,1,3,version test order id used in the sample script
+true,invoice_number,9,0.56,0,0,2,0,please charge the invoice and send the receipt to the customer
+true,invoice_number,9,0.56,0,0,3,0,billing team matched the invoice against the purchase order
+true,invoice_number,9,0.56,0,0,1,0,customer requested a copy of the invoice for their records
+true,invoice_number,9,0.56,0,0,1,0,the accountant reconciled the invoice with the bank statement
+true,invoice_number,9,0.56,0,0,1,0,invoice was generated automatically once the order shipped
+false,invoice_number,9,0.56,0,0,1,2,example invoice format shown in the documentation sample
+false,invoice_number,9,0.56,0,0,3,2,dummy invoice number used for testing the billing module
+false,invoice_number,9,0.56,0,0,1,3,lorem ipsum placeholder invoice inserted for layout testing
+false,invoice_number,9,0.56,0,0,1,2,sample invoice record generated for the demo environment
+false,invoice_number,9,0.56,0,0,1,3,version test invoice used in the sample script
+true,tracking_number,13,0.69,1,1,2,0,courier confirmed the tracking number once the parcel left the hub
+true,tracking_number,13,0.69,1,1,2,0,customer asked for the tracking number to check the consignment
+true,tracking_number,13,0.69,1,1,2,0,dispatch team shared the tracking details with the delivery rider
+true,tracking_number,13,0.69,1,1,3,0,the shipment tracking page updates automatically from the courier api
+true,tracking_number,13,0.69,1,1,2,0,awb number was printed on the shipping label before dispatch
+false,tracking_number,13,0.69,1,1,1,2,example tracking number format shown in the documentation sample
+false,tracking_number,13,0.69,1,1,2,2,dummy tracking code used for testing the courier integration
+false,tracking_number,13,0.69,1,1,1,3,lorem ipsum placeholder tracking value inserted for layout testing
+false,tracking_number,13,0.69,1,1,1,2,sample tracking record generated for the demo environment
+false,tracking_number,13,0.69,1,1,1,3,version test tracking number used in the sample script
+true,discount_code,8,0.5,0,0,2,0,apply the coupon code at checkout to get the discount
+true,discount_code,8,0.5,0,0,1,0,customer redeemed the promo code during the seasonal sale
+true,discount_code,8,0.5,0,0,1,0,marketing shared the new voucher code for loyal customers
+true,discount_code,8,0.5,0,0,2,0,the discount code expires at the end of the offer period
+true,discount_code,8,0.5,0,0,1,0,support confirmed the promo code was valid for this order
+false,discount_code,8,0.5,0,0,1,2,example coupon code format shown in the documentation sample
+false,discount_code,8,0.5,0,0,1,2,dummy promo code used for testing the checkout flow
+false,discount_code,8,0.5,0,0,1,3,lorem ipsum placeholder discount code inserted for layout testing
+false,discount_code,8,0.5,0,0,1,2,sample voucher code generated for the demo environment
+false,discount_code,8,0.5,0,0,1,3,version test coupon code used in the sample script
+true,gift_card_code,19,0.32,0,0,2,0,customer wants to redeem their gift card during checkout
+true,gift_card_code,19,0.32,0,0,1,0,please apply the gift card balance to the order total
+true,gift_card_code,19,0.32,0,0,1,0,support verified the gift card before issuing the refund
+true,gift_card_code,19,0.32,0,0,2,0,the voucher was issued as a gift card for the promotion
+true,gift_card_code,19,0.32,0,0,1,0,customer service confirmed the gift card was still valid
+false,gift_card_code,19,0.32,0,0,1,2,example gift card format shown in the documentation sample
+false,gift_card_code,19,0.32,0,0,1,2,dummy gift card code used for testing the redemption flow
+false,gift_card_code,19,0.32,0,0,1,3,lorem ipsum placeholder gift card inserted for layout testing
+false,gift_card_code,19,0.32,0,0,1,2,sample gift card record generated for the demo environment
+false,gift_card_code,19,0.32,0,0,1,3,version test gift card used in the sample script
+true,product_barcode,13,1.0,1,1,2,0,scan the product barcode before adding it to inventory
+true,product_barcode,13,1.0,1,1,1,0,the upc on this item does not match the catalog entry
+true,product_barcode,13,1.0,1,1,1,0,warehouse staff verified the ean code during stocktaking
+true,product_barcode,13,1.0,1,1,1,0,customer service checked the barcode to confirm the product
+true,product_barcode,13,1.0,1,1,2,0,pricing team updated the catalog using the scanned barcode
+false,product_barcode,13,1.0,1,1,1,2,example barcode format shown in the documentation sample
+false,product_barcode,13,1.0,1,1,2,2,dummy upc code used for testing the scanner integration
+false,product_barcode,13,1.0,1,1,1,3,lorem ipsum placeholder barcode inserted for layout testing
+false,product_barcode,13,1.0,1,1,1,2,sample ean record generated for the demo environment
+false,product_barcode,13,1.0,1,1,1,3,version test barcode used in the sample script
+true,sku,6,0.67,0,0,1,0,the sku for this product was updated after the price change
+true,sku,6,0.67,0,0,1,0,warehouse pulled the item using the sku printed on the label
+true,sku,6,0.67,0,0,1,0,customer support asked for the sku to check stock availability
+true,sku,6,0.67,0,0,1,0,inventory system flagged a mismatch between the sku and the listing
+true,sku,6,0.67,0,0,2,0,the product code on the invoice matches the sku in the catalog
+false,sku,6,0.67,0,0,1,2,example sku format shown in the documentation sample
+false,sku,6,0.67,0,0,1,2,dummy sku code used for testing the inventory module
+false,sku,6,0.67,0,0,1,3,lorem ipsum placeholder sku inserted for layout testing
+false,sku,6,0.67,0,0,1,2,sample sku record generated for the demo environment
+false,sku,6,0.67,0,0,1,3,version test sku used in the sample script
+true,rma_number,10,0.6,0,0,2,0,customer initiated a return and was issued an rma number
+true,rma_number,10,0.6,0,0,1,0,please attach the rma to the package before shipping it back
+true,rma_number,10,0.6,0,0,2,0,support confirmed the refund once the rma was processed
+true,rma_number,10,0.6,0,0,2,0,warehouse matched the returned item against the rma on file
+true,rma_number,10,0.6,0,0,2,0,the exchange request was approved and an rma was generated
+false,rma_number,10,0.6,0,0,1,2,example rma format shown in the documentation sample
+false,rma_number,10,0.6,0,0,2,2,dummy rma number used for testing the returns workflow
+false,rma_number,10,0.6,0,0,1,3,lorem ipsum placeholder rma inserted for layout testing
+false,rma_number,10,0.6,0,0,1,2,sample rma record generated for the demo environment
+false,rma_number,10,0.6,0,0,1,3,version test rma number used in the sample script
+true,wallet_transaction_id,9,1.0,0,0,2,0,customer paid through jazzcash and shared the transaction id for verification
+true,wallet_transaction_id,9,1.0,0,0,2,0,the easypaisa wallet confirmed the payment for this order
+true,wallet_transaction_id,9,1.0,0,0,2,0,support asked for the jazzcash transaction number to trace the payment
+true,wallet_transaction_id,9,1.0,0,0,2,0,refund was issued back to the customer's easypaisa mobile account
+true,wallet_transaction_id,9,1.0,0,0,3,0,finance team reconciled the jazzcash wallet transaction against the order
+false,wallet_transaction_id,9,1.0,0,0,2,2,example jazzcash transaction format shown in the documentation sample
+false,wallet_transaction_id,9,1.0,0,0,2,2,dummy easypaisa transaction id used for testing the payment gateway
+false,wallet_transaction_id,9,1.0,0,0,2,3,lorem ipsum placeholder wallet transaction inserted for layout testing
+false,wallet_transaction_id,9,1.0,0,0,1,2,sample jazzcash record generated for the demo environment
+false,wallet_transaction_id,9,1.0,0,0,2,3,version test easypaisa transaction used in the sample script
+true,loyalty_member_id,10,0.6,0,0,2,0,customer redeemed their loyalty points during checkout
+true,loyalty_member_id,10,0.6,0,0,3,0,support looked up the membership number to verify the rewards balance
+true,loyalty_member_id,10,0.6,0,0,2,0,the loyalty program assigns a unique member id to each customer
+true,loyalty_member_id,10,0.6,0,0,2,0,marketing exported the loyalty database for the rewards campaign
+true,loyalty_member_id,10,0.6,0,0,2,0,customer service updated the member profile after the loyalty upgrade
+false,loyalty_member_id,10,0.6,0,0,1,2,example loyalty format shown in the documentation sample
+false,loyalty_member_id,10,0.6,0,0,3,2,dummy membership number used for testing the rewards module
+false,loyalty_member_id,10,0.6,0,0,1,3,lorem ipsum placeholder loyalty id inserted for layout testing
+false,loyalty_member_id,10,0.6,0,0,1,2,sample member record generated for the demo environment
+false,loyalty_member_id,10,0.6,0,0,1,3,version test loyalty id used in the sample script
+true,db_connection_string,45,0.2,1,1,2,0,the deployment script reads the database connection string from the environment file
+true,db_connection_string,45,0.2,1,1,1,0,a developer accidentally committed the production connection string to the repository
+true,db_connection_string,45,0.2,1,1,2,0,support was asked to rotate the password embedded in the mongodb connection string
+true,db_connection_string,45,0.2,1,1,2,0,the ops team stored the server and password pair in a shared vault instead of a text file
+true,db_connection_string,45,0.2,1,1,2,0,an engineer pasted the live database credentials into a personal chat by mistake
+false,db_connection_string,45,0.2,1,1,1,2,example connection string format shown in the documentation sample
+false,db_connection_string,45,0.2,1,1,2,2,dummy database credentials used for testing the local environment
+false,db_connection_string,45,0.2,1,1,1,3,lorem ipsum placeholder connection string inserted for layout testing
+false,db_connection_string,45,0.2,1,1,1,2,sample server configuration generated for the demo environment
+false,db_connection_string,45,0.2,1,1,1,3,version test connection string used in the sample script
+true,internal_cost_price,9,0.44,0,0,1,0,the supplier renegotiated the wholesale price ahead of the new season
+true,internal_cost_price,9,0.44,0,0,1,0,finance flagged a mismatch between the cost price and the invoice from the vendor
+true,internal_cost_price,9,0.44,0,0,2,0,procurement shared the landed cost so the pricing team could set the margin
+true,internal_cost_price,9,0.44,0,0,0,0,the warehouse manager confirmed the unit cost before approving the purchase order
+true,internal_cost_price,9,0.44,0,0,1,0,leaking the supplier cost to a customer would undercut the entire pricing strategy
+false,internal_cost_price,9,0.44,0,0,1,2,example cost price format shown in the documentation sample
+false,internal_cost_price,9,0.44,0,0,1,2,dummy wholesale price used for testing the pricing module
+false,internal_cost_price,9,0.44,0,0,1,3,lorem ipsum placeholder cost price inserted for layout testing
+false,internal_cost_price,9,0.44,0,0,1,2,sample supplier cost record generated for the demo environment
+false,internal_cost_price,9,0.44,0,0,1,3,version test cost price used in the sample script
+true,employee_salary,10,0.5,0,0,1,0,hr updated the salary after the annual performance review
+true,employee_salary,10,0.5,0,0,2,0,payroll processed the compensation adjustment for the new hire
+true,employee_salary,10,0.5,0,0,1,0,the finance team confirmed the ctc before sending the offer letter
+true,employee_salary,10,0.5,0,0,1,0,an employee's take-home figure was shared in the wrong group chat
+true,employee_salary,10,0.5,0,0,1,0,the manager accidentally forwarded the payroll sheet outside the hr team
+false,employee_salary,10,0.5,0,0,1,2,example salary format shown in the documentation sample
+false,employee_salary,10,0.5,0,0,1,2,dummy payroll record used for testing the hr module
+false,employee_salary,10,0.5,0,0,1,3,lorem ipsum placeholder salary inserted for layout testing
+false,employee_salary,10,0.5,0,0,1,2,sample compensation record generated for the demo environment
+false,employee_salary,10,0.5,0,0,1,3,version test salary used in the sample script
+true,payment_gateway_secret_key,32,0.4,1,1,2,0,the stripe secret key was left in the checkout integration notes
+true,payment_gateway_secret_key,32,0.4,1,1,1,0,a support agent pasted the live razorpay key into a shared ticket
+true,payment_gateway_secret_key,32,0.4,1,1,2,0,the payment gateway secret key grants refund access on the merchant account
+true,payment_gateway_secret_key,32,0.4,1,1,1,0,an engineer accidentally committed the live api key for the payment gateway
+true,payment_gateway_secret_key,32,0.4,1,1,2,0,finance asked it to rotate the stripe secret after the incident
+false,payment_gateway_secret_key,32,0.4,1,1,1,2,example stripe key format shown in the documentation sample
+false,payment_gateway_secret_key,32,0.4,1,1,1,2,dummy gateway secret used for testing the checkout module
+false,payment_gateway_secret_key,32,0.4,1,1,1,3,lorem ipsum placeholder api key inserted for layout testing
+false,payment_gateway_secret_key,32,0.4,1,1,1,2,sample razorpay key generated for the demo environment
+false,payment_gateway_secret_key,32,0.4,1,1,1,3,version test gateway key used in the sample script
+true,admin_credential_pair,40,0.15,0,0,2,0,the onboarding note listed the admin login and password together
+true,admin_credential_pair,40,0.15,0,0,1,0,a former employee still had the store admin panel credentials
+true,admin_credential_pair,40,0.15,0,0,2,0,support shared the backoffice dashboard username and password in chat
+true,admin_credential_pair,40,0.15,0,0,1,0,the admin_user and admin_password pair was pasted into a personal note
+true,admin_credential_pair,40,0.15,0,0,2,0,the shopify admin login was written on a sticky note photo
+false,admin_credential_pair,40,0.15,0,0,1,2,example admin login format shown in the documentation sample
+false,admin_credential_pair,40,0.15,0,0,1,2,dummy admin credentials used for testing the panel module
+false,admin_credential_pair,40,0.15,0,0,1,3,lorem ipsum placeholder admin login inserted for layout testing
+false,admin_credential_pair,40,0.15,0,0,1,2,sample admin password record generated for the demo environment
+false,admin_credential_pair,40,0.15,0,0,1,3,version test admin login used in the sample script
+true,vendor_payout_account,12,1.0,0,0,2,0,the supplier payout account was updated ahead of this month settlement
+true,vendor_payout_account,12,1.0,0,0,1,0,finance double checked the vendor bank account before releasing payment
+true,vendor_payout_account,12,1.0,0,0,2,0,someone changed the seller settlement account without informing procurement
+true,vendor_payout_account,12,1.0,0,0,1,0,the vendor account number on file did not match the invoice
+true,vendor_payout_account,12,1.0,0,0,2,0,procurement flagged a mismatch in the supplier payout account details
+false,vendor_payout_account,12,1.0,0,0,1,2,example vendor account format shown in the documentation sample
+false,vendor_payout_account,12,1.0,0,0,1,2,dummy payout account used for testing the settlement module
+false,vendor_payout_account,12,1.0,0,0,1,3,lorem ipsum placeholder account number inserted for layout testing
+false,vendor_payout_account,12,1.0,0,0,1,2,sample vendor account record generated for the demo environment
+false,vendor_payout_account,12,1.0,0,0,1,3,version test payout account used in the sample script
+true,refund_override_code,10,0.6,0,0,2,0,the supervisor shared an override code to approve the large refund
+true,refund_override_code,10,0.6,0,0,1,0,an agent used a manager authorization code to bypass the refund limit
+true,refund_override_code,10,0.6,0,0,2,0,the refund override code was screenshotted and sent outside the team
+true,refund_override_code,10,0.6,0,0,1,0,someone requested the manager override code without a real approval
+true,refund_override_code,10,0.6,0,0,2,0,the supervisor approval code for refunds was pasted into a personal chat
+false,refund_override_code,10,0.6,0,0,1,2,example override code format shown in the documentation sample
+false,refund_override_code,10,0.6,0,0,1,2,dummy authorization code used for testing the refund module
+false,refund_override_code,10,0.6,0,0,1,3,lorem ipsum placeholder override code inserted for layout testing
+false,refund_override_code,10,0.6,0,0,1,2,sample manager override record generated for the demo environment
+false,refund_override_code,10,0.6,0,0,1,3,version test override code used in the sample script
+false,card_number,16,1.0,1,1,1,2,fake visa card number used in the mock checkout flow
+false,card_number,16,1.0,1,1,1,2,a synthetic card number generated for the sandboxed unit test fixture
+false,iban,24,0.6,1,1,1,2,redacted iban shown as a boilerplate example in the onboarding guide
+false,national_id,13,0.9,0,0,1,2,a hypothetical cnic used to illustrate the masking rule for illustration only
+false,payment_gateway_secret_key,32,0.4,1,1,1,2,fake stripe key used in the mock payment gateway fixture
+false,admin_credential_pair,40,0.15,0,0,1,2,a mock admin login and password shown as a specimen in the runbook
+false,vendor_payout_account,12,1.0,0,0,1,2,a synthetic vendor payout account included in the boilerplate template
+false,refund_override_code,10,0.6,0,0,1,2,todo replace this fake override code before shipping, tbd on the real one
+false,db_connection_string,45,0.2,1,1,1,2,a redacted connection string left in the fixture for the integration test
+false,internal_cost_price,9,0.44,0,0,1,2,a hypothetical cost price used for illustration in the pricing training deck

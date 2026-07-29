@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { recordLogin } from '../lib/api';
 
 const AuthContext = createContext(null);
 
@@ -64,6 +65,32 @@ export function AuthProvider({ children }) {
   const mfaEnrolled = aal.nextLevel === 'aal2';
   const mfaVerified = aal.currentLevel === 'aal2';
 
+  const isFullyAuthenticated = Boolean(session) && (!mfaRequired || mfaVerified);
+
+  // Records exactly one login-history row per genuine sign-in, regardless
+  // of which screen actually completed it (LoginPage's own MFA step,
+  // App.jsx's separate MfaChallengeGate, or no MFA at all). This used to
+  // live in LoginPage.jsx's completeLogin(), called after each of those
+  // paths individually -- but for any MFA-required account, the moment
+  // signInWithPassword() resolves, this provider's session state flips to
+  // non-null and App.jsx swaps LoginPage out for its own MFA gate before
+  // LoginPage's own onVerified callback ever runs, so that call was
+  // silently dead code. Keying off isFullyAuthenticated here instead means
+  // it fires correctly no matter which component happens to be mounted
+  // when the session actually becomes usable.
+  const hasRecordedLoginRef = useRef(false);
+  useEffect(() => {
+    if (isFullyAuthenticated && !hasRecordedLoginRef.current) {
+      hasRecordedLoginRef.current = true;
+      recordLogin().catch(() => {
+        // Non-fatal -- don't block console access over a logging call.
+      });
+    }
+    if (!session) {
+      hasRecordedLoginRef.current = false; // allow recording again next sign-in, same tab
+    }
+  }, [isFullyAuthenticated, session]);
+
   const value = {
     session,
     user: session?.user ?? null,
@@ -74,7 +101,7 @@ export function AuthProvider({ children }) {
     mfaVerified,
     // True once the session is fully usable: signed in, and if the role
     // mandates MFA, that MFA has actually been verified this session.
-    isFullyAuthenticated: Boolean(session) && (!mfaRequired || mfaVerified),
+    isFullyAuthenticated,
     signOut,
     refresh: () => refresh(session),
     passwordRecovery,

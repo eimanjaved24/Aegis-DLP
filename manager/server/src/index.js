@@ -12,7 +12,7 @@ const groupsRouter = require('./routes/groups');
 const authRouter = require('./routes/auth');
 const usersRouter = require('./routes/users');
 const policiesRouter = require('./routes/policies');
-const fileEventsRouter = require('./routes/fileEvents');
+const detectionsRouter = require('./routes/detections');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 
 const app = express();
@@ -40,13 +40,21 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 // Agent-facing routes authenticate via API token, not Supabase Auth --
 // unaffected by the auth middleware used everywhere else below.
 app.use('/api/agents', agentsRouter);
+app.use('/api', detectionsRouter);
+app.use('/api', require('./routes/phishingUrls'));
+app.use('/api', require('./routes/phishingEmails'));
 app.use('/api', endpointsRouter);
 app.use('/api', enrollmentCodesRouter);
 app.use('/api', groupsRouter);
 app.use('/api', authRouter);
 app.use('/api', usersRouter);
 app.use('/api', policiesRouter);
-app.use('/api', fileEventsRouter);
+
+// detectionsRouter itself defines both /agents/detections (agent token)
+// and /detections (console, Supabase Auth) -- mounted under /api like the
+// agent-facing routes in agentsRouter's own sub-path, both are fine
+// sharing the /api prefix since the paths themselves don't collide.
+
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

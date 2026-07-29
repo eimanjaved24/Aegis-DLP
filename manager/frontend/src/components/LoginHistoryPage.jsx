@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchLoginHistory } from '../lib/api';
+import { summarizeUserAgent } from '../lib/userAgent';
+import PageHeader from './PageHeader';
 
 const PAGE_SIZE = 50;
 
@@ -33,56 +35,64 @@ export default function LoginHistoryPage() {
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
-  if (loading) return <p className="p-6 text-slate-500">Loading login history...</p>;
-  if (error) return <p className="p-6 text-red-600">Failed to load login history: {error}</p>;
+  if (loading) return <p className="p-6 text-ink-muted">Loading login history...</p>;
+  if (error) return <p className="p-6 text-red-400">Failed to load login history: {error}</p>;
 
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
-          <thead className="bg-slate-50">
+      <PageHeader title="Login history" description="Authentication activity across all users." />
+
+      <div className="overflow-x-auto rounded-lg border border-line">
+        <table className="min-w-full divide-y divide-line text-sm">
+          <thead className="bg-surface-1">
             <tr>
               <Th>Email</Th>
               <Th>Logged in at</Th>
               <Th>IP Address</Th>
-              <Th>User Agent</Th>
+              <Th>Device</Th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 bg-white">
+          <tbody className="divide-y divide-line bg-surface-2">
             {entries.length === 0 && (
               <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={4} className="px-4 py-6 text-center text-ink-faint">
                   No login history yet.
                 </td>
               </tr>
             )}
-            {entries.map((entry) => (
-              <tr key={entry.id} className="hover:bg-slate-50">
-                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                  {entry.email}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {new Date(entry.logged_in_at).toLocaleString()}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {entry.ip_address || '—'}
-                </td>
-                <td className="max-w-xs truncate px-4 py-3 text-slate-600" title={entry.user_agent || ''}>
-                  {entry.user_agent || '—'}
-                </td>
-              </tr>
-            ))}
+            {entries.map((entry) => {
+              const summary = summarizeUserAgent(entry.user_agent);
+              return (
+                <tr key={entry.id} className="hover:bg-surface-1">
+                  <td className="whitespace-nowrap px-4 py-3 font-medium text-ink">
+                    {entry.email}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
+                    {new Date(entry.logged_in_at).toLocaleString()}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
+                    {entry.ip_address || '—'}
+                  </td>
+                  <td
+                    className="max-w-xs truncate px-4 py-3 text-ink-muted"
+                    title={entry.user_agent || ''}
+                  >
+                    {summary || entry.user_agent || '—'}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
 
       {totalPages > 1 && (
-        <div className="flex items-center justify-between text-sm text-slate-600">
+        <div className="flex items-center justify-between text-sm text-ink-muted">
           <button
             type="button"
             disabled={page <= 1}
             onClick={() => setPage((p) => p - 1)}
-            className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-50"
+            className="rounded-md border border-line-strong px-3 py-1.5 disabled:opacity-50"
           >
             Previous
           </button>
@@ -93,7 +103,7 @@ export default function LoginHistoryPage() {
             type="button"
             disabled={page >= totalPages}
             onClick={() => setPage((p) => p + 1)}
-            className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-50"
+            className="rounded-md border border-line-strong px-3 py-1.5 disabled:opacity-50"
           >
             Next
           </button>
@@ -105,7 +115,7 @@ export default function LoginHistoryPage() {
 
 function Th({ children }) {
   return (
-    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
+    <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-ink-muted">
       {children}
     </th>
   );

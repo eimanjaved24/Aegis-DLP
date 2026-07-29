@@ -24,12 +24,18 @@ builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent
 builder.Services.AddHttpClient<ManagerApiClient>();
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
-builder.Services.AddSingleton<FileEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
-builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
+builder.Services.AddSingleton<ScreenCaptureService>();
+builder.Services.AddSingleton<IScreenTextExtractor, TesseractScreenTextExtractor>();
+builder.Services.AddSingleton<ClipboardSensitivityTracker>();
+builder.Services.AddSingleton<ClipboardEnforcementState>();
+builder.Services.AddSingleton<PasteWatcher>();
+builder.Services.AddSingleton<PhishingWarningState>();
+builder.Services.AddSingleton<PhishingNotifier>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<PolicyWorker>();
-builder.Services.AddHostedService<FileActivityWatcher>();
+builder.Services.AddHostedService<ScreenIntelligenceWorker>();
+builder.Services.AddHostedService<ClipboardMonitorWorker>();
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

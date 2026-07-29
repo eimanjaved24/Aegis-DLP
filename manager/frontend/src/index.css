@@ -1,1 +1,28 @@
 @import "tailwindcss";
+
+/* Dark, violet-accented theme. Named tokens (surface/ink/line/accent)
+   instead of raw Tailwind slate/gray so every component reads from the
+   same palette and future changes are a one-file edit, not a find/replace
+   across every page. */
+@theme {
+  --color-surface-0: #0c0c12;
+  --color-surface-1: #131319;
+  --color-surface-2: #1a1a23;
+  --color-surface-3: #23232e;
+
+  --color-line: #2a2a36;
+  --color-line-strong: #383846;
+
+  --color-ink: #f2f1f6;
+  --color-ink-muted: #a6a4b3;
+  --color-ink-faint: #6f6d7d;
+
+  --color-accent: #8b5cf6;
+  --color-accent-hover: #a276f8;
+  --color-accent-light: #c4b5fd;
+}
+
+body {
+  background: var(--color-surface-0);
+  color: var(--color-ink);
+}

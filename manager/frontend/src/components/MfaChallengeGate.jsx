@@ -61,11 +61,11 @@ export default function MfaChallengeGate({ onVerified, title = 'Enter your authe
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-      <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="mb-6 text-xl font-semibold text-slate-900">{title}</h1>
+    <div className="flex min-h-screen items-center justify-center bg-surface-0 p-8">
+      <div className="w-full max-w-sm rounded-lg border border-line bg-surface-2 p-6 shadow-sm">
+        <h1 className="mb-6 text-xl font-semibold text-ink">{title}</h1>
         {initializing ? (
-          <p className="text-sm text-slate-500">Preparing MFA challenge...</p>
+          <p className="text-sm text-ink-muted">Preparing MFA challenge...</p>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <input
@@ -77,13 +77,13 @@ export default function MfaChallengeGate({ onVerified, title = 'Enter your authe
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-center font-mono text-lg tracking-widest"
+              className="w-full rounded-md border border-line-strong px-3 py-2 text-center font-mono text-lg tracking-widest"
             />
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-red-400">{error}</p>}
             <button
               type="submit"
               disabled={submitting || !challengeId}
-              className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
             >
               {submitting ? 'Verifying...' : 'Verify'}
             </button>

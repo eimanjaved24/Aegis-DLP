@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Plain net8.0, not net8.0-windows like the agent - this tool only
+         does CSV-in, model-zip-out; it has no reason to depend on
+         Windows-only APIs and should be runnable from any dev machine. -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>PiiClassifierTrainer</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML" Version="3.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Same POCO the agent uses at inference time - referenced by path
+         rather than duplicated, so the training schema and the runtime
+         schema can never silently drift apart from each other. -->
+    <Compile Include="..\..\agent\Models\PiiCandidateFeatures.cs" Link="PiiCandidateFeatures.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="training_data.csv">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

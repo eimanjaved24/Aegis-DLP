@@ -55,24 +55,24 @@ export default function AddComputerModal({ onClose }) {
 
   return (
     <Modal title="Add computer" onClose={onClose}>
-      {loading && <p className="text-sm text-slate-500">Generating enrollment code...</p>}
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {loading && <p className="text-sm text-ink-muted">Generating enrollment code...</p>}
+      {error && <p className="text-sm text-red-400">{error}</p>}
 
       {!loading && !error && code && (
         <div className="space-y-4">
-          <p className="text-sm text-slate-600">
-            Run <code className="rounded bg-slate-100 px-1 py-0.5">install.ps1</code> on the target
+          <p className="text-sm text-ink-muted">
+            Run <code className="rounded bg-surface-0 px-1 py-0.5">install.ps1</code> on the target
             machine with this code:
           </p>
 
-          <div className="rounded-md bg-slate-50 p-3 text-center">
-            <p className="font-mono text-2xl tracking-widest text-slate-900">{code}</p>
-            <p className={`mt-1 text-xs ${expired ? 'text-red-600' : 'text-slate-500'}`}>
+          <div className="rounded-md bg-surface-1 p-3 text-center">
+            <p className="font-mono text-2xl tracking-widest text-ink">{code}</p>
+            <p className={`mt-1 text-xs ${expired ? 'text-red-400' : 'text-ink-muted'}`}>
               {expired ? 'Expired -- generate a new code' : `Expires in ${formatCountdown(remainingMs)}`}
             </p>
           </div>
 
-          <pre className="overflow-x-auto rounded-md bg-slate-900 p-3 text-xs text-slate-100">
+          <pre className="overflow-x-auto rounded-md border border-line bg-surface-0 p-3 text-xs text-ink">
             {`.\\install.ps1 -EnrollmentCode ${code}`}
           </pre>
 
@@ -81,14 +81,14 @@ export default function AddComputerModal({ onClose }) {
               type="button"
               onClick={handleCopy}
               disabled={expired}
-              className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="flex-1 rounded-md border border-line-strong px-3 py-2 text-sm font-medium text-ink hover:bg-surface-1 disabled:opacity-50"
             >
               {copied ? 'Copied!' : 'Copy code'}
             </button>
             <button
               type="button"
               onClick={requestNewCode}
-              className="flex-1 rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+              className="flex-1 rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
             >
               Generate another
             </button>

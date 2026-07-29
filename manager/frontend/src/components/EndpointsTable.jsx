@@ -7,6 +7,7 @@ import { removeEndpoint, fetchEndpointsSyncStatus } from '../lib/api';
 import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
+import PageHeader from './PageHeader';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
@@ -18,10 +19,10 @@ const SYNC_STATUS_LABELS = {
 };
 
 const SYNC_STATUS_CLASSES = {
-  synced: 'text-green-700',
-  pending: 'text-amber-700',
-  never_synced: 'text-slate-500',
-  no_policies: 'text-slate-400',
+  synced: 'text-green-400',
+  pending: 'text-amber-400',
+  never_synced: 'text-ink-muted',
+  no_policies: 'text-ink-faint',
 };
 
 // Polled separately from useEndpoints' realtime subscription -- sync status
@@ -117,27 +118,52 @@ export default function EndpointsTable() {
   }
 
   if (loading) {
-    return <p className="p-6 text-slate-500">Loading endpoints...</p>;
+    return <p className="p-6 text-ink-muted">Loading endpoints...</p>;
   }
 
   if (error) {
-    return <p className="p-6 text-red-600">Failed to load endpoints: {error}</p>;
+    return <p className="p-6 text-red-400">Failed to load endpoints: {error}</p>;
   }
 
   return (
     <div className="space-y-3">
+      <PageHeader
+        title="Endpoints"
+        description="Registered devices reporting to this console."
+        action={
+          canWrite && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowGroupModal(true)}
+                className="rounded-md border border-line-strong px-3 py-2 text-sm font-medium text-ink hover:bg-surface-1"
+              >
+                Manage groups
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
+              >
+                Add computer
+              </button>
+            </>
+          )
+        }
+      />
+
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="search"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           placeholder="Search by name, hostname, IP, or group..."
-          className="min-w-[220px] flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+          className="min-w-[220px] flex-1 rounded-md border border-line-strong px-3 py-2 text-sm"
         />
         <select
           value={groupFilter}
           onChange={(e) => setGroupFilter(e.target.value)}
-          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+          className="rounded-md border border-line-strong px-3 py-2 text-sm"
         >
           <option value="all">All groups</option>
           {groups.map((g) => (
@@ -146,31 +172,13 @@ export default function EndpointsTable() {
             </option>
           ))}
         </select>
-        {canWrite && (
-          <>
-            <button
-              type="button"
-              onClick={() => setShowGroupModal(true)}
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Manage groups
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddModal(true)}
-              className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              Add computer
-            </button>
-          </>
-        )}
       </div>
 
-      {actionError && <p className="text-sm text-red-600">{actionError}</p>}
+      {actionError && <p className="text-sm text-red-400">{actionError}</p>}
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
-          <thead className="bg-slate-50">
+      <div className="overflow-x-auto rounded-lg border border-line">
+        <table className="min-w-full divide-y divide-line text-sm">
+          <thead className="bg-surface-1">
             <tr>
               <Th>Name</Th>
               <Th>Group</Th>
@@ -186,10 +194,10 @@ export default function EndpointsTable() {
               {canWrite && <Th>Actions</Th>}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 bg-white">
+          <tbody className="divide-y divide-line bg-surface-2">
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={canWrite ? 10 : 9} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={canWrite ? 10 : 9} className="px-4 py-6 text-center text-ink-faint">
                   {endpoints.length === 0
                     ? 'No endpoints registered yet.'
                     : 'No endpoints match your search.'}
@@ -197,29 +205,29 @@ export default function EndpointsTable() {
               </tr>
             )}
             {sorted.map((endpoint) => (
-              <tr key={endpoint.id} className="hover:bg-slate-50">
-                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+              <tr key={endpoint.id} className="hover:bg-surface-1">
+                <td className="whitespace-nowrap px-4 py-3 font-medium text-ink">
                   {endpoint.display_name || endpoint.hostname}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {groupNameById.get(endpoint.group_id) || '—'}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3">
                   <StatusBadge status={endpoint.status} />
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {endpoint.logged_in_user || '—'}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {endpoint.os_version || '—'}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {endpoint.agent_version || '—'}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {formatRelativeTime(endpoint.last_seen_at)}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                <td className="whitespace-nowrap px-4 py-3 text-ink-muted">
                   {endpoint.ip_address || '—'}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3">
@@ -228,7 +236,7 @@ export default function EndpointsTable() {
                       {SYNC_STATUS_LABELS[syncStatusById[endpoint.id]]}
                     </span>
                   ) : (
-                    <span className="text-slate-400">—</span>
+                    <span className="text-ink-faint">—</span>
                   )}
                 </td>
                 {canWrite && (
@@ -237,14 +245,14 @@ export default function EndpointsTable() {
                       <button
                         type="button"
                         onClick={() => setEditingEndpoint(endpoint)}
-                        className="text-slate-600 hover:text-slate-900"
+                        className="text-ink-muted hover:text-ink"
                       >
                         Edit
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDelete(endpoint)}
-                        className="text-red-600 hover:text-red-800"
+                        className="text-red-400 hover:text-red-300"
                       >
                         Remove
                       </button>
@@ -274,7 +282,7 @@ function Th({ children, title }) {
   return (
     <th
       title={title}
-      className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"
+      className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-ink-muted"
     >
       {children}
     </th>
@@ -289,7 +297,7 @@ function StatusBadge({ status }) {
         className={`h-2.5 w-2.5 rounded-full ${online ? 'bg-green-500' : 'bg-red-500'}`}
         aria-hidden="true"
       />
-      <span className={online ? 'text-green-700' : 'text-red-700'}>
+      <span className={online ? 'text-green-400' : 'text-red-400'}>
         {online ? 'Online' : 'Offline'}
       </span>
     </span>

@@ -13,10 +13,12 @@ namespace EndpointDlp.Agent;
 // fresh token after Worker re-registers post-401, instead of needing to
 // coordinate directly with that loop.
 //
-// Two enforcement channels today: block_usb_storage (preventive -- see
-// IUsbEnforcer/WindowsUsbStorageEnforcer) and block_file_copy (reactive
-// detect-and-delete, NOT prevention -- see IFileCopyEnforcer's doc comment
-// before assuming otherwise).
+// This is a real enforcement milestone: block_usb_storage actually
+// disables USB mass storage via IUsbEnforcer (see
+// WindowsUsbStorageEnforcer for the mechanism and its documented
+// limitations), and block_sensitive_clipboard actually suppresses a paste
+// keystroke via PasteWatcher/ClipboardEnforcementState -- not just a log
+// line for either.
 public class PolicyWorker : BackgroundService
 {
     private readonly ILogger<PolicyWorker> _logger;
@@ -24,7 +26,8 @@ public class PolicyWorker : BackgroundService
     private readonly ConfigStore _configStore;
     private readonly PolicyStore _policyStore;
     private readonly IUsbEnforcer _usbEnforcer;
-    private readonly IFileCopyEnforcer _fileCopyEnforcer;
+    private readonly ClipboardEnforcementState _clipboardEnforcementState;
+    private readonly PhishingWarningState _phishingWarningState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -33,7 +36,8 @@ public class PolicyWorker : BackgroundService
         ConfigStore configStore,
         PolicyStore policyStore,
         IUsbEnforcer usbEnforcer,
-        IFileCopyEnforcer fileCopyEnforcer,
+        ClipboardEnforcementState clipboardEnforcementState,
+        PhishingWarningState phishingWarningState,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -41,7 +45,8 @@ public class PolicyWorker : BackgroundService
         _configStore = configStore;
         _policyStore = policyStore;
         _usbEnforcer = usbEnforcer;
-        _fileCopyEnforcer = fileCopyEnforcer;
+        _clipboardEnforcementState = clipboardEnforcementState;
+        _phishingWarningState = phishingWarningState;
         _options = options;
     }
 
@@ -62,10 +67,9 @@ public class PolicyWorker : BackgroundService
             // live already-connected-device disable needs re-running for a
             // device that was replugged while the service was stopped).
             _logger.LogInformation(
-                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}.",
+                "Reconciling USB enforcement with last cached policy on startup (resolved_hash={Hash}). Current driver state: blocked={CurrentlyBlocked}.",
                 cached.ResolvedHash,
-                _usbEnforcer.IsCurrentlyBlocked(),
-                _fileCopyEnforcer.IsCurrentlyBlocked());
+                _usbEnforcer.IsCurrentlyBlocked());
             ApplyEffectivePolicies(cached);
         }
 
@@ -161,7 +165,7 @@ public class PolicyWorker : BackgroundService
     }
 
     // Applies real enforcement for every policy type this agent knows how
-    // to enforce (block_usb_storage, block_file_copy) and logs every action
+    // to enforce (today: block_usb_storage only) and logs every action
     // taken -- including no-ops ("already in that state") and failures, not
     // just "policy received". Returns false if any enforcement action
     // failed, so the caller can withhold the ack.
@@ -173,66 +177,50 @@ public class PolicyWorker : BackgroundService
         }
 
         var usbItem = policy.Policies.Find(p => p.Type == "block_usb_storage");
-        var shouldBlockUsb = usbItem?.Enabled ?? false;
+        var shouldBlock = usbItem?.Enabled ?? false;
 
-        var usbResult = shouldBlockUsb ? _usbEnforcer.Block() : _usbEnforcer.Unblock();
+        var result = shouldBlock ? _usbEnforcer.Block() : _usbEnforcer.Unblock();
 
-        if (usbResult.Success)
+        if (result.Success)
         {
             _logger.LogInformation(
                 "[POLICY] block_usb_storage = {ShouldBlock}. {Detail}",
-                shouldBlockUsb,
-                usbResult.Detail);
+                shouldBlock,
+                result.Detail);
         }
         else
         {
             _logger.LogError(
                 "[POLICY] Failed to apply block_usb_storage = {ShouldBlock}: {Detail}",
-                shouldBlockUsb,
-                usbResult.Detail);
+                shouldBlock,
+                result.Detail);
         }
 
-        var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
-        var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
-        var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
+        // No OS-level action here, so nothing to fail -- this just flips
+        // the in-memory flag PasteWatcher's hook reads synchronously on
+        // every Ctrl+V (see ClipboardEnforcementState). A sensitive item
+        // still has to actually be on the clipboard (ClipboardSensitivityTracker)
+        // for anything to be blocked; this only controls whether blocking
+        // is *allowed* to happen at all.
+        var clipboardItem = policy.Policies.Find(p => p.Type == "block_sensitive_clipboard");
+        var shouldBlockClipboard = clipboardItem?.Enabled ?? false;
+        _clipboardEnforcementState.BlockEnabled = shouldBlockClipboard;
+        _logger.LogInformation("[POLICY] block_sensitive_clipboard = {ShouldBlock}.", shouldBlockClipboard);
 
-        FileCopyEnforcementResult fileCopyResult;
-        if (shouldBlockFileCopy && hasExtensions)
-        {
-            fileCopyResult = _fileCopyEnforcer.Block(fileCopyItem!.Extensions!);
-        }
-        else
-        {
-            fileCopyResult = _fileCopyEnforcer.Unblock();
-            if (shouldBlockFileCopy && !hasExtensions)
-            {
-                // Shouldn't happen -- Express requires extensions whenever
-                // type is block_file_copy (migration 0008) -- but if it
-                // ever does, fail safe to "not blocking" rather than
-                // calling Block() with nothing to match, and say so loudly.
-                _logger.LogWarning(
-                    "[POLICY] block_file_copy is enabled but has no extensions configured -- treating as unblocked until the policy is fixed in the console.");
-            }
-        }
-
-        if (fileCopyResult.Success)
-        {
-            _logger.LogInformation(
-                "[POLICY] block_file_copy = {ShouldBlock}. {Detail}",
-                shouldBlockFileCopy && hasExtensions,
-                fileCopyResult.Detail);
-        }
-        else
-        {
-            _logger.LogError(
-                "[POLICY] Failed to apply block_file_copy = {ShouldBlock}: {Detail}",
-                shouldBlockFileCopy,
-                fileCopyResult.Detail);
-        }
+        // Same "no OS-level action, just an in-memory switch" shape as
+        // block_sensitive_clipboard above -- this only controls whether
+        // ScreenIntelligenceWorker is *allowed* to pop a notification for
+        // a phishing_email/phishing_url verdict, not whether one is
+        // currently showing. See PhishingNotifier for why this is a
+        // warning nudge rather than an actual block.
+        var phishingWarnItem = policy.Policies.Find(p => p.Type == "warn_on_phishing");
+        var shouldWarnPhishing = phishingWarnItem?.Enabled ?? false;
+        _phishingWarningState.NotifyEnabled = shouldWarnPhishing;
+        _logger.LogInformation("[POLICY] warn_on_phishing = {ShouldWarn}.", shouldWarnPhishing);
 
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy")
+            if (item.Type != "block_usb_storage" && item.Type != "block_sensitive_clipboard" && item.Type != "warn_on_phishing")
             {
                 // Future milestones add real enforcement per type; until
                 // then, log so an unrecognized type is still visible rather
@@ -244,6 +232,6 @@ public class PolicyWorker : BackgroundService
             }
         }
 
-        return usbResult.Success && fileCopyResult.Success;
+        return result.Success;
     }
 }

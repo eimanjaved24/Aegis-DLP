@@ -6,58 +6,18 @@ const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policy
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy']);
+const VALID_TYPES = new Set(['block_usb_storage', 'block_sensitive_clipboard', 'warn_on_phishing']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 router.use(requireAuth);
 
-// Normalizes a raw extensions array into the stored convention: lowercase,
-// no leading '.' or '*' (e.g. "pdf", not "*.pdf" or ".PDF") -- same
-// convention file_events.extension already uses (migration 0007), so the
-// agent can compare a newly-created file's extension against a policy's
-// blocked list with a plain string match. Drops non-string/empty entries
-// and de-dupes; returns [] (not null) for non-array input so callers can
-// treat "no valid extensions survived" uniformly whether the input was
-// missing, empty, or garbage.
-function normalizeExtensions(rawExtensions) {
-  if (!Array.isArray(rawExtensions)) return [];
-  const seen = new Set();
-  const normalized = [];
-  for (const raw of rawExtensions) {
-    if (typeof raw !== 'string') continue;
-    const cleaned = raw.trim().toLowerCase().replace(/^\*?\.*/, '');
-    if (!cleaned || seen.has(cleaned)) continue;
-    seen.add(cleaned);
-    normalized.push(cleaned);
-  }
-  return normalized;
-}
-
-// Validates the {name, type, enabled, target_type, target_id, extensions,
-// excluded_group_id} shape shared by create and update, including that
-// target_id/excluded_group_id actually reference existing rows (there's no
-// DB-level FK for target_id -- see migration 0006, it's polymorphic;
-// excluded_group_id does have a real FK, migration 0008, but is checked
-// here too so the error message is immediate and specific rather than a
-// raw Postgres FK violation). Returns an error string, or null if valid;
-// `partial` allows PATCH to omit fields it isn't changing.
-//
-// extensions is only required "in the same request" that sets
-// type = 'block_file_copy' -- a PATCH that changes unrelated fields on an
-// existing block_file_copy policy without resending extensions is valid
-// and leaves the stored extensions untouched (matches how the console form
-// actually submits: it always sends the full field set on both create and
-// edit, so this only matters for direct API callers).
+// Validates the {name, type, enabled, target_type, target_id} shape shared
+// by create and update, including that target_id actually references an
+// existing endpoint/group (there's no DB-level FK for it -- see migration
+// 0006, target_id is polymorphic). Returns an error string, or null if
+// valid; `partial` allows PATCH to omit fields it isn't changing.
 async function validatePolicyInput(body, { partial } = { partial: false }) {
-  const {
-    name,
-    type,
-    enabled,
-    target_type: targetType,
-    target_id: targetId,
-    extensions,
-    excluded_group_id: excludedGroupId,
-  } = body || {};
+  const { name, type, enabled, target_type: targetType, target_id: targetId } = body || {};
 
   if (!partial || name !== undefined) {
     if (!name || typeof name !== 'string' || !name.trim()) {
@@ -98,39 +58,6 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
-  // Only enforced when *this request* sets type to block_file_copy -- a
-  // partial update that doesn't touch type is validated purely on
-  // whatever extensions it does/doesn't send, never against whether the
-  // *existing* row happens to already be block_file_copy (see doc comment
-  // above for why).
-  if (type === 'block_file_copy') {
-    if (extensions === undefined) {
-      return 'extensions is required in the same request that sets type to "block_file_copy"';
-    }
-    if (normalizeExtensions(extensions).length === 0) {
-      return 'extensions must include at least one valid extension when type is "block_file_copy"';
-    }
-  } else if (extensions !== undefined && extensions !== null && !Array.isArray(extensions)) {
-    return 'extensions must be an array of strings';
-  }
-
-  if (excludedGroupId !== undefined && excludedGroupId !== null) {
-    if (!UUID_RE.test(excludedGroupId)) {
-      return 'excluded_group_id must be a valid id';
-    }
-    if (targetType === 'group' && targetId === excludedGroupId) {
-      return 'excluded_group_id cannot be the same group this policy targets -- that would exclude every endpoint it applies to';
-    }
-    const { data, error } = await supabase.from('endpoint_groups').select('id').eq('id', excludedGroupId).maybeSingle();
-    if (error) {
-      console.error('[policies] excluded_group_id validation lookup failed:', error.message);
-      return 'internal error validating excluded_group_id';
-    }
-    if (!data) {
-      return 'excluded_group_id does not reference an existing group';
-    }
-  }
-
   return null;
 }
 
@@ -156,15 +83,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     return res.status(400).json({ error: validationError });
   }
 
-  const {
-    name,
-    type,
-    enabled,
-    target_type: targetType,
-    target_id: targetId,
-    extensions,
-    excluded_group_id: excludedGroupId,
-  } = req.body;
+  const { name, type, enabled, target_type: targetType, target_id: targetId } = req.body;
 
   const { data, error } = await supabase
     .from('policies')
@@ -174,11 +93,6 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       enabled,
       target_type: targetType,
       target_id: targetType === 'all' ? null : targetId,
-      // extensions only ever means something for block_file_copy --
-      // forced null for every other type regardless of what was sent, so
-      // stale values can't linger from a type that was switched away from.
-      extensions: type === 'block_file_copy' ? normalizeExtensions(extensions) : null,
-      excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
     .select()
@@ -204,33 +118,14 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     return res.status(400).json({ error: validationError });
   }
 
-  const {
-    name,
-    type,
-    enabled,
-    target_type: targetType,
-    target_id: targetId,
-    extensions,
-    excluded_group_id: excludedGroupId,
-  } = req.body || {};
+  const { name, type, enabled, target_type: targetType, target_id: targetId } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
+  if (type !== undefined) update.type = type;
   if (enabled !== undefined) update.enabled = enabled;
   if (targetType !== undefined) {
     update.target_type = targetType;
     update.target_id = targetType === 'all' ? null : targetId;
-  }
-  if (type !== undefined) {
-    update.type = type;
-    // Switching away from block_file_copy clears any stale extensions;
-    // switching to it was already validated above to include extensions
-    // in this same request.
-    update.extensions = type === 'block_file_copy' ? normalizeExtensions(extensions) : null;
-  } else if (extensions !== undefined) {
-    update.extensions = normalizeExtensions(extensions);
-  }
-  if (excludedGroupId !== undefined) {
-    update.excluded_group_id = excludedGroupId || null;
   }
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();
@@ -278,9 +173,6 @@ function targetSetForPolicy(policy, allEndpoints) {
 // Per-endpoint status among this policy's own target set:
 //   - "overridden": a more specific policy of the same type wins at this
 //     endpoint, so this policy isn't the one actually in effect there.
-//   - "excluded": this endpoint is in this policy's excluded_group_id
-//     (migration 0008) -- it's deliberately exempt, distinct from
-//     "overridden" (no other policy beat it, it was withheld outright).
 //   - "synced" / "pending" / "never_synced": this policy IS the effective
 //     one there, compared against whether/when the endpoint last acked
 //     with the current resolved hash. See policyResolver.js and migration
@@ -325,43 +217,27 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
   }
 
   const ackByEndpoint = new Map((acks || []).map((a) => [a.endpoint_id, a]));
-  const summary = { synced: 0, pending: 0, never_synced: 0, overridden: 0, excluded: 0, total: targets.length };
+  const summary = { synced: 0, pending: 0, never_synced: 0, overridden: 0, total: targets.length };
 
   const endpointStatuses = targets.map((endpoint) => {
-    let status;
     const winners = resolveEffectivePolicies(allPolicies || [], endpoint);
     const winner = winners.find((w) => w.type === policy.type);
-
-    if (winner && winner.id === policy.id) {
+    let status;
+    if (!winner || winner.id !== policy.id) {
+      status = 'overridden';
+    } else {
       const resolvedHash = computeResolvedHash(winners);
       const ack = ackByEndpoint.get(endpoint.id);
       if (!ack) status = 'never_synced';
       else if (ack.applied_hash === resolvedHash) status = 'synced';
       else status = 'pending';
-    } else if (!winner) {
-      // No policy of `policy.type` won at all for this endpoint. Since
-      // `endpoint` is in `targets` (policy's own target set), `policy`
-      // itself is necessarily one of the candidates resolveEffectivePolicies
-      // considered for this type -- the only way resolution can still come
-      // up with zero winners is if every candidate at every specificity
-      // tier, including policy's own tier, excluded this endpoint's group
-      // (see policyResolver.js's resolveWinnerForType). So "no winner at
-      // all" here can only mean "excluded", never a resolution gap.
-      status = 'excluded';
-    } else {
-      // A different policy won this type at this endpoint -- either more
-      // specific than `policy`, or an equally-specific sibling that beat
-      // it on the tie-break (updated more recently) without itself being
-      // excluded. Either way, `policy` is not the one in effect here.
-      status = 'overridden';
     }
-
     summary[status] += 1;
     return {
       endpoint_id: endpoint.id,
       hostname: endpoint.display_name || endpoint.hostname,
       status,
-      acknowledged_at: status === 'excluded' ? null : ackByEndpoint.get(endpoint.id)?.acknowledged_at || null,
+      acknowledged_at: ackByEndpoint.get(endpoint.id)?.acknowledged_at || null,
     };
   });
 

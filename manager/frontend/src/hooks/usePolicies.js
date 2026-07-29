@@ -29,7 +29,7 @@ export function usePolicies() {
     loadInitial();
 
     const channel = supabase
-      .channel('policies-changes')
+      .channel(`policies-changes-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'policies' },

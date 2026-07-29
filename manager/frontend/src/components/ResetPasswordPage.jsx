@@ -34,17 +34,17 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-      <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="mb-6 text-xl font-semibold text-slate-900">Set a new password</h1>
+    <div className="flex min-h-screen items-center justify-center bg-surface-0 p-8">
+      <div className="w-full max-w-sm rounded-lg border border-line bg-surface-2 p-6 shadow-sm">
+        <h1 className="mb-6 text-xl font-semibold text-ink">Set a new password</h1>
 
         {done ? (
           <div className="space-y-4">
-            <p className="text-sm text-slate-600">Password updated.</p>
+            <p className="text-sm text-ink-muted">Password updated.</p>
             <button
               type="button"
               onClick={clearPasswordRecovery}
-              className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+              className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
             >
               Continue
             </button>
@@ -59,7 +59,7 @@ export default function ResetPasswordPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="New password"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
             />
             <input
               required
@@ -68,13 +68,13 @@ export default function ResetPasswordPage() {
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Confirm new password"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              className="w-full rounded-md border border-line-strong px-3 py-2 text-sm"
             />
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            {error && <p className="text-sm text-red-400">{error}</p>}
             <button
               type="submit"
               disabled={submitting}
-              className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="w-full rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
             >
               {submitting ? 'Saving...' : 'Update password'}
             </button>

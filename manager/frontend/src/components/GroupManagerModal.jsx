@@ -59,27 +59,27 @@ export default function GroupManagerModal({ onClose }) {
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
           placeholder="New group name"
-          className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+          className="flex-1 rounded-md border border-line-strong px-3 py-2 text-sm"
         />
         <button
           type="submit"
-          className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          className="rounded-md bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent-hover"
         >
           Add
         </button>
       </form>
 
-      {actionError && <p className="mb-2 text-sm text-red-600">{actionError}</p>}
-      {loading && <p className="text-sm text-slate-500">Loading groups...</p>}
-      {error && <p className="text-sm text-red-600">Failed to load groups: {error}</p>}
+      {actionError && <p className="mb-2 text-sm text-red-400">{actionError}</p>}
+      {loading && <p className="text-sm text-ink-muted">Loading groups...</p>}
+      {error && <p className="text-sm text-red-400">Failed to load groups: {error}</p>}
 
       {!loading && !error && (
         <ul className="max-h-64 space-y-2 overflow-y-auto">
-          {groups.length === 0 && <li className="text-sm text-slate-400">No groups yet.</li>}
+          {groups.length === 0 && <li className="text-sm text-ink-faint">No groups yet.</li>}
           {groups.map((group) => (
             <li
               key={group.id}
-              className="flex items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2"
+              className="flex items-center justify-between gap-2 rounded-md border border-line px-3 py-2"
             >
               {editingId === group.id ? (
                 <form onSubmit={(e) => handleRename(e, group.id)} className="flex flex-1 gap-2">
@@ -87,34 +87,34 @@ export default function GroupManagerModal({ onClose }) {
                     autoFocus
                     value={editingName}
                     onChange={(e) => setEditingName(e.target.value)}
-                    className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-sm"
+                    className="flex-1 rounded-md border border-line-strong px-2 py-1 text-sm"
                   />
-                  <button type="submit" className="text-sm font-medium text-slate-900 hover:underline">
+                  <button type="submit" className="text-sm font-medium text-ink hover:underline">
                     Save
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditingId(null)}
-                    className="text-sm text-slate-500 hover:underline"
+                    className="text-sm text-ink-muted hover:underline"
                   >
                     Cancel
                   </button>
                 </form>
               ) : (
                 <>
-                  <span className="text-sm text-slate-900">{group.name}</span>
+                  <span className="text-sm text-ink">{group.name}</span>
                   <div className="flex gap-3">
                     <button
                       type="button"
                       onClick={() => startEdit(group)}
-                      className="text-sm text-slate-600 hover:text-slate-900"
+                      className="text-sm text-ink-muted hover:text-ink"
                     >
                       Rename
                     </button>
                     <button
                       type="button"
                       onClick={() => handleDelete(group)}
-                      className="text-sm text-red-600 hover:text-red-800"
+                      className="text-sm text-red-400 hover:text-red-300"
                     >
                       Delete
                     </button>

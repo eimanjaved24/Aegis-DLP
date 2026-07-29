@@ -1,0 +1,13 @@
+# Covers both ml-models/phishing (requirements.txt: scikit-learn, pandas,
+# numpy, joblib) and ml-models/email-phishing (same, plus scipy for
+# hstack/csr_matrix in predict_email.py -- that folder didn't ship its own
+# requirements.txt, so it's pinned here instead of duplicating a second
+# near-identical file).
+fastapi
+uvicorn[standard]
+pydantic
+scikit-learn
+pandas
+numpy
+joblib
+scipy
