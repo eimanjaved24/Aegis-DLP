@@ -8,7 +8,7 @@ import PolicyFormModal from './PolicyFormModal';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
-const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy' };
+const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy', block_sensitive_clipboard: 'Block sensitive clipboard/file transfers' };
 
 const STATUS_LABELS = {
   synced: 'Synced',

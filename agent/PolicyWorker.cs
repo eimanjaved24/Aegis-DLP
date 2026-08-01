@@ -25,6 +25,7 @@ public class PolicyWorker : BackgroundService
     private readonly PolicyStore _policyStore;
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
+    private readonly ClipboardEnforcementState _clipboardEnforcementState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -34,6 +35,7 @@ public class PolicyWorker : BackgroundService
         PolicyStore policyStore,
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
+        ClipboardEnforcementState clipboardEnforcementState,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -42,6 +44,7 @@ public class PolicyWorker : BackgroundService
         _policyStore = policyStore;
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
+        _clipboardEnforcementState = clipboardEnforcementState;
         _options = options;
     }
 
@@ -230,9 +233,20 @@ public class PolicyWorker : BackgroundService
                 fileCopyResult.Detail);
         }
 
+        // No OS-level action here, so nothing to fail -- this just flips
+        // the in-memory flag PasteWatcher's hook reads synchronously on
+        // every Ctrl+V (see ClipboardEnforcementState). A sensitive item
+        // still has to actually be on the clipboard
+        // (ClipboardSensitivityTracker) for anything to be blocked; this
+        // only controls whether blocking is *allowed* to happen at all.
+        var clipboardItem = policy.Policies.Find(p => p.Type == "block_sensitive_clipboard");
+        var shouldBlockClipboard = clipboardItem?.Enabled ?? false;
+        _clipboardEnforcementState.BlockEnabled = shouldBlockClipboard;
+        _logger.LogInformation("[POLICY] block_sensitive_clipboard = {ShouldBlock}.", shouldBlockClipboard);
+
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_sensitive_clipboard")
             {
                 // Future milestones add real enforcement per type; until
                 // then, log so an unrecognized type is still visible rather

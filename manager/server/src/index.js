@@ -40,6 +40,11 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 // Agent-facing routes authenticate via API token, not Supabase Auth --
 // unaffected by the auth middleware used everywhere else below.
 app.use('/api/agents', agentsRouter);
+// split/clipboard-monitoring: shared detections-table ingestion endpoint
+// (POST /api/agents/detections) that ClipboardMonitorWorker reports
+// through -- see the review report for why this is shared foundation
+// rather than this group's own property.
+app.use('/api', require('./routes/detections'));
 app.use('/api', endpointsRouter);
 app.use('/api', enrollmentCodesRouter);
 app.use('/api', groupsRouter);

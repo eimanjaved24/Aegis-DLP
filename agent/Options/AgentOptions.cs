@@ -27,4 +27,14 @@ public class AgentOptions
     // FileActivityWatcher.MaybeFlushAsync.
     public int FileActivityFlushIntervalSeconds { get; set; } = 20;
     public int FileActivityBatchSize { get; set; } = 200;
+
+    // split/clipboard-monitoring: how often ClipboardMonitorWorker checks
+    // GetClipboardSequenceNumber() for a change. Cheap check (one interop
+    // call), so this can run much tighter than other poll loops.
+    public int ClipboardScanIntervalSeconds { get; set; } = 2;
+
+    // split/clipboard-monitoring: how long a sensitive clipboard copy
+    // stays "live" for paste-destination correlation (see
+    // ClipboardSensitivityTracker).
+    public int ClipboardSensitivityWindowMinutes { get; set; } = 10;
 }
