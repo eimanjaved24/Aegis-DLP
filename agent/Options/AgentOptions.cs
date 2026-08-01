@@ -27,4 +27,10 @@ public class AgentOptions
     // FileActivityWatcher.MaybeFlushAsync.
     public int FileActivityFlushIntervalSeconds { get; set; } = 20;
     public int FileActivityBatchSize { get; set; } = 200;
+
+    // split/screen-ocr: how often ScreenIntelligenceWorker captures +
+    // OCRs the screen. Its own interval for the same reason every other
+    // worker here has one -- a slow OCR pass must never delay heartbeats
+    // or policy enforcement.
+    public int ScreenScanIntervalSeconds { get; set; } = 15;
 }

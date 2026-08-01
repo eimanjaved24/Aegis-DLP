@@ -20,11 +20,21 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
+    <!-- split/screen-ocr: required by ScreenCaptureService (screenshot) /
+         TesseractScreenTextExtractor (OCR). -->
+    <PackageReference Include="Tesseract" Version="5.2.0" />
+    <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- split/screen-ocr: not committed to source control (see
+         agent/tessdata/README.md) -- copied next to the exe if present. -->
+    <None Include="tessdata\eng.traineddata" Condition="Exists('tessdata\eng.traineddata')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>tessdata\eng.traineddata</Link>
     </None>
   </ItemGroup>
 
