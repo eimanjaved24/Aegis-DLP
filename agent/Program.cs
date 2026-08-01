@@ -29,6 +29,7 @@ builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<ClipboardSensitivityTracker>();
 builder.Services.AddSingleton<ClipboardEnforcementState>();
+builder.Services.AddSingleton<ClipboardMonitoringState>();
 builder.Services.AddSingleton<PasteWatcher>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<PolicyWorker>();

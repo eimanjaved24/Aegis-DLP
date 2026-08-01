@@ -26,6 +26,7 @@ public class PolicyWorker : BackgroundService
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly ClipboardEnforcementState _clipboardEnforcementState;
+    private readonly ClipboardMonitoringState _clipboardMonitoringState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -36,6 +37,7 @@ public class PolicyWorker : BackgroundService
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
         ClipboardEnforcementState clipboardEnforcementState,
+        ClipboardMonitoringState clipboardMonitoringState,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -45,6 +47,7 @@ public class PolicyWorker : BackgroundService
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
         _clipboardEnforcementState = clipboardEnforcementState;
+        _clipboardMonitoringState = clipboardMonitoringState;
         _options = options;
     }
 
@@ -244,9 +247,28 @@ public class PolicyWorker : BackgroundService
         _clipboardEnforcementState.BlockEnabled = shouldBlockClipboard;
         _logger.LogInformation("[POLICY] block_sensitive_clipboard = {ShouldBlock}.", shouldBlockClipboard);
 
+        // No OS-level action here either -- flips the flag
+        // ClipboardMonitorWorker reads before it will touch NativeClipboard
+        // at all. shouldBlockClipboard is OR'd in deliberately, not just
+        // monitor_clipboard alone: block_sensitive_clipboard's blocking can
+        // only ever fire for an item ClipboardSensitivityTracker already
+        // knows is pending, and the monitoring loop below is the only thing
+        // that populates it -- so leaving monitoring off while blocking is
+        // on would make blocking silently do nothing. See
+        // ClipboardMonitoringState's doc comment for the full reasoning.
+        var monitorClipboardItem = policy.Policies.Find(p => p.Type == "monitor_clipboard");
+        var shouldMonitorClipboard = (monitorClipboardItem?.Enabled ?? false) || shouldBlockClipboard;
+        _clipboardMonitoringState.MonitoringEnabled = shouldMonitorClipboard;
+        _logger.LogInformation(
+            "[POLICY] monitor_clipboard = {ShouldMonitor} (explicit monitor_clipboard={Explicit}, implied by block_sensitive_clipboard={Implied}).",
+            shouldMonitorClipboard,
+            monitorClipboardItem?.Enabled ?? false,
+            shouldBlockClipboard);
+
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_sensitive_clipboard")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" &&
+                item.Type != "block_sensitive_clipboard" && item.Type != "monitor_clipboard")
             {
                 // Future milestones add real enforcement per type; until
                 // then, log so an unrecognized type is still visible rather

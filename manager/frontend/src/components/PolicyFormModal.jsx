@@ -8,6 +8,7 @@ const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_sensitive_clipboard', label: 'Block sensitive clipboard/file transfers' },
+  { value: 'monitor_clipboard', label: 'Monitor clipboard (audit only, no blocking)' },
 ];
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express

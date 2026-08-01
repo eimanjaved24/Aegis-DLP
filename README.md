@@ -471,6 +471,46 @@ is still correctly running. This means sync status can show "Synced" for a
 policy where one specific file on one specific drive briefly slipped
 through; that's expected given the reactive design, not a sync-status bug.
 
+### Clipboard monitoring & blocking (`monitor_clipboard`, `block_sensitive_clipboard`)
+
+Two separate policy types, both resolved through the exact same
+specificity/exclusion pipeline as `block_usb_storage`/`block_file_copy`
+(`manager/server/src/lib/policyResolver.js` is generic over `policies.type`
+-- no resolver changes were needed to add either of these):
+
+- **`monitor_clipboard`** -- gates *reading* the clipboard at all. While
+  no `monitor_clipboard` (or `block_sensitive_clipboard`, see below) policy
+  applies to an endpoint, `ClipboardMonitorWorker` never touches the
+  clipboard: it doesn't poll `GetClipboardSequenceNumber()`, doesn't read
+  content, doesn't scan, doesn't report. This is an audit-only mode --
+  copies get scanned (PII via `PiiDetector`, files via
+  `SensitiveFileInspector`) and reported to the manager, but nothing is
+  ever blocked.
+- **`block_sensitive_clipboard`** -- gates *blocking*: while enabled,
+  `PasteWatcher`'s system-wide `WH_KEYBOARD_LL` hook suppresses the Ctrl+V
+  keystroke itself (Windows never delivers it to the foreground app) for
+  whatever `ClipboardSensitivityTracker` currently knows is a pending
+  sensitive copy.
+
+**Enabling `block_sensitive_clipboard` implies monitoring, even without a
+`monitor_clipboard` policy.** Blocking has a hard runtime dependency on the
+monitoring loop: `PasteWatcher` only ever suppresses a paste for an item
+`ClipboardSensitivityTracker` already knows about, and the monitoring loop
+is the only thing that ever populates it. The agent's effective monitoring
+gate is therefore `monitor_clipboard.enabled OR block_sensitive_clipboard.enabled`
+(see `ClipboardMonitoringState`'s doc comment and
+`PolicyWorker.ApplyEffectivePolicies`) -- an admin enabling blocking alone,
+with no `monitor_clipboard` policy, still gets working blocking, not a
+policy that silently never fires.
+
+**Known limitation, same shape as `block_file_copy`'s reactive-delete
+window**: `PasteWatcher`'s keyboard hook always installs at startup
+(watching for Ctrl+V is not itself sensitive without a live tracked item to
+act on), and blocking only ever applies to whatever the monitoring loop's
+own poll interval (`ClipboardScanIntervalSeconds`, default 2s) has already
+detected -- a copy immediately followed by a paste within that same window
+can still slip through once.
+
 ### Sync status
 
 Every resolved policy set has a `resolved_hash` (a hash over the effective

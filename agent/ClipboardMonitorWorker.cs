@@ -26,12 +26,23 @@ namespace EndpointDlp.Agent;
 // Both halves report through the same ManagerApiClient.ReportDetectionAsync
 // used by the screen pipeline -- clipboard events are just a different
 // DetectionContext.Source on the same wire shape.
+//
+// Gated by ClipboardMonitoringState.MonitoringEnabled (monitor_clipboard
+// policy, OR'd with block_sensitive_clipboard -- see that class's doc
+// comment): CheckForClipboardChangeAsync returns before touching
+// NativeClipboard at all when it's false, so clipboard content is never
+// read for an endpoint with no applicable monitoring policy, not merely
+// "read but not reported". PasteWatcher's hook itself always installs
+// (that part is unaffected -- see PasteWatcher/ClipboardEnforcementState),
+// but with monitoring off, ClipboardSensitivityTracker is never populated,
+// so OnPasteDetected/OnPasteBlocked below naturally have nothing to report.
 public class ClipboardMonitorWorker : BackgroundService
 {
     private readonly ILogger<ClipboardMonitorWorker> _logger;
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly ClipboardSensitivityTracker _sensitivityTracker;
+    private readonly ClipboardMonitoringState _monitoringState;
     private readonly PasteWatcher _pasteWatcher;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
@@ -42,6 +53,7 @@ public class ClipboardMonitorWorker : BackgroundService
         ManagerApiClient api,
         ConfigStore configStore,
         ClipboardSensitivityTracker sensitivityTracker,
+        ClipboardMonitoringState monitoringState,
         PasteWatcher pasteWatcher,
         IOptionsMonitor<AgentOptions> options)
     {
@@ -49,6 +61,7 @@ public class ClipboardMonitorWorker : BackgroundService
         _api = api;
         _configStore = configStore;
         _sensitivityTracker = sensitivityTracker;
+        _monitoringState = monitoringState;
         _pasteWatcher = pasteWatcher;
         _options = options;
     }
@@ -112,6 +125,17 @@ public class ClipboardMonitorWorker : BackgroundService
 
     private async Task CheckForClipboardChangeAsync(CancellationToken ct)
     {
+        if (!_monitoringState.MonitoringEnabled)
+        {
+            // No monitor_clipboard (or implying block_sensitive_clipboard)
+            // policy currently applies to this endpoint -- do not touch
+            // NativeClipboard at all, not even the cheap sequence-number
+            // check, so "monitoring off" actually means no clipboard
+            // content is read, not just "nothing gets reported". See
+            // ClipboardMonitoringState's doc comment.
+            return;
+        }
+
         var currentSequence = NativeClipboard.GetSequenceNumber();
         if (currentSequence == _lastSeenSequence)
         {
