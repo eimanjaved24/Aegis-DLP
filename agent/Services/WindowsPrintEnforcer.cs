@@ -96,14 +96,6 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
     // Returns (currentlyWatchedCount, attachFailuresThisPass).
     private (int watched, int failed) RescanPrinters()
     {
-        if (!_blocking && _rescanTimer is null)
-        {
-            // First call, from Block() itself, before _blocking is set --
-            // allowed. Subsequent timer-driven calls after Unblock() has
-            // torn the timer down should be no-ops; Timer.Dispose() doesn't
-            // guarantee an in-flight callback is cancelled, so guard here too.
-        }
-
         var failed = 0;
         var currentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -242,7 +234,7 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
 
     private void HandleNewJobs(TrackedPrinter tracked)
     {
-        // JOB_INFO_2: has pTotalPages / page count where the driver reports
+        // JOB_INFO_2: has TotalPages / page count where the driver reports
         // it (not universally populated -- see README limitations and the
         // static verification report).
         const int level = 2;
@@ -263,7 +255,7 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
             for (var i = 0; i < returned; i++)
             {
                 var job = Marshal.PtrToStructure<JOB_INFO_2>(buffer + i * size);
-                LogAndBlockJob(tracked.Name, job);
+                LogAndBlockJob(tracked.PrinterHandle, tracked.Name, job);
             }
         }
         finally
@@ -272,14 +264,21 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         }
     }
 
-    private void LogAndBlockJob(string printerName, JOB_INFO_2 job)
+    // NOTE: SetJob is called with the *printer's* handle (from OpenPrinter,
+    // via TryAttachPrinter -> TrackedPrinter.PrinterHandle), not a per-job
+    // handle -- JOB_INFO_2 has no such field in the real Win32 struct. An
+    // earlier draft of this file incorrectly included a fabricated
+    // `hPrinter` member on JOB_INFO_2, which both misaligned every field
+    // after it (corrupting pDocument/pUserName on read) and passed a
+    // garbage handle to SetJob (causing pause/delete to silently fail).
+    private void LogAndBlockJob(IntPtr printerHandle, string printerName, JOB_INFO_2 job)
     {
         var document = job.pDocument ?? "(unknown document)";
         var user = job.pUserName ?? "(unknown user)";
         var pages = job.TotalPages > 0 ? job.TotalPages.ToString() : "unknown";
 
-        var pauseOk = SetJob(job.hPrinter, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_PAUSE);
-        var deleteOk = SetJob(job.hPrinter, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_DELETE);
+        var pauseOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_PAUSE);
+        var deleteOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_DELETE);
         var blocked = pauseOk && deleteOk;
 
         // TODO: emit through the same detection-event pipeline USB/file-copy
@@ -354,10 +353,12 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
 
     // ---------------------------------------------------------------
     // Win32 interop: winspool.drv (Print Spooler API) + kernel32 (wait).
-    // NOTE: signatures below are unverified against a live Windows SDK
-    // (none available in this environment) -- cross-check against
-    // winspool.h / pinvoke.net before relying on them; flagged explicitly
-    // in the static verification report.
+    // NOTE: signatures below are drawn from documented Win32 API shapes
+    // but were only verified by actually building and running against a
+    // live Windows Print Spooler (no Windows SDK available in the
+    // authoring environment) -- see the static verification report for
+    // what's confirmed vs. still assumed (e.g. TotalPages population
+    // varies by driver).
     // ---------------------------------------------------------------
 
     private const uint PRINTER_CHANGE_ADD_JOB = 0x00000100;
@@ -394,6 +395,27 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         public uint AveragePPM;
     }
 
+    // Win32 SYSTEMTIME -- 8 WORDs (16 bytes). This is what JOB_INFO_2's
+    // Submitted field actually is; it is NOT a FILETIME (2 DWORDs, 8
+    // bytes) -- using the wrong type here silently misaligns every field
+    // declared after it in the struct.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEMTIME
+    {
+        public ushort wYear;
+        public ushort wMonth;
+        public ushort wDayOfWeek;
+        public ushort wDay;
+        public ushort wHour;
+        public ushort wMinute;
+        public ushort wSecond;
+        public ushort wMilliseconds;
+    }
+
+    // NOTE: no hPrinter field -- JOB_INFO_2 does not carry a printer handle.
+    // SetJob is called with the printer handle obtained from OpenPrinter
+    // (TrackedPrinter.PrinterHandle), passed explicitly into
+    // LogAndBlockJob/HandleNewJobs instead.
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct JOB_INFO_2
     {
@@ -417,10 +439,9 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         public uint UntilTime;
         public uint TotalPages;
         public uint Size;
-        public System.Runtime.InteropServices.ComTypes.FILETIME Submitted;
+        public SYSTEMTIME Submitted;
         public uint Time;
         public uint PagesPrinted;
-        public IntPtr hPrinter;
     }
 
     [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
