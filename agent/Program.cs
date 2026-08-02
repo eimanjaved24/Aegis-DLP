@@ -27,6 +27,7 @@ builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
+builder.Services.AddSingleton<IPrintEnforcer, WindowsPrintEnforcer>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<PolicyWorker>();
 builder.Services.AddHostedService<FileActivityWatcher>();

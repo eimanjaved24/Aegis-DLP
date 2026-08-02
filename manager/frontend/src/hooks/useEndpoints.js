@@ -31,7 +31,7 @@ export function useEndpoints() {
     loadInitial();
 
     const channel = supabase
-      .channel('endpoints-changes')
+      .channel(`endpoints-changes-${crypto.randomUUID()}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'endpoints' },

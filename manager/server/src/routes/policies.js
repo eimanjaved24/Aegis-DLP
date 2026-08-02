@@ -6,7 +6,7 @@ const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policy
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy']);
+const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 router.use(requireAuth);

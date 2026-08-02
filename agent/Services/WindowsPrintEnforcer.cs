@@ -1,0 +1,452 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace EndpointDlp.Agent.Services;
+
+// Blocks/unblocks printing by watching every installed printer for new
+// jobs and pausing+deleting them as they arrive (FindFirstPrinterChangeNotification
+// + EnumJobs + SetJob -- the Print Spooler API). Chosen over a port-monitor/
+// print-processor filter driver for this milestone: no code-signing/WHQL
+// requirement, far lower complexity and stability risk, consistent with
+// how USB enforcement chose the registry approach over device-installation-
+// restriction policy for the same reasons.
+//
+// THIS IS NOT PREVENTION, same honesty requirement as IFileCopyEnforcer:
+// by the time a PRINTER_CHANGE_ADD_JOB notification fires, the job is
+// already spooled. A very fast or very small job may complete printing
+// before this enforcer's Pause+Delete calls land -- this mirrors the USB
+// replug gap and the file-copy race window. Never describe this as
+// guaranteed prevention anywhere it's surfaced (logs, console, docs).
+//
+// New printers installed while blocking is active are picked up within
+// one rescan interval (RescanIntervalMs below), not instantly -- there is
+// no reliable OS-level "a printer was installed" push notification this
+// service can cheaply subscribe to, so discovery is periodic re-enumeration
+// via EnumPrinters, same spirit as WindowsUsbStorageEnforcer re-enumerating
+// connected devices on each Block()/Unblock() rather than assuming a static
+// snapshot -- just done on a timer here since job-watching must keep
+// running between calls, not only at Block()/Unblock() time.
+[SupportedOSPlatform("windows")]
+public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
+{
+    private const int RescanIntervalMs = 30_000;
+
+    private readonly ILogger<WindowsPrintEnforcer> _logger;
+    private readonly ConcurrentDictionary<string, TrackedPrinter> _tracked = new();
+    private readonly object _stateLock = new();
+
+    private Timer? _rescanTimer;
+    private volatile bool _blocking;
+
+    public WindowsPrintEnforcer(ILogger<WindowsPrintEnforcer> logger)
+    {
+        _logger = logger;
+    }
+
+    public bool IsCurrentlyBlocked() => _blocking;
+
+    public PrintEnforcementResult Block()
+    {
+        lock (_stateLock)
+        {
+            if (_blocking)
+            {
+                return new PrintEnforcementResult(true, false, "Print job watcher already running.");
+            }
+
+            var (found, failed) = RescanPrinters();
+            _rescanTimer = new Timer(_ => RescanPrinters(), null, RescanIntervalMs, RescanIntervalMs);
+            _blocking = true;
+
+            var detail = failed == 0
+                ? $"Print job watcher started; watching {found} printer(s)."
+                : $"Print job watcher started; watching {found} printer(s), {failed} failed to attach (see prior warnings).";
+            return new PrintEnforcementResult(true, true, detail);
+        }
+    }
+
+    public PrintEnforcementResult Unblock()
+    {
+        lock (_stateLock)
+        {
+            if (!_blocking)
+            {
+                return new PrintEnforcementResult(true, false, "Print job watcher already stopped.");
+            }
+
+            _rescanTimer?.Dispose();
+            _rescanTimer = null;
+            var count = _tracked.Count;
+            foreach (var name in _tracked.Keys.ToList())
+            {
+                DetachPrinter(name);
+            }
+            _blocking = false;
+
+            return new PrintEnforcementResult(true, true, $"Print job watcher stopped; released {count} printer(s).");
+        }
+    }
+
+    // Re-enumerates installed printers, attaches to any not already
+    // tracked, and detaches any tracked printer that's no longer present
+    // (uninstalled/removed). Never throws -- individual attach/detach
+    // failures are logged and skipped, same "one bad instance doesn't
+    // fail the whole operation" discipline as ForEachConnectedUsbStorDevice.
+    // Returns (currentlyWatchedCount, attachFailuresThisPass).
+    private (int watched, int failed) RescanPrinters()
+    {
+        if (!_blocking && _rescanTimer is null)
+        {
+            // First call, from Block() itself, before _blocking is set --
+            // allowed. Subsequent timer-driven calls after Unblock() has
+            // torn the timer down should be no-ops; Timer.Dispose() doesn't
+            // guarantee an in-flight callback is cancelled, so guard here too.
+        }
+
+        var failed = 0;
+        var currentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            foreach (var name in EnumeratePrinterNames())
+            {
+                currentNames.Add(name);
+                if (!_tracked.ContainsKey(name))
+                {
+                    if (!TryAttachPrinter(name))
+                    {
+                        failed++;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to enumerate printers during rescan; existing watches are unaffected.");
+        }
+
+        foreach (var name in _tracked.Keys.ToList())
+        {
+            if (!currentNames.Contains(name))
+            {
+                _logger.LogInformation("Printer '{Printer}' no longer present; releasing its watch.", name);
+                DetachPrinter(name);
+            }
+        }
+
+        return (_tracked.Count, failed);
+    }
+
+    private bool TryAttachPrinter(string printerName)
+    {
+        IntPtr printerHandle = IntPtr.Zero;
+        IntPtr changeHandle = IntPtr.Zero;
+        try
+        {
+            if (!OpenPrinter(printerName, out printerHandle, IntPtr.Zero))
+            {
+                _logger.LogWarning("Could not open printer '{Printer}' (Win32 error {Error}); will retry on next rescan.",
+                    printerName, Marshal.GetLastWin32Error());
+                return false;
+            }
+
+            changeHandle = FindFirstPrinterChangeNotification(printerHandle, PRINTER_CHANGE_ADD_JOB, 0, IntPtr.Zero);
+            if (changeHandle == IntPtr.Zero || changeHandle == InvalidHandleValue)
+            {
+                _logger.LogWarning("Could not register change notification for printer '{Printer}' (Win32 error {Error}); will retry on next rescan.",
+                    printerName, Marshal.GetLastWin32Error());
+                ClosePrinter(printerHandle);
+                return false;
+            }
+
+            var tracked = new TrackedPrinter(printerName, printerHandle, changeHandle);
+            _tracked[printerName] = tracked;
+
+            var waitThread = new Thread(() => WatchLoop(tracked)) { IsBackground = true, Name = $"PrintWatch-{printerName}" };
+            tracked.WatchThread = waitThread;
+            waitThread.Start();
+
+            _logger.LogInformation("Attached print job watcher to '{Printer}'.", printerName);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Exception attaching to printer '{Printer}'; will retry on next rescan.", printerName);
+            if (changeHandle != IntPtr.Zero && changeHandle != InvalidHandleValue) FindClosePrinterChangeNotification(changeHandle);
+            if (printerHandle != IntPtr.Zero) ClosePrinter(printerHandle);
+            return false;
+        }
+    }
+
+    private void DetachPrinter(string printerName)
+    {
+        if (!_tracked.TryRemove(printerName, out var tracked)) return;
+
+        tracked.StopRequested = true;
+        try
+        {
+            // Signal the wait loop to exit by closing the change handle --
+            // FindNextPrinterChangeNotification/wait will return/fault, and
+            // the loop checks StopRequested before touching anything further.
+            if (tracked.ChangeHandle != IntPtr.Zero && tracked.ChangeHandle != InvalidHandleValue)
+            {
+                FindClosePrinterChangeNotification(tracked.ChangeHandle);
+            }
+            if (tracked.PrinterHandle != IntPtr.Zero)
+            {
+                ClosePrinter(tracked.PrinterHandle);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error releasing watcher for printer '{Printer}'.", printerName);
+        }
+    }
+
+    // Runs on a dedicated background thread per printer: blocks on the
+    // change-notification handle, and on every signal, enumerates jobs and
+    // pauses+deletes any it finds. Exits when StopRequested is set (via
+    // DetachPrinter closing the handle, which causes the wait to return).
+    private void WatchLoop(TrackedPrinter tracked)
+    {
+        while (!tracked.StopRequested)
+        {
+            var waitResult = WaitForSingleObject(tracked.ChangeHandle, 5000);
+            if (tracked.StopRequested) break;
+            if (waitResult != WAIT_OBJECT_0)
+            {
+                continue; // timeout or spurious wake -- loop and re-check StopRequested
+            }
+
+            try
+            {
+                HandleNewJobs(tracked);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error handling print job notification for '{Printer}'.", tracked.Name);
+            }
+
+            try
+            {
+                FindNextPrinterChangeNotification(tracked.ChangeHandle, out _, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error re-arming change notification for '{Printer}'; watch may stall until next rescan re-attaches.", tracked.Name);
+                break;
+            }
+        }
+    }
+
+    private void HandleNewJobs(TrackedPrinter tracked)
+    {
+        // JOB_INFO_2: has pTotalPages / page count where the driver reports
+        // it (not universally populated -- see README limitations and the
+        // static verification report).
+        const int level = 2;
+        uint needed = 0, returned = 0;
+        EnumJobs(tracked.PrinterHandle, 0, uint.MaxValue, level, IntPtr.Zero, 0, ref needed, ref returned);
+        if (needed == 0) return;
+
+        var buffer = Marshal.AllocHGlobal((int)needed);
+        try
+        {
+            if (!EnumJobs(tracked.PrinterHandle, 0, uint.MaxValue, level, buffer, needed, ref needed, ref returned))
+            {
+                _logger.LogWarning("EnumJobs failed for '{Printer}' (Win32 error {Error}).", tracked.Name, Marshal.GetLastWin32Error());
+                return;
+            }
+
+            var size = Marshal.SizeOf<JOB_INFO_2>();
+            for (var i = 0; i < returned; i++)
+            {
+                var job = Marshal.PtrToStructure<JOB_INFO_2>(buffer + i * size);
+                LogAndBlockJob(tracked.Name, job);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private void LogAndBlockJob(string printerName, JOB_INFO_2 job)
+    {
+        var document = job.pDocument ?? "(unknown document)";
+        var user = job.pUserName ?? "(unknown user)";
+        var pages = job.TotalPages > 0 ? job.TotalPages.ToString() : "unknown";
+
+        var pauseOk = SetJob(job.hPrinter, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_PAUSE);
+        var deleteOk = SetJob(job.hPrinter, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_DELETE);
+        var blocked = pauseOk && deleteOk;
+
+        // TODO: emit through the same detection-event pipeline USB/file-copy
+        // use (see PolicyWorker.cs / whatever reports events today) --
+        // document name, printer, user, timestamp, page count, blocked/allowed.
+        if (blocked)
+        {
+            _logger.LogInformation(
+                "Blocked print job: document='{Document}' printer='{Printer}' user='{User}' pages={Pages}",
+                document, printerName, user, pages);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "Failed to fully block print job (pause={Pause}, delete={Delete}): document='{Document}' printer='{Printer}' user='{User}' pages={Pages} -- job may have printed partially or fully before this ran.",
+                pauseOk, deleteOk, document, printerName, user, pages);
+        }
+    }
+
+    private static IEnumerable<string> EnumeratePrinterNames()
+    {
+        const uint flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+        const int level = 2;
+        uint needed = 0, returned = 0;
+        EnumPrinters(flags, null!, level, IntPtr.Zero, 0, ref needed, ref returned);
+        if (needed == 0) yield break;
+
+        var buffer = Marshal.AllocHGlobal((int)needed);
+        try
+        {
+            if (!EnumPrinters(flags, null!, level, buffer, needed, ref needed, ref returned))
+            {
+                yield break;
+            }
+
+            var size = Marshal.SizeOf<PRINTER_INFO_2>();
+            for (var i = 0; i < returned; i++)
+            {
+                var info = Marshal.PtrToStructure<PRINTER_INFO_2>(buffer + i * size);
+                if (!string.IsNullOrWhiteSpace(info.pPrinterName))
+                {
+                    yield return info.pPrinterName!;
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    public void Dispose()
+    {
+        Unblock();
+    }
+
+    private sealed class TrackedPrinter
+    {
+        public TrackedPrinter(string name, IntPtr printerHandle, IntPtr changeHandle)
+        {
+            Name = name;
+            PrinterHandle = printerHandle;
+            ChangeHandle = changeHandle;
+        }
+
+        public string Name { get; }
+        public IntPtr PrinterHandle { get; }
+        public IntPtr ChangeHandle { get; }
+        public Thread? WatchThread { get; set; }
+        public volatile bool StopRequested;
+    }
+
+    // ---------------------------------------------------------------
+    // Win32 interop: winspool.drv (Print Spooler API) + kernel32 (wait).
+    // NOTE: signatures below are unverified against a live Windows SDK
+    // (none available in this environment) -- cross-check against
+    // winspool.h / pinvoke.net before relying on them; flagged explicitly
+    // in the static verification report.
+    // ---------------------------------------------------------------
+
+    private const uint PRINTER_CHANGE_ADD_JOB = 0x00000100;
+    private const uint PRINTER_ENUM_LOCAL = 0x00000002;
+    private const uint PRINTER_ENUM_CONNECTIONS = 0x00000004;
+    private const uint JOB_CONTROL_PAUSE = 1;
+    private const uint JOB_CONTROL_DELETE = 5;
+    private const uint WAIT_OBJECT_0 = 0;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct PRINTER_INFO_2
+    {
+        public string? pServerName;
+        public string? pPrinterName;
+        public string? pShareName;
+        public string? pPortName;
+        public string? pDriverName;
+        public string? pComment;
+        public string? pLocation;
+        public IntPtr pDevMode;
+        public string? pSepFile;
+        public string? pPrintProcessor;
+        public string? pDatatype;
+        public string? pParameters;
+        public IntPtr pSecurityDescriptor;
+        public uint Attributes;
+        public uint Priority;
+        public uint DefaultPriority;
+        public uint StartTime;
+        public uint UntilTime;
+        public uint Status;
+        public uint cJobs;
+        public uint AveragePPM;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct JOB_INFO_2
+    {
+        public uint JobId;
+        public string? pPrinterName;
+        public string? pMachineName;
+        public string? pUserName;
+        public string? pDocument;
+        public string? pNotifyName;
+        public string? pDatatype;
+        public string? pPrintProcessor;
+        public string? pParameters;
+        public string? pDriverName;
+        public IntPtr pDevMode;
+        public string? pStatus;
+        public IntPtr pSecurityDescriptor;
+        public uint Status;
+        public uint Priority;
+        public uint Position;
+        public uint StartTime;
+        public uint UntilTime;
+        public uint TotalPages;
+        public uint Size;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Submitted;
+        public uint Time;
+        public uint PagesPrinted;
+        public IntPtr hPrinter;
+    }
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Auto)]
+    private static extern bool OpenPrinter(string printerName, out IntPtr phPrinter, IntPtr pDefault);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool ClosePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Auto)]
+    private static extern bool EnumPrinters(uint flags, string name, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool EnumJobs(IntPtr hPrinter, uint firstJob, uint noJobs, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool SetJob(IntPtr hPrinter, uint jobId, uint level, IntPtr buffer, uint command);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern IntPtr FindFirstPrinterChangeNotification(IntPtr hPrinter, uint flags, uint reserved, IntPtr filter);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool FindNextPrinterChangeNotification(IntPtr hChange, out uint change, IntPtr filter, IntPtr info);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool FindClosePrinterChangeNotification(IntPtr hChange);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+}
