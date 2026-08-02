@@ -368,21 +368,21 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
     private const uint WAIT_OBJECT_0 = 0;
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PRINTER_INFO_2
     {
-        public string? pServerName;
-        public string? pPrinterName;
-        public string? pShareName;
-        public string? pPortName;
-        public string? pDriverName;
-        public string? pComment;
-        public string? pLocation;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pServerName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pPrinterName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pShareName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pPortName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pDriverName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pComment;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pLocation;
         public IntPtr pDevMode;
-        public string? pSepFile;
-        public string? pPrintProcessor;
-        public string? pDatatype;
-        public string? pParameters;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pSepFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pPrintProcessor;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pDatatype;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pParameters;
         public IntPtr pSecurityDescriptor;
         public uint Attributes;
         public uint Priority;
@@ -394,21 +394,21 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         public uint AveragePPM;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct JOB_INFO_2
     {
         public uint JobId;
-        public string? pPrinterName;
-        public string? pMachineName;
-        public string? pUserName;
-        public string? pDocument;
-        public string? pNotifyName;
-        public string? pDatatype;
-        public string? pPrintProcessor;
-        public string? pParameters;
-        public string? pDriverName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pPrinterName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pMachineName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pUserName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pDocument;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pNotifyName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pDatatype;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pPrintProcessor;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pParameters;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pDriverName;
         public IntPtr pDevMode;
-        public string? pStatus;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? pStatus;
         public IntPtr pSecurityDescriptor;
         public uint Status;
         public uint Priority;
@@ -423,13 +423,13 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         public IntPtr hPrinter;
     }
 
-    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Auto)]
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool OpenPrinter(string printerName, out IntPtr phPrinter, IntPtr pDefault);
 
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool ClosePrinter(IntPtr hPrinter);
 
-    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Auto)]
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool EnumPrinters(uint flags, string name, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
 
     [DllImport("winspool.drv", SetLastError = true)]
