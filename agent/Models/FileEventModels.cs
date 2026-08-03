@@ -17,6 +17,21 @@ public record FileEventItem(
     [property: JsonPropertyName("file_size_bytes")] long? FileSizeBytes,
     [property: JsonPropertyName("occurred_at")] string OccurredAt);
 
+public record PrintEventItem(
+    [property: JsonPropertyName("outcome")] string Outcome,
+    [property: JsonPropertyName("document_name")] string? DocumentName,
+    [property: JsonPropertyName("printer_name")] string PrinterName,
+    [property: JsonPropertyName("user_name")] string? UserName,
+    [property: JsonPropertyName("page_count")] int? PageCount,
+    [property: JsonPropertyName("occurred_at")] string OccurredAt);
+
+public record PrintEventBatchRequest(
+    [property: JsonPropertyName("events")] List<PrintEventItem> Events);
+
+public record PrintEventBatchResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("inserted")] int Inserted);
+
 public record FileEventBatchRequest(
     [property: JsonPropertyName("events")] List<FileEventItem> Events);
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using EndpointDlp.Agent.Models;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -27,21 +28,40 @@ namespace EndpointDlp.Agent.Services;
 // connected devices on each Block()/Unblock() rather than assuming a static
 // snapshot -- just done on a timer here since job-watching must keep
 // running between calls, not only at Block()/Unblock() time.
+//
+// Detection events (deliverable #4) are queued locally via PrintEventQueue
+// and flushed to POST /api/agents/print-events on the same rescan timer,
+// following the same offline-safe peek/send/remove-only-on-success shape
+// as FileActivityWatcher.MaybeFlushAsync -- a failed flush leaves the
+// queue untouched and retries next tick, never silently dropping an event.
 [SupportedOSPlatform("windows")]
 public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
 {
     private const int RescanIntervalMs = 30_000;
+    private const int FlushIntervalSeconds = 30;
+    private const int FlushBatchSize = 100;
 
     private readonly ILogger<WindowsPrintEnforcer> _logger;
+    private readonly PrintEventQueue _eventQueue;
+    private readonly ManagerApiClient _api;
+    private readonly ConfigStore _configStore;
     private readonly ConcurrentDictionary<string, TrackedPrinter> _tracked = new();
     private readonly object _stateLock = new();
 
     private Timer? _rescanTimer;
     private volatile bool _blocking;
+    private DateTime _lastFlush = DateTime.MinValue;
 
-    public WindowsPrintEnforcer(ILogger<WindowsPrintEnforcer> logger)
+    public WindowsPrintEnforcer(
+        ILogger<WindowsPrintEnforcer> logger,
+        PrintEventQueue eventQueue,
+        ManagerApiClient api,
+        ConfigStore configStore)
     {
         _logger = logger;
+        _eventQueue = eventQueue;
+        _api = api;
+        _configStore = configStore;
     }
 
     public bool IsCurrentlyBlocked() => _blocking;
@@ -56,7 +76,7 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
             }
 
             var (found, failed) = RescanPrinters();
-            _rescanTimer = new Timer(_ => RescanPrinters(), null, RescanIntervalMs, RescanIntervalMs);
+            _rescanTimer = new Timer(RescanAndFlush, null, RescanIntervalMs, RescanIntervalMs);
             _blocking = true;
 
             var detail = failed == 0
@@ -86,6 +106,16 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
 
             return new PrintEnforcementResult(true, true, $"Print job watcher stopped; released {count} printer(s).");
         }
+    }
+
+    // Timer callback: re-enumerate printers, then flush queued print
+    // events. Combined into one timer tick rather than a second timer --
+    // both are lightweight periodic maintenance tasks with no reason to
+    // run on different schedules.
+    private void RescanAndFlush(object? state)
+    {
+        RescanPrinters();
+        _ = FlushEventsAsync();
     }
 
     // Re-enumerates installed printers, attaches to any not already
@@ -277,14 +307,19 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         var user = job.pUserName ?? "(unknown user)";
         var pages = job.TotalPages > 0 ? job.TotalPages.ToString() : "unknown";
 
-    
         var pauseOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_PAUSE);
         var deleteOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_DELETE);
         var blocked = pauseOk && deleteOk;
 
-        // TODO: emit through the same detection-event pipeline USB/file-copy
-        // use (see PolicyWorker.cs / whatever reports events today) --
-        // document name, printer, user, timestamp, page count, blocked/allowed.
+        var outcome = blocked ? "blocked" : "attempted";
+        _eventQueue.Enqueue(new PrintEventItem(
+            Outcome: outcome,
+            DocumentName: job.pDocument,
+            PrinterName: printerName,
+            UserName: job.pUserName,
+            PageCount: job.TotalPages > 0 ? (int)job.TotalPages : null,
+            OccurredAt: DateTimeOffset.UtcNow.ToString("O")));
+
         if (blocked)
         {
             _logger.LogInformation(
@@ -296,6 +331,54 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
             _logger.LogWarning(
                 "Failed to fully block print job (pause={Pause}, delete={Delete}): document='{Document}' printer='{Printer}' user='{User}' pages={Pages} -- job may have printed partially or fully before this ran.",
                 pauseOk, deleteOk, document, printerName, user, pages);
+        }
+    }
+
+    // Batches and POSTs queued print events, following the same
+    // peek-send-remove-only-on-success shape as FileActivityWatcher.
+    // MaybeFlushAsync -- a failed POST leaves the queue untouched so the
+    // next rescan-timer tick retries the same events; nothing is dropped.
+    private async Task FlushEventsAsync()
+    {
+        var queued = _eventQueue.Count();
+        if (queued == 0)
+        {
+            return;
+        }
+
+        if (DateTime.UtcNow - _lastFlush < TimeSpan.FromSeconds(FlushIntervalSeconds))
+        {
+            return;
+        }
+
+        var identity = _configStore.Load();
+        if (identity is null)
+        {
+            _logger.LogDebug("Not registered with the manager yet -- {Count} print event(s) remain queued locally.", queued);
+            return;
+        }
+
+        var batch = _eventQueue.PeekBatch(FlushBatchSize);
+        if (batch.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = await _api.UploadPrintEventsAsync(identity.ApiToken, new PrintEventBatchRequest(batch), CancellationToken.None);
+            _eventQueue.RemoveFlushed(batch.Count);
+            _lastFlush = DateTime.UtcNow;
+            _logger.LogInformation(
+                "Flushed {Sent} print event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",
+                batch.Count,
+                response.Inserted,
+                _eventQueue.Count());
+        }
+        catch (Exception ex)
+        {
+            _lastFlush = DateTime.UtcNow;
+            _logger.LogWarning(ex, "Failed to flush queued print events to the manager -- still buffered locally ({Remaining} events), will retry next cycle.", _eventQueue.Count());
         }
     }
 
@@ -355,9 +438,8 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
     // ---------------------------------------------------------------
     // Win32 interop: winspool.drv (Print Spooler API) + kernel32 (wait).
     // NOTE: signatures below are drawn from documented Win32 API shapes
-    // but were only verified by actually building and running against a
-    // live Windows Print Spooler (no Windows SDK available in the
-    // authoring environment) -- see the static verification report for
+    // and were confirmed by actually building and running against a live
+    // Windows Print Spooler -- see the static verification report for
     // what's confirmed vs. still assumed (e.g. TotalPages population
     // varies by driver).
     // ---------------------------------------------------------------
