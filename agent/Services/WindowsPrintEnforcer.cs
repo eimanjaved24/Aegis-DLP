@@ -277,6 +277,7 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         var user = job.pUserName ?? "(unknown user)";
         var pages = job.TotalPages > 0 ? job.TotalPages.ToString() : "unknown";
 
+    
         var pauseOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_PAUSE);
         var deleteOk = SetJob(printerHandle, job.JobId, 0, IntPtr.Zero, JOB_CONTROL_DELETE);
         var blocked = pauseOk && deleteOk;
@@ -453,10 +454,10 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
     [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool EnumPrinters(uint flags, string name, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
 
-    [DllImport("winspool.drv", SetLastError = true)]
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool EnumJobs(IntPtr hPrinter, uint firstJob, uint noJobs, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
 
-    [DllImport("winspool.drv", SetLastError = true)]
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool SetJob(IntPtr hPrinter, uint jobId, uint level, IntPtr buffer, uint command);
 
     [DllImport("winspool.drv", SetLastError = true)]
