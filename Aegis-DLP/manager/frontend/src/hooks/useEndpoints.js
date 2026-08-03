@@ -1,0 +1,63 @@
+import { useEffect, useState } from 'react';
+import { supabase } from '../supabaseClient';
+
+// Shared read model for `endpoints`: initial fetch + a realtime
+// subscription that keeps it in sync. Used by both the Dashboard (for
+// aggregate counts) and the endpoint table (for the row list), so the
+// fetch/subscribe logic lives in one place.
+export function useEndpoints() {
+  const [endpoints, setEndpoints] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadInitial() {
+      const { data, error: fetchError } = await supabase
+        .from('endpoints')
+        .select('*')
+        .order('hostname', { ascending: true });
+
+      if (cancelled) return;
+      if (fetchError) {
+        setError(fetchError.message);
+      } else {
+        setEndpoints(data || []);
+      }
+      setLoading(false);
+    }
+
+    loadInitial();
+
+    const channel = supabase
+      .channel('endpoints-changes')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'endpoints' },
+        (payload) => {
+          setEndpoints((current) => {
+            if (payload.eventType === 'INSERT') {
+              const exists = current.some((e) => e.id === payload.new.id);
+              return exists ? current : [...current, payload.new];
+            }
+            if (payload.eventType === 'UPDATE') {
+              return current.map((e) => (e.id === payload.new.id ? payload.new : e));
+            }
+            if (payload.eventType === 'DELETE') {
+              return current.filter((e) => e.id !== payload.old.id);
+            }
+            return current;
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(channel);
+    };
+  }, []);
+
+  return { endpoints, loading, error };
+}
