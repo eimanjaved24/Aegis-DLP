@@ -8,7 +8,7 @@
          is what tells the platform-compatibility analyzer the whole
          project is Windows-only, instead of needing a CA1416 suppression
          at every call site. -->
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>EndpointDlp.Agent</RootNamespace>
@@ -32,9 +32,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
     <!-- Consumes the built-in Microsoft-Windows-DNS-Client ETW provider in
          Services/DnsQueryMonitor.cs. NOTE: DnsQueryMonitor is RETIRED (see
          that file's header),BrowserUploadDetector no longer uses it,
