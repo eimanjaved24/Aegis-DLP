@@ -14,12 +14,42 @@
     <RootNamespace>EndpointDlp.Agent</RootNamespace>
     <AssemblyName>EndpointDlp.Agent</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- UseWPF pulls in UIAutomationClient/UIAutomationTypes, which is where
+         System.Windows.Automation lives, needed by
+         Services/FileDialogWatcher.cs and Services/BrowserAddressBarReader.cs
+         (browser upload detection). This agent still builds/runs as a plain
+         Worker Service, not a WPF app; no WPF UI is added anywhere. Same
+         rationale as the standalone browser_upload_detection prototype's
+         csproj this was ported from.
+         NOT VERIFIED TO BUILD in this environment (no Windows/.NET SDK
+         available , see the static verification report); confirm with a
+         real `dotnet build` on Windows before relying on this. -->
+  
   </PropertyGroup>
+
+  <ItemGroup>
+     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
+    <!-- Consumes the built-in Microsoft-Windows-DNS-Client ETW provider in
+         Services/DnsQueryMonitor.cs. NOTE: DnsQueryMonitor is RETIRED (see
+         that file's header),BrowserUploadDetector no longer uses it,
+         replaced by Services/BrowserAddressBarReader.cs. Kept here only
+         because DnsQueryMonitor.cs itself is kept as historical/reference
+         code and still needs to compile; safe to remove both together if
+         that historical code is ever deleted.
+         This is the standard Microsoft-maintained ETW consumption library
+         (also known as "PerfView's TraceEvent library"), not a
+         third-party wrapper. VERSION NOT VERIFIED: this sandbox has no
+         access to nuget.org, so this couldn't be restored or built here,
+         confirm this is still the latest stable 3.x version before your
+         first real build, and bump it if not (breaking API changes across
+         3.x are rare, but check the release notes). -->
+    
   </ItemGroup>
 
   <ItemGroup>

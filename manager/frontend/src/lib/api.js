@@ -134,3 +134,17 @@ export function fetchFileEvents(filters = {}) {
   }
   return request(`/api/file-events?${params.toString()}`);
 }
+
+// Browser upload detection -- heuristic, detection-only (see root
+// README's "8. Browser upload detection" section). Same server-side
+// filtering/pagination reasoning as fetchFileEvents above (see
+// routes/browserUploadEvents.js).
+export function fetchBrowserUploadEvents(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/browser-upload-events?${params.toString()}`);
+}
