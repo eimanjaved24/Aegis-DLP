@@ -27,4 +27,29 @@ public class AgentOptions
     // FileActivityWatcher.MaybeFlushAsync.
     public int FileActivityFlushIntervalSeconds { get; set; } = 20;
     public int FileActivityBatchSize { get; set; } = 200;
+
+    // Same shape as the FileActivity flush/batch pair above, applied to
+    // BrowserUploadDetector's queue (POST /api/agents/browser-upload-events)
+    // instead. Kept as its own pair rather than reused: browser-upload
+    // events are lower-volume and their loss tolerance/urgency may end up
+    // different once the Incident Management milestone consumes them, so
+    // tying the two together now would make that harder to tune later.
+    public int BrowserUploadFlushIntervalSeconds { get; set; } = 20;
+    public int BrowserUploadBatchSize { get; set; } = 200;
+
+    // NO LONGER READ by BrowserUploadDetector -- was DnsQueryMonitor's
+    // correlation window before that class was retired in favor of
+    // BrowserAddressBarReader (see DnsQueryMonitor.cs's header). Left here
+    // rather than removed in case DNS correlation is ever revisited
+    // alongside the retired class; harmless as unused config otherwise.
+    //
+    // How far, in either direction, from a file-dialog detection's
+    // timestamp DnsQueryMonitor would look for a DNS query to a known
+    // upload domain from the same browser process before treating it as
+    // corroboration. Kept generous enough to catch a query that fires just
+    // before the dialog opens (e.g. the page already opening a connection
+    // to the destination) or just after it closes (e.g. the actual upload
+    // POST), without growing so wide it starts matching unrelated
+    // background browser chatter to the same domain.
+   
 }

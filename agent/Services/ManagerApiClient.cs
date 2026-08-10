@@ -85,4 +85,19 @@ public class ManagerApiClient
         var result = await response.Content.ReadFromJsonAsync<FileEventBatchResponse>(cancellationToken: ct);
         return result ?? throw new InvalidOperationException("Manager returned an empty file-events response.");
     }
+
+    public async Task<BrowserUploadEventBatchResponse> UploadBrowserUploadEventsAsync(string apiToken, BrowserUploadEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/browser-upload-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<BrowserUploadEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty browser-upload-events response.");
+    }
 }

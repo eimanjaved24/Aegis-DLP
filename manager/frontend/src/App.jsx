@@ -10,6 +10,7 @@ import UsersPage from './components/UsersPage';
 import LoginHistoryPage from './components/LoginHistoryPage';
 import PoliciesPage from './components/PoliciesPage';
 import FileActivityPage from './components/FileActivityPage';
+import BrowserActivityPage from './components/BrowserActivityPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 
@@ -47,6 +48,7 @@ function AppShell() {
     { id: 'endpoints', label: 'Endpoints' },
     { id: 'policies', label: 'Policies' },
     { id: 'file-activity', label: 'File Activity' },
+    { id: 'browser-activity', label: 'Browser Activity' },
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
     ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
     { id: 'security', label: 'Security' },
@@ -83,6 +85,7 @@ function AppShell() {
         {tab === 'endpoints' && <EndpointsTable />}
         {tab === 'policies' && <PoliciesPage />}
         {tab === 'file-activity' && <FileActivityPage />}
+        {tab === 'browser-activity' && <BrowserActivityPage />}
         {tab === 'login-history' && <LoginHistoryPage />}
         {tab === 'users' && <UsersPage />}
         {tab === 'security' && <MfaSettingsPage />}

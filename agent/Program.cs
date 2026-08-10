@@ -25,11 +25,13 @@ builder.Services.AddHttpClient<ManagerApiClient>();
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
+builder.Services.AddSingleton<BrowserUploadEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<PolicyWorker>();
 builder.Services.AddHostedService<FileActivityWatcher>();
+builder.Services.AddHostedService<BrowserUploadDetector>();
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

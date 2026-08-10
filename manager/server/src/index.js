@@ -13,6 +13,7 @@ const authRouter = require('./routes/auth');
 const usersRouter = require('./routes/users');
 const policiesRouter = require('./routes/policies');
 const fileEventsRouter = require('./routes/fileEvents');
+const browserUploadEventsRouter = require('./routes/browserUploadEvents');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 
 const app = express();
@@ -47,6 +48,7 @@ app.use('/api', authRouter);
 app.use('/api', usersRouter);
 app.use('/api', policiesRouter);
 app.use('/api', fileEventsRouter);
+app.use('/api', browserUploadEventsRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });
