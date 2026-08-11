@@ -17,6 +17,12 @@ const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'netw
 // just a backstop against one oversized/malformed request.
 const MAX_FILE_EVENTS_PER_BATCH = 1000;
 
+const VALID_BROWSER_UPLOAD_CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']);
+// Same backstop reasoning as MAX_FILE_EVENTS_PER_BATCH -- the agent is
+// expected to flush well under this (see BrowserUploadDetector's batch
+// size default).
+const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
+
 // Shared by every agent-facing route below the register call: resolves
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
@@ -389,6 +395,57 @@ function validatePrintEventItem(item, index) {
   return null;
 }
 
+function validateBrowserUploadEventItem(item, index) {
+  if (!item || typeof item !== 'object') {
+    return `events[${index}] must be an object`;
+  }
+  const {
+    browser_process_name: browserProcessName,
+    browser_process_id: browserProcessId,
+    confidence,
+    notes,
+    occurred_at: occurredAt,
+  } = item;
+
+  if (!browserProcessName || typeof browserProcessName !== 'string') {
+    return `events[${index}].browser_process_name is required`;
+  }
+  if (!Number.isInteger(browserProcessId) || browserProcessId < 0) {
+    return `events[${index}].browser_process_id must be a non-negative integer`;
+  }
+  if (!confidence || !VALID_BROWSER_UPLOAD_CONFIDENCE_LEVELS.has(confidence)) {
+    return `events[${index}].confidence must be one of: ${[...VALID_BROWSER_UPLOAD_CONFIDENCE_LEVELS].join(', ')}`;
+  }
+  if (!notes || typeof notes !== 'string') {
+    return `events[${index}].notes is required -- every detection must explain why it got its confidence tier`;
+  }
+  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
+    return `events[${index}].occurred_at must be a valid timestamp`;
+  }
+  if (item.selected_file_path !== undefined && item.selected_file_path !== null && typeof item.selected_file_path !== 'string') {
+    return `events[${index}].selected_file_path must be a string or null`;
+  }
+  if (item.selected_file_name !== undefined && item.selected_file_name !== null && typeof item.selected_file_name !== 'string') {
+    return `events[${index}].selected_file_name must be a string or null`;
+  }
+  if (
+    item.selected_file_extension !== undefined &&
+    item.selected_file_extension !== null &&
+    typeof item.selected_file_extension !== 'string'
+  ) {
+    return `events[${index}].selected_file_extension must be a string or null`;
+  }
+  if (
+    item.corroborating_domain !== undefined &&
+    item.corroborating_domain !== null &&
+    typeof item.corroborating_domain !== 'string'
+  ) {
+    return `events[${index}].corroborating_domain must be a string or null`;
+  }
+
+  return null;
+}
+
 // POST /api/agents/print-events
 // Requires "Authorization: Bearer <token>". Batch ingest for print job
 // detection/enforcement events (see IPrintEnforcer/WindowsPrintEnforcer),
@@ -430,6 +487,60 @@ router.post('/print-events', async (req, res) => {
 
   if (error) {
     console.error('[print-events] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/browser-upload-events
+// Requires "Authorization: Bearer <token>". Batch ingest for the browser
+// upload detection milestone -- the agent buffers locally (see
+// agent/Services/BrowserUploadEventQueue.cs) and flushes periodically
+// rather than calling this once per detection. Detection/logging only:
+// this route never blocks or rejects a request based on what the events
+// describe, and never treats "high confidence" as anything more certain
+// than "worth a closer look" -- see the root README's "8. Browser upload
+// detection" section.
+router.post('/browser-upload-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateBrowserUploadEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => ({
+    endpoint_id: endpoint.id,
+    browser_process_name: item.browser_process_name,
+    browser_process_id: item.browser_process_id,
+    selected_file_path: item.selected_file_path || null,
+    selected_file_name: item.selected_file_name || null,
+    selected_file_extension: item.selected_file_extension || null,
+    confidence: item.confidence,
+    notes: item.notes,
+    occurred_at: item.occurred_at,
+    corroborating_domain: item.corroborating_domain || null,
+  }));
+
+  const { error } = await supabase.from('browser_upload_events').insert(rows);
+
+  if (error) {
+    console.error('[browser-upload-events] batch insert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
 
