@@ -86,6 +86,21 @@ public class ManagerApiClient
         return result ?? throw new InvalidOperationException("Manager returned an empty file-events response.");
     }
 
+public async Task<PrintEventBatchResponse> UploadPrintEventsAsync(string apiToken, PrintEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/print-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<PrintEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty print-events response.");
+    }
+
     public async Task<BrowserUploadEventBatchResponse> UploadBrowserUploadEventsAsync(string apiToken, BrowserUploadEventBatchRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/browser-upload-events")

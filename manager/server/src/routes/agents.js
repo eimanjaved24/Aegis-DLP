@@ -357,6 +357,44 @@ router.post('/file-events', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
+const VALID_PRINT_OUTCOMES = new Set(['blocked', 'attempted']);
+const MAX_PRINT_EVENTS_PER_BATCH = 1000;
+
+// Validates one item of the `events` array against the print_events check
+// constraints (migration 0010). Returns an error string, or null if valid.
+function validatePrintEventItem(item, index) {
+  if (!item || typeof item !== 'object') {
+    return `events[${index}] must be an object`;
+  }
+  const { outcome, document_name: documentName, printer_name: printerName, user_name: userName, page_count: pageCount, occurred_at: occurredAt } =
+    item;
+
+  if (!outcome || !VALID_PRINT_OUTCOMES.has(outcome)) {
+    return `events[${index}].outcome must be one of: ${[...VALID_PRINT_OUTCOMES].join(', ')}`;
+  }
+  if (!printerName || typeof printerName !== 'string') {
+    return `events[${index}].printer_name is required`;
+  }
+  if (documentName !== undefined && documentName !== null && typeof documentName !== 'string') {
+    return `events[${index}].document_name must be a string or null`;
+  }
+  if (userName !== undefined && userName !== null && typeof userName !== 'string') {
+    return `events[${index}].user_name must be a string or null`;
+  }
+  if (
+    pageCount !== undefined &&
+    pageCount !== null &&
+    (typeof pageCount !== 'number' || !Number.isInteger(pageCount) || pageCount < 0)
+  ) {
+    return `events[${index}].page_count must be a non-negative integer or null`;
+  }
+  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
+    return `events[${index}].occurred_at must be a valid timestamp`;
+  }
+
+  return null;
+}
+
 function validateBrowserUploadEventItem(item, index) {
   if (!item || typeof item !== 'object') {
     return `events[${index}] must be an object`;
@@ -408,6 +446,53 @@ function validateBrowserUploadEventItem(item, index) {
   return null;
 }
 
+// POST /api/agents/print-events
+// Requires "Authorization: Bearer <token>". Batch ingest for print job
+// detection/enforcement events (see IPrintEnforcer/WindowsPrintEnforcer),
+// matching the same batch-queue-and-flush shape as POST /api/agents/
+// file-events -- see FileEventQueue's agent-side counterpart.
+router.post('/print-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_PRINT_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_PRINT_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validatePrintEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => ({
+    endpoint_id: endpoint.id,
+    outcome: item.outcome,
+    document_name: item.document_name || null,
+    printer_name: item.printer_name,
+    user_name: item.user_name || null,
+    page_count: item.page_count ?? null,
+    occurred_at: item.occurred_at,
+  }));
+
+  const { error } = await supabase.from('print_events').insert(rows);
+
+  if (error) {
+    console.error('[print-events] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
 // POST /api/agents/browser-upload-events
 // Requires "Authorization: Bearer <token>". Batch ingest for the browser
 // upload detection milestone -- the agent buffers locally (see
@@ -449,11 +534,6 @@ router.post('/browser-upload-events', async (req, res) => {
     confidence: item.confidence,
     notes: item.notes,
     occurred_at: item.occurred_at,
-    // Set by the agent's DnsQueryMonitor/UploadDomainMatchlist when a DNS
-    // query to a known upload destination corroborated this detection --
-    // see migration 0011. Absent (null) on most events; this route doesn't
-    // require confidence === 'high' to accept it, same "the agent decides,
-    // this route just stores it" reasoning as confidence itself.
     corroborating_domain: item.corroborating_domain || null,
   }));
 

@@ -7,6 +7,7 @@ import { createPolicy, updatePolicy } from '../lib/api';
 const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
+  { value: 'block_printing', label: 'Block printing' },
 ];
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express
