@@ -148,3 +148,35 @@ export function fetchBrowserUploadEvents(filters = {}) {
   }
   return request(`/api/browser-upload-events?${params.toString()}`);
 }
+
+// Incidents -- admin+ only (see routes/incidents.js). Same server-side
+// filtering/pagination shape as fetchFileEvents: status/source/endpoint/
+// date-range filters, page/pageSize.
+export function fetchIncidents(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/incidents?${params.toString()}`);
+}
+
+export function updateIncident(id, updates) {
+  return request(`/api/incidents/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+}
+
+// Alerts -- read_only+ for the list (see routes/alerts.js). The live feed
+// itself comes from a realtime subscription (useAlerts), this is the
+// initial-fetch backstop.
+export function fetchAlerts(limit = 50) {
+  return request(`/api/alerts?limit=${limit}`);
+}
+
+// Acknowledging is a write, so admin+ (see routes/alerts.js).
+export function acknowledgeAlert(id) {
+  return request(`/api/alerts/${id}/ack`, { method: 'POST' });
+}

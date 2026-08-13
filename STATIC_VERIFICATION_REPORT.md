@@ -183,3 +183,151 @@ new-printer discovery and a test against at least one non-virtual/physical
 printer if one is available — before treating this milestone as fully
 closed, even though the core detect-and-block path is now solidly
 confirmed.
+---
+
+# Static Verification Report — Incident Management & Alert Center
+
+Scope: `feature/incident-management` branch. Covers migration
+`0013_incidents_and_alerts.sql` (incidents + alerts tables, RLS, realtime,
+conversion triggers, backfill), the incidents/alerts Express routes, the
+auto-alert wiring (offline sweeper, policy routes), and the React console
+(Incidents page, Alert Center bell, updated Dashboard).
+
+Unlike the printing-control milestone, this milestone contains **no Win32
+interop** — it is Postgres SQL, Express, and React. The verification
+caveats are therefore different: there is no SDK/struct-layout risk, but
+the migration **has not been applied to a live Supabase project** (no
+credentials in this environment), so the SQL is verified by careful
+read-through only.
+
+## Summary
+
+| Area | Status |
+|---|---|
+| Migration `0013` — incidents table, indexes, RLS | ✅ Written, **not applied to a live project** (see "Not verified") |
+| Migration `0013` — alerts table, indexes, RLS, realtime publication | ✅ Written, **not applied** |
+| Migration `0013` — conversion triggers + summary builders | ✅ Written, **not applied** |
+| Migration `0013` — dedupe-safe backfill | ✅ Written, **not applied** |
+| `GET /api/incidents` (admin+, filters, pagination) | ✅ `node --check` clean; pattern-identical to the proven `GET /api/file-events` |
+| `PATCH /api/incidents/:id` (status/resolution, resolved_by stamping) | ✅ `node --check` clean |
+| `GET /api/alerts` (read_only+) | ✅ `node --check` clean |
+| `POST /api/alerts/:id/ack` (admin+) | ✅ `node --check` clean |
+| Offline sweeper `agent_offline` alerts | ✅ `node --check` clean; logic reviewed |
+| Policy create/change `policy_changed` alerts | ✅ `node --check` clean; wired into POST/PATCH handlers |
+| Server test suite | ✅ `npm test` — 17/17 pass (policyResolver tests unchanged) |
+| Frontend build | ✅ `vite build` succeeds (88 modules) |
+| Frontend lint | ✅ `oxlint` — 0 errors, 1 pre-existing warning in `useAuth.jsx` (not from this milestone) |
+| Dashboard real counts + Recent alerts panel | ✅ Built; verified by read-through of the Supabase count queries |
+| Incidents page + triage modal | ✅ Built; verified by read-through |
+| Alert Center bell/dropdown + realtime | ✅ Built; verified by read-through |
+
+## What was actually run
+
+- `npm test` in `manager/server` — 17 tests, all pass.
+- `npm run build` in `manager/frontend` — Vite production build succeeds.
+- `npm run lint` in `manager/frontend` — 0 errors (1 warning, pre-existing
+  in `src/hooks/useAuth.jsx`).
+- `node --check` on every new/edited server file — all parse clean.
+
+## Not verified — explicitly
+
+- **The migration has not been run against a live Supabase project.** No
+  `SUPABASE_URL`/service-role credentials are available in this
+  environment. Everything in `0013_incidents_and_alerts.sql` was verified
+  by careful read-through against the conventions of migrations 0001–0012,
+  but the following are the specific things that can only be confirmed by
+  applying it (recommended steps before merge):
+  - The AFTER INSERT triggers fire correctly and the `security definer`
+    functions can insert into `incidents`/`alerts` without RLS interference.
+  - `alter publication supabase_realtime add table public.alerts;` succeeds
+    (this fails loudly if the table is somehow already in the publication —
+    expected, matches migration 0006's unguarded usage).
+  - The `resolver:profiles(email)` PostgREST embed in `GET /api/incidents`
+    resolves correctly (it relies on the `incidents.resolved_by` FK being
+    the only relationship to `profiles`).
+  - The backfill dedupe key `(endpoint_id, source, created_at)` behaves as
+    designed on real data (it should — `created_at` carries microsecond
+    precision from the agent's `occurred_at`).
+- **End-to-end with a real agent.** No agent/manager/Supabase run was
+  possible here; the incident pipeline from a live `print_events`/`
+  browser_upload_events` insert through trigger -> incident + alert ->
+  realtime push -> Alert Center badge was not exercised live.
+- **Realtime behavior in the browser.** The `useAlerts` subscription was
+  not tested against a real Realtime/websocket endpoint.
+- **The acknowledge flow for admin+ sessions.** Verified by code
+  read-through only (route requires `requireRole(['admin','super_admin'])`
+  and the UI hides the button for other roles).
+
+## Known, deliberate behaviors (not bugs)
+
+- `incidents.policy_id` is always null in v1 — the agent's event rows don't
+  carry which policy was effective at the moment of the violation (see
+  migration notes / README section 9).
+- USB/file_copy/clipboard `source` values produce no incidents in v1 —
+  those channels have no violation-event stream in this branch (see the
+  migration's design notes). The Dashboard's "Blocked USB attempts" and
+  "Blocked file copies" tiles stay "Not yet available" by explicit
+  decision.
+- `browser_upload` incidents use `action_taken = 'logged'` and the alert
+  severity `info` — heuristic detection is deliberately not escalated
+  beyond "worth a closer look".
+
+## Live end-to-end verification (2026-08-13): offline-sweeper alert + conversion triggers
+
+Ran against the live dev/staging Supabase project
+(`yptzearppfwxrbjkbkgd.supabase.co`) with the manager server (incident
+build) listening on port 4000. `alerts`/`incidents` already existed with
+column sets matching migration 0013 exactly (confirmed via the
+service-role OpenAPI schema).
+
+### Offline-sweeper alert — confirmed to fire for real
+
+1. Registered a fresh test agent (`sweeper-test-host`, endpoint
+   `91e66d62-…`) via `POST /api/agents/register` with a service-role-seeded
+   enrollment code, then heartbeated it (`last_seen_at 11:52:57Z`, status
+   `online`). Baseline: zero rows in `alerts`.
+2. Stopped heartbeating. The endpoint stayed `online` until `last_seen_at`
+   crossed the 90s timeout, then flipped `online -> offline` on the first
+   sweep tick after the cutoff (observed at 11:54:36Z local).
+3. The requested query returned a fresh row at that flip:
+   `select * from alerts where type = 'agent_offline' order by created_at desc limit 1;`
+   → id `f8d1b5f1-0598-44b4-9767-e201c3b25c51`, type `agent_offline`,
+   severity `warning`, message `Endpoint "sweeper-test-host" went offline
+   (no heartbeat for 90s).`, created_at `2026-08-13T11:54:45Z` (the DB's
+   own clock), `acknowledged_at` null. So the alert row is created by the
+   sweeper at the moment it flips the endpoint — not merely a status-column
+   change.
+4. Re-checked after two more sweep cycles (~70s): still exactly one
+   `agent_offline` alert — the sweeper's `status = 'online'` filter prevents
+   re-alerting while the endpoint stays offline.
+
+### Bonus: conversion triggers verified live
+
+Pre-existing `LIVE-TEST` events on endpoint `MALAIKA` had already exercised
+the trigger path end-to-end:
+
+- print `blocked` → incident (printing / `blocked`) + `incident_created` alert ✓
+- print `attempted` → incident (printing / `blocked`, "may have printed"
+  summary) + alert ✓
+- browser upload `medium` → incident (browser_upload / `logged`) + alert ✓
+- browser upload `low` → **no** incident ✓ (below the v1 qualifying threshold;
+  the guard in the trigger works)
+
+### Findings / caveats
+
+- **RLS deviation (needs a look before production):** the anon (publishable)
+  key can SELECT `alerts`, `incidents`, `endpoints`, and `policies` (HTTP
+  200) even though migration 0005/0013 define authenticated-only read
+  policies (their policies can't pass for anon — `current_user_role()` is
+  null for an anon session), so anon read access must come from extra
+  policies/grants outside the migrations. Anon INSERT is correctly denied
+  (42501), so the write model is intact, and the frontend always reads via
+  authenticated JWTs, so the app path is unaffected — but the read model is
+  more permissive than the migrations specify. Closing it means dropping
+  the anon read policies (or revoking the grants).
+- Triggers, functions, and qualifying criteria behave as designed (verified
+  live above); the OpenAPI schema matches migration 0013's column sets
+  exactly.
+- Test artifacts left in the dev project for inspection: endpoint
+  `sweeper-test-host`, its `agent_offline` alert, and the consumed
+  enrollment code `SWEEPER-TEST-001`.
