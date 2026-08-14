@@ -180,3 +180,53 @@ export function fetchAlerts(limit = 50) {
 export function acknowledgeAlert(id) {
   return request(`/api/alerts/${id}/ack`, { method: 'POST' });
 }
+
+// Reports -- admin/auditor/super_admin only (see routes/reports.js
+// REPORT_ROLES). `type` is a path segment (GET /api/reports/:type), not
+// a query param -- filters are just from/to.
+export function fetchReport(type, filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/reports/${type}?${params.toString()}`);
+}
+
+// Downloads a report export (CSV/PDF/XLSX) and saves it via the browser.
+// Can't reuse request() above -- a successful response here is a raw
+// file buffer (see GET /api/reports/:type/export in routes/reports.js),
+// not JSON, so this attaches the same bearer-token auth by hand and
+// reads res.blob() instead. Filename comes from the server's
+// Content-Disposition header rather than being re-derived here, so the
+// two can never drift apart.
+export async function downloadReportExport(type, format, filters = {}) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const params = new URLSearchParams({ ...filters, format });
+  const res = await fetch(`${API_URL}/api/reports/${type}/export?${params.toString()}`, {
+    headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {},
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `export failed (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/);
+  const filename = match ? match[1] : `${type}-report.${format}`;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
