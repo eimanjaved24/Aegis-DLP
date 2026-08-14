@@ -11,8 +11,19 @@ import LoginHistoryPage from './components/LoginHistoryPage';
 import PoliciesPage from './components/PoliciesPage';
 import FileActivityPage from './components/FileActivityPage';
 import BrowserActivityPage from './components/BrowserActivityPage';
+import IncidentsPage from './components/IncidentsPage';
+import AlertCenter from './components/AlertCenter';
+import ReportsPage from './components/ReportsPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
+// The Incidents page reads through GET/PATCH /api/incidents, which are
+// admin+ routes (see routes/incidents.js) -- so the tab is admin-only.
+// The Alert Center bell is visible to every role (alerts are read_only+).
+const INCIDENTS_ROLES = new Set(['admin', 'super_admin']);
+// Reports reads through GET /api/reports and the export routes, which are
+// admin/auditor/super_admin (see routes/reports.js REPORT_ROLES) -- keep
+// this set in sync with that.
+const REPORTS_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 
 function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
@@ -49,6 +60,8 @@ function AppShell() {
     { id: 'policies', label: 'Policies' },
     { id: 'file-activity', label: 'File Activity' },
     { id: 'browser-activity', label: 'Browser Activity' },
+    ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
+    ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
     ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
     { id: 'security', label: 'Security' },
@@ -72,6 +85,7 @@ function AppShell() {
                 {t.label}
               </button>
             ))}
+            <AlertCenter />
             <button
               type="button"
               onClick={signOut}
@@ -86,6 +100,8 @@ function AppShell() {
         {tab === 'policies' && <PoliciesPage />}
         {tab === 'file-activity' && <FileActivityPage />}
         {tab === 'browser-activity' && <BrowserActivityPage />}
+        {tab === 'incidents' && <IncidentsPage />}
+        {tab === 'reports' && <ReportsPage />}
         {tab === 'login-history' && <LoginHistoryPage />}
         {tab === 'users' && <UsersPage />}
         {tab === 'security' && <MfaSettingsPage />}

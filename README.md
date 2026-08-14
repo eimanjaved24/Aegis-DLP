@@ -1151,11 +1151,112 @@ in any real deployment:
    policy edits made from the console (change a policy's extension list,
    confirm the next detection tick picks it up without an agent restart).
 
+## 9. Incident management and alert center
+
+Aggregation + UX milestone: the per-channel violation events described
+above are unified into a proper incident record system with status
+tracking, plus a real-time alert feed. No new enforcement -- this consumes
+what the agent already reports.
+
+### Schema (migration `0013_incidents_and_alerts.sql`)
+
+- **`incidents`** -- one row per violation: `endpoint_id`, `policy_id`
+  (nullable, unused in v1 -- see "Limitations" below), `source`
+  (`usb`/`file_copy`/`clipboard`/`printing`/`browser_upload`), `summary`,
+  `file_path` (nullable), `action_taken` (`blocked`/`logged`/`allowed`),
+  `status` (`open`/`investigating`/`resolved`/`false_positive`),
+  `created_at`/`updated_at`, `resolved_by` (FK to `profiles`),
+  `resolution_note`.
+- **`alerts`** -- the live feed: `incident_id` (nullable -- some alerts
+  aren't tied to an incident), `type` (`incident_created`/
+  `agent_offline`/`policy_changed`), `message`, `severity`
+  (`info`/`warning`/`critical`), `created_at`, `acknowledged_at`,
+  `acknowledged_by`. Published to `supabase_realtime`, so the Alert
+  Center bell and the Dashboard's "Recent alerts" panel update live.
+- RLS follows the repo's established pattern: any authenticated role can
+  read (role/MFA-aware via `session_meets_role_requirements()`); all
+  writes go through the service-role client, gated admin+ at the API
+  layer (PATCH incident status, acknowledge alert).
+
+### Qualifying event -> incident (v1 criteria)
+
+Conversion is a pair of Postgres AFTER INSERT triggers (one per source
+table), so every qualifying event becomes an incident **and** its alert
+atomically, in the same transaction as the event insert -- no polling
+job, nothing missed while the manager restarts, no "did we convert this"
+bookkeeping. Only actual violations are incidentized, never pure
+monitoring/logging events:
+
+| Source | Event table | Qualifies when | action_taken |
+|---|---|---|---|
+| printing | `print_events` | `outcome` in (`blocked`, `attempted`) -- any enforcement action; `attempted` means the block may have failed and the job may have printed | `blocked` |
+| browser_upload | `browser_upload_events` | `confidence` in (`medium`, `high`) -- heuristic detection at or above the medium tier (the only tier the agent currently produces) | `logged` |
+| usb / file_copy / clipboard | -- | **Nothing in v1.** USB storage is a registry toggle with no event stream; `block_file_copy` deletions are agent-local logs only (never reported to the manager); clipboard isn't part of this branch. The `source` values are schema-valid so no migration is needed when those channels start reporting | -- |
+
+The migration also backfills qualifying events that predate it, deduped
+on `(endpoint_id, source, created_at)`.
+
+### Alerts
+
+Emitted automatically for:
+
+- **Any new incident** -- written by the conversion trigger itself (type
+  `incident_created`), so it can never be missed.
+- **An endpoint going offline** -- the existing offline sweeper
+  (`manager/server/src/lib/offlineSweeper.js`) writes an `agent_offline`
+  alert for every endpoint it transitions online -> offline (only on the
+  transition, not on every sweep).
+- **A policy being created or changed** -- the policy routes
+  (`manager/server/src/routes/policies.js`) write a `policy_changed`
+  alert on POST and PATCH.
+
+### Manager API
+
+- `GET /api/incidents` -- paginated; filter by `status`/`source`/
+  `endpoint_id`/date range. **Admin+ only** (see `routes/incidents.js`).
+- `PATCH /api/incidents/:id` -- update `status` and/or `resolution_note`;
+  moving to `resolved`/`false_positive` stamps `resolved_by` with the
+  acting admin. **Admin+ only.**
+- `GET /api/alerts` -- most recent alerts, newest-first. **read_only+.**
+- `POST /api/alerts/:id/ack` -- mark acknowledged (stamps
+  `acknowledged_by`). **Admin+ only.**
+
+### Console
+
+- **Incidents** page (tab visible to admin+): filterable/paginated table;
+  click a row to open a triage modal where you change the status and add
+  a resolution note.
+- **Alert Center** (bell in the header, all roles): live recent-alerts
+  feed with an unacknowledged-count badge and an Acknowledge action
+  (admin+).
+- **Dashboard**: "Policy violations" (total incidents, with the
+  open/investigating split in the note), "Blocked print jobs", "Browser
+  upload detections", and the "Recent alerts" panel are now backed by
+  real data. "Blocked USB attempts", "Blocked file copies", "Sensitive
+  files detected", and "Risk score" remain placeholders: the first two
+  have no event data in this branch (see the qualifying table above), the
+  last two depend on the deferred PII/sensitive-data milestone.
+
+### Limitations / follow-ups
+
+- `incidents.policy_id` is always null in v1: the agent's event rows don't
+  report which policy (if any) was effective at the moment of the
+  violation, and reconstructing that retroactively would need historical
+  policy state that doesn't exist.
+- USB/file-copy/clipboard incidents -- and those Dashboard tiles -- wait
+  on those channels reporting violation events to the manager (see the
+  qualifying table above).
+- `browser_upload` incidents are heuristic by design (see section 8) --
+  treat them as "worth a closer look", not confirmed exfiltration.
+- No retention/pruning of `incidents`/`alerts` yet (same caveat as the
+  high-volume event tables), and alert delivery (email/SMS/Slack/Teams)
+  is a future milestone.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, realtime)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -1169,10 +1270,12 @@ upload blocking, cloud storage, FTP, network-share blocking -- each is a
 separate future milestone, adding its own policy `type` and its own
 enforcer implementation; browser upload *detection*, as opposed to
 blocking, is covered by the milestone below), device allowlisting by
-vendor/device ID, incident records/alerts for block events (the local
-`[POLICY]` logging done here is what will feed the Incident Management
-milestone later, but no incident records exist yet), sensitive data
-discovery, alerts, reports, remote actions, agent auto-update,
+vendor/device ID, incident records for USB/file-copy/clipboard block events
+(those channels don't report violation events to the manager yet -- see
+section 9; print and browser-upload incidents exist as of that milestone),
+sensitive data
+discovery, alert delivery (email/SMS/Slack/Teams -- the in-console alert
+feed itself exists as of section 9), reports, remote actions, agent auto-update,
 self-protection/tamper resistance, and integrations. Also explicitly out
 of scope for the user-management milestone specifically: user
 deletion/deactivation (Supabase Auth user deletion has more edge cases --
