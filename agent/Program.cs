@@ -14,6 +14,7 @@ var builderSettings = new HostApplicationBuilderSettings
 };
 
 var builder = Host.CreateApplicationBuilder(builderSettings);
+Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 builder.Services.AddWindowsService(options =>
 {
@@ -30,6 +31,8 @@ builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<AgentHealthCollector>();
 builder.Services.AddHostedService<RemoteCommandWorker>();
+builder.Services.AddSingleton<IPrintEnforcer, WindowsPrintEnforcer>();
+builder.Services.AddSingleton<PrintEventQueue>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());

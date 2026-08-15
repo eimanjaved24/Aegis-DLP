@@ -2,11 +2,12 @@ const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { createAlert } = require('../lib/alerts');
 
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy']);
+const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 router.use(requireAuth);
@@ -189,6 +190,15 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     return res.status(500).json({ error: 'failed to create policy' });
   }
 
+  // Alert the fleet admins that policy state changed. createAlert never
+  // throws (see lib/alerts.js) -- a policy that saved successfully is not
+  // rolled back because its notification couldn't be written.
+  await createAlert({
+    type: 'policy_changed',
+    message: `Policy "${data.name}" (${data.type}) was created.`,
+    severity: 'info',
+  });
+
   return res.status(201).json(data);
 });
 
@@ -242,6 +252,12 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   if (!data) {
     return res.status(404).json({ error: 'policy not found' });
   }
+
+  await createAlert({
+    type: 'policy_changed',
+    message: `Policy "${data.name}" (${data.type}) was changed.`,
+    severity: 'info',
+  });
 
   return res.json(data);
 });

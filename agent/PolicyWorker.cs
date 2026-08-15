@@ -13,10 +13,11 @@ namespace EndpointDlp.Agent;
 // fresh token after Worker re-registers post-401, instead of needing to
 // coordinate directly with that loop.
 //
-// Two enforcement channels today: block_usb_storage (preventive -- see
+// Three enforcement channels today: block_usb_storage (preventive -- see
 // IUsbEnforcer/WindowsUsbStorageEnforcer) and block_file_copy (reactive
 // detect-and-delete, NOT prevention -- see IFileCopyEnforcer's doc comment
-// before assuming otherwise).
+// before assuming otherwise), and block_printing (reactive pause+delete of
+// spooled jobs, also NOT prevention -- see IPrintEnforcer's doc comment).
 public class PolicyWorker : BackgroundService
 {
     private readonly ILogger<PolicyWorker> _logger;
@@ -25,6 +26,7 @@ public class PolicyWorker : BackgroundService
     private readonly PolicyStore _policyStore;
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
+    private readonly IPrintEnforcer _printEnforcer;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -34,6 +36,7 @@ public class PolicyWorker : BackgroundService
         PolicyStore policyStore,
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
+        IPrintEnforcer printEnforcer,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -42,6 +45,7 @@ public class PolicyWorker : BackgroundService
         _policyStore = policyStore;
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
+        _printEnforcer = printEnforcer;
         _options = options;
     }
 
@@ -62,10 +66,11 @@ public class PolicyWorker : BackgroundService
             // live already-connected-device disable needs re-running for a
             // device that was replugged while the service was stopped).
             _logger.LogInformation(
-                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}.",
+                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}, printing blocked={PrintBlocked}.",
                 cached.ResolvedHash,
                 _usbEnforcer.IsCurrentlyBlocked(),
-                _fileCopyEnforcer.IsCurrentlyBlocked());
+                _fileCopyEnforcer.IsCurrentlyBlocked(),
+                _printEnforcer.IsCurrentlyBlocked());
             ApplyEffectivePolicies(cached);
         }
 
@@ -161,7 +166,7 @@ public class PolicyWorker : BackgroundService
     }
 
     // Applies real enforcement for every policy type this agent knows how
-    // to enforce (block_usb_storage, block_file_copy) and logs every action
+    // to enforce (block_usb_storage, block_file_copy and block_printing) and logs every action
     // taken -- including no-ops ("already in that state") and failures, not
     // just "policy received". Returns false if any enforcement action
     // failed, so the caller can withhold the ack.
@@ -206,10 +211,6 @@ public class PolicyWorker : BackgroundService
             fileCopyResult = _fileCopyEnforcer.Unblock();
             if (shouldBlockFileCopy && !hasExtensions)
             {
-                // Shouldn't happen -- Express requires extensions whenever
-                // type is block_file_copy (migration 0008) -- but if it
-                // ever does, fail safe to "not blocking" rather than
-                // calling Block() with nothing to match, and say so loudly.
                 _logger.LogWarning(
                     "[POLICY] block_file_copy is enabled but has no extensions configured -- treating as unblocked until the policy is fixed in the console.");
             }
@@ -230,13 +231,30 @@ public class PolicyWorker : BackgroundService
                 fileCopyResult.Detail);
         }
 
+        var printItem = policy.Policies.Find(p => p.Type == "block_printing");
+        var shouldBlockPrinting = printItem?.Enabled ?? false;
+
+        var printResult = shouldBlockPrinting ? _printEnforcer.Block() : _printEnforcer.Unblock();
+
+        if (printResult.Success)
+        {
+            _logger.LogInformation(
+                "[POLICY] block_printing = {ShouldBlock}. {Detail}",
+                shouldBlockPrinting,
+                printResult.Detail);
+        }
+        else
+        {
+            _logger.LogError(
+                "[POLICY] Failed to apply block_printing = {ShouldBlock}: {Detail}",
+                shouldBlockPrinting,
+                printResult.Detail);
+        }
+
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing")
             {
-                // Future milestones add real enforcement per type; until
-                // then, log so an unrecognized type is still visible rather
-                // than silently ignored.
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",
                     item.Type,
@@ -244,7 +262,7 @@ public class PolicyWorker : BackgroundService
             }
         }
 
-        return usbResult.Success && fileCopyResult.Success;
+        return usbResult.Success && fileCopyResult.Success && printResult.Success;
     }
     // Forces an immediate policy fetch-and-reapply, bypassing the normal
 // resolved_hash-unchanged short-circuit in PollOnceAsync -- used by

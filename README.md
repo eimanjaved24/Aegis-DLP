@@ -1,6 +1,28 @@
 # Endpoint DLP
 
-Started as "Milestone 1: Agent Registration" -- a Windows agent securely registers with a central Manager and shows up (live) in an admin console. Since then: endpoint management (add/remove/rename/group/search via enrollment codes), admin authentication (Supabase Auth, roles, MFA, login history), a policy pipeline (admins define policies in the console, the agent polls for and locally caches the ones that apply to it, the console shows per-endpoint sync status), the project's first real DLP control (block_usb_storage actually disables USB mass storage on the endpoint, not just logs what it would do -- see "Policies" below), file activity monitoring (the agent watches Desktop/Downloads/Documents, mapped network drives, and USB drives for file create/delete/rename/modify/move activity and reports it to the console -- visibility/detection only, nothing it sees is blocked), file-copy blocking by extension (block_file_copy) plus policy exceptions ("block everyone except IT"), printing control (block_printing), incident management and a real-time alert center, and now remote administration actions (single-endpoint restart/lock/shutdown/etc. from the console) plus live agent health monitoring. Read both of these carefully: block_file_copy and block_printing are reactive detect- and-delete/pause, not real-time prevention -- see "block_file_copy: file copy blocking by extension" and "Printing control" below before assuming otherwise. Every other enforcement channel (clipboard, browser upload blocking, network shares, etc.), sensitive data discovery (reading/ classifying file contents, distinct from the file metadata this and the file-activity milestone log), and reports all come in later milestones.
+Started as "Milestone 1: Agent Registration" -- a Windows agent securely
+registers with a central Manager and shows up (live) in an admin console.
+Since then: endpoint management (add/remove/rename/group/search via
+enrollment codes), admin authentication (Supabase Auth, roles, MFA, login
+history), a policy pipeline (admins define policies in the console, the
+agent polls for and locally caches the ones that apply to it, the console
+shows per-endpoint sync status), the project's first real DLP control
+(`block_usb_storage` actually disables USB mass storage on the endpoint, not
+just logs what it would do -- see "Policies" below), file activity
+monitoring (the agent watches Desktop/Downloads/Documents, mapped network
+drives, and USB drives for file create/delete/rename/modify/move activity
+and reports it to the console -- visibility/detection only, nothing it sees
+is blocked), **file-copy blocking by extension** (`block_file_copy`) plus
+**policy exceptions** ("block everyone except IT"), and now **printing
+control** (`block_printing`). Read both of these carefully:
+`block_file_copy` and `block_printing` are **reactive detect-and-
+delete/pause, not real-time prevention** -- see "block_file_copy: file copy
+blocking by extension" and "Printing control" below before assuming
+otherwise. Every other enforcement channel (clipboard, browser upload
+blocking, network shares, etc.), sensitive data discovery (reading/
+classifying file *contents*, distinct from the file *metadata* this and the
+file-activity milestone log), incident management, alerts, and reports all
+come in later milestones.
 
 ## Architecture
 
@@ -15,225 +37,542 @@ Started as "Milestone 1: Agent Registration" -- a Windows agent securely registe
  Manager frontend (React) ------------------------------
 ```
 
-The agent never holds a Supabase key. It only knows the Manager's base URL and, after registering, its own bearer token. Agent-facing routes (/api/agents/register, /api/agents/heartbeat) authenticate via that token, not Supabase Auth, and are unaffected by anything below.
+- The **agent never holds a Supabase key**. It only knows the Manager's
+  base URL and, after registering, its own bearer token. Agent-facing
+  routes (`/api/agents/register`, `/api/agents/heartbeat`) authenticate via
+  that token, not Supabase Auth, and are unaffected by anything below.
+- The **Express server** holds the Supabase **service role key** (full
+  read/write, bypasses Row Level Security) and is the only thing allowed to
+  write to the database. It also verifies the admin console's Supabase Auth
+  JWTs (delegated to Supabase itself via `supabase.auth.getUser()`, since
+  projects can sign tokens with either a legacy HS256 secret or newer
+  asymmetric keys and this works for both) and enforces role/MFA checks on
+  every admin-facing write route.
+- The **React frontend** holds the Supabase **anon key** and talks to
+  Supabase directly for reads. Since this milestone, reads require a signed-
+  in session -- Row Level Security checks both the caller's role (via a
+  `profiles` table) and, for `admin`/`super_admin`, that the session
+  actually completed an MFA challenge (`aal2`). It also subscribes to
+  Realtime changes so tables update live, without polling.
 
-The Express server holds the Supabase service role key (full read/write, bypasses Row Level Security) and is the only thing allowed to write to the database. It also verifies the admin console's Supabase Auth JWTs (delegated to Supabase itself via supabase.auth.getUser(), since projects can sign tokens with either a legacy HS256 secret or newer asymmetric keys and this works for both) and enforces role/MFA checks on every admin-facing write route.
-
-The React frontend holds the Supabase anon key and talks to Supabase directly for reads. Since this milestone, reads require a signed- in session -- Row Level Security checks both the caller's role (via a profiles table) and, for admin/super_admin, that the session actually completed an MFA challenge (aal2). It also subscribes to Realtime changes so tables update live, without polling.
-
-Key tables: endpoints/endpoint_groups (readable by any authenticated role), endpoint_secrets/enrollment_codes (service-role only, never exposed to anon/authenticated), profiles (app-level role per user, one row per signup), login_history (written by the server only, readable by admin/auditor/super_admin), policies/policy_acknowledgments (readable by any authenticated role; policies writes are admin/super_admin only via Express, policy_acknowledgments writes only ever come from the agent's own token-authenticated ack call), file_events (readable by any authenticated role; writes only ever come from the agent's own token-authenticated batch upload call -- see "File activity monitoring" below), print_events (readable by any authenticated role; writes only ever come from the agent's own token-authenticated batch upload call -- see "Printing control" below), incidents/alerts (readable by any authenticated role; writes go through the service-role client, gated admin+ at the API layer -- see "Incident management and alert center" below), endpoint_health/remote_commands (readable by any authenticated role; endpoint_health writes only ever come from the agent's own token-authenticated heartbeat call, remote_commands writes are admin/super_admin only to create and agent-token-authenticated to update -- see "Remote administration actions and agent health monitoring" below).
+Key tables: `endpoints`/`endpoint_groups` (readable by any authenticated
+role), `endpoint_secrets`/`enrollment_codes` (service-role only, never
+exposed to anon/authenticated), `profiles` (app-level role per user, one row
+per signup), `login_history` (written by the server only, readable by
+`admin`/`auditor`/`super_admin`), `policies`/`policy_acknowledgments`
+(readable by any authenticated role; `policies` writes are admin/super_admin
+only via Express, `policy_acknowledgments` writes only ever come from the
+agent's own token-authenticated ack call), `file_events` (readable by any
+authenticated role; writes only ever come from the agent's own
+token-authenticated batch upload call -- see "File activity monitoring"
+below), `print_events` (readable by any authenticated role; writes only
+ever come from the agent's own token-authenticated batch upload call -- see
+"Printing control" below).
 
 ## 1. Create the Supabase project and run the migrations
 
-Create a new project at supabase.com.
-
-In the Supabase dashboard, open SQL Editor and run each file in `manager/supabase/migrations/` in order (0001_init.sql through 0015_agent_health_and_commands.sql as of this milestone -- each one builds on the last, so skipping ahead will fail). (Or, if you use the Supabase CLI: `supabase link` then `supabase db push` from `manager/supabase`.)
-
-In Project Settings -> API, note down:
-- Project URL
-- anon / public key
-- service_role key (click "Reveal") -- keep this one secret. (No JWT secret needed -- the server verifies admin console sessions via supabase.auth.getUser(), which works regardless of whether the project signs tokens with a legacy shared secret or newer asymmetric keys.)
-
-In Project Settings -> API -> Realtime, confirm the endpoints, endpoint_groups, and policies tables are enabled for replication (the migrations already run `alter publication supabase_realtime add table ...`, so this should already be on).
-
-Enable email/password auth (not scriptable via SQL migration -- manual dashboard steps):
-- Authentication -> Providers -> Email: confirm it's enabled (on by default for new projects).
-- Authentication -> Providers -> Email -> "Confirm email": for a small internal admin console, disabling this is simplest (signups are usable immediately instead of waiting on a confirmation email). Leave it on if you want confirmation enforced.
-- Authentication -> URL Configuration: set Site URL to your frontend's URL (http://localhost:5173 for local dev). This is where password-reset emails link back to.
-- MFA (TOTP) itself needs no dashboard toggle -- it's available by default via the auth.mfa client APIs the frontend uses.
+1. Create a new project at [supabase.com](https://supabase.com).
+2. In the Supabase dashboard, open **SQL Editor** and run each file in
+   `manager/supabase/migrations/` **in order** (`0001_init.sql` through `0015_agent_health_and_commands.sql` as of this milestone -- each one builds on the
+   last, so skipping ahead will fail).
+   (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
+   `supabase link` then `supabase db push` from `manager/supabase`.)
+3. In **Project Settings -> API**, note down:
+   - **Project URL**
+   - **anon / public key**
+   - **service_role key** (click "Reveal") -- keep this one secret.
+   (No JWT secret needed -- the server verifies admin console sessions via
+   `supabase.auth.getUser()`, which works regardless of whether the project
+   signs tokens with a legacy shared secret or newer asymmetric keys.)
+4. In **Project Settings -> API -> Realtime**, confirm the `endpoints`,
+   `endpoint_groups`, and `policies` tables are enabled for replication (the
+   migrations already run `alter publication supabase_realtime add table
+   ...`, so this should already be on).
+5. **Enable email/password auth** (not scriptable via SQL migration --
+   manual dashboard steps):
+   - **Authentication -> Providers -> Email**: confirm it's enabled (on by
+     default for new projects).
+   - **Authentication -> Providers -> Email -> "Confirm email"**: for a
+     small internal admin console, disabling this is simplest (signups are
+     usable immediately instead of waiting on a confirmation email). Leave
+     it on if you want confirmation enforced.
+   - **Authentication -> URL Configuration**: set **Site URL** to your
+     frontend's URL (`http://localhost:5173` for local dev). This is where
+     password-reset emails link back to.
+   - MFA (TOTP) itself needs no dashboard toggle -- it's available by
+     default via the `auth.mfa` client APIs the frontend uses.
 
 ## 2. Env vars -- which key goes where
 
 | Key | Where | Exposed to browser? |
 |---|---|---|
-| SUPABASE_URL | manager/server/.env | No |
-| SUPABASE_SERVICE_ROLE_KEY | manager/server/.env | No, never |
-| VITE_SUPABASE_URL | manager/frontend/.env | Yes (safe -- just a URL) |
-| VITE_SUPABASE_ANON_KEY | manager/frontend/.env | Yes (safe -- RLS restricts access by session role/MFA) |
-| VITE_API_URL | manager/frontend/.env | Yes (safe -- just a URL) |
+| `SUPABASE_URL` | `manager/server/.env` | No |
+| `SUPABASE_SERVICE_ROLE_KEY` | `manager/server/.env` | **No, never** |
+| `VITE_SUPABASE_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
+| `VITE_SUPABASE_ANON_KEY` | `manager/frontend/.env` | Yes (safe -- RLS restricts access by session role/MFA) |
+| `VITE_API_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
 
-The agent holds neither key -- only `Agent:ManagerBaseUrl` and `Agent:EnrollmentCode` (see the agent section below).
+The agent holds neither key -- only `Agent:ManagerBaseUrl` and
+`Agent:EnrollmentCode` (see the agent section below).
 
 ## 3. Run the manager locally
 
 ### Backend (Express)
 
-```
+```bash
 cd manager/server
 cp .env.example .env    # fill in SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
 npm install
 npm run dev              # or: npm start
 ```
 
-Runs on http://localhost:4000 by default (PORT in .env). Endpoints:
+Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
 
-- `POST /api/agents/register` -- agent calls once on first startup. Now requires `enrollment_code` (see "Breaking change" below).
-- `POST /api/agents/heartbeat` -- agent calls every 30s with `Authorization: Bearer <token>`. Optionally carries `cpu_usage_percent`/`ram_usage_percent`/`disk_usage_percent`/`uptime_seconds` -- see "Remote administration actions and agent health monitoring" below.
-- `GET /api/agents/policy` -- agent calls on its own poll interval (every 60s by default) with `Authorization: Bearer <token>`. Returns the resolved policy set for the calling endpoint: one effective policy per type, after applying "most specific target wins" (device beats group beats all; ties break on most recently updated) -- see "Policies" below.
-- `POST /api/agents/policy/ack` -- agent calls after a changed policy set has been successfully enforced (not merely fetched -- see "USB storage enforcement" below), with `Authorization: Bearer <token>`. Records policy_acknowledgments rows the console uses for sync-status. Rejects (409) any policy_ids entry that isn't currently the effective (resolution-winning) policy for that endpoint -- acking an overridden policy would make sync-status lie about what's actually in effect.
-- `GET /api/endpoints` -- debug/passthrough list (the frontend normally reads Supabase directly instead).
-- `GET /api/endpoints/sync-status` -- per-endpoint overall policy sync status (synced / pending / never_synced / no_policies), used for the Endpoints page's "Policy Sync" column.
-- `POST /api/enrollment-codes` -- admin console generates a single-use, 24h-expiry code (`{ code, expires_at }`) for the "Add computer" flow.
-- `PATCH /api/endpoints/:id` -- admin rename (display_name) and/or regroup (group_id).
-- `DELETE /api/endpoints/:id` -- admin removes an endpoint; its secret is deleted too, so the next heartbeat with the old token gets a 401.
-- `POST /api/endpoints/:id/commands` -- admin/super_admin only. Creates a pending remote command for a single endpoint -- see "Remote administration actions and agent health monitoring" below.
-- `POST /api/groups`, `PATCH /api/groups/:id`, `DELETE /api/groups/:id` -- group CRUD (deleting a group un-groups its endpoints, doesn't delete them).
-- `POST /api/auth/login-history` -- frontend calls this right after a successful sign-in; records the caller's own login (identity comes from their verified JWT, not the request body).
-- `GET /api/auth/login-history` -- paginated login history. admin, auditor, super_admin only.
-- `GET /api/users` -- list all users with their role. super_admin only.
-- `PATCH /api/users/:id/role` -- change a user's role. super_admin only; you can't change your own role (avoids a lone super_admin locking themselves out).
-- `GET /api/policies`, `POST /api/policies`, `PATCH /api/policies/:id`, `DELETE /api/policies/:id` -- policy CRUD. Any authenticated role can read (the frontend normally reads Supabase directly with realtime instead, like endpoints/groups); admin/super_admin only to write. `type` is `block_usb_storage`, `block_file_copy`, or `block_printing`; `block_file_copy` requires `extensions` (non-empty array) in the same request that sets it. `block_printing` needs no type-specific fields for this version -- printer allowlisting is a future enhancement (see "Printing control" below). `excluded_group_id` is accepted for any type -- see "Policy exceptions" below.
-- `GET /api/policies/:id/sync-status` -- per-endpoint status for one policy's own target set: synced, pending, never_synced, overridden (a more specific policy of the same type wins at that endpoint, so this one isn't actually in effect there), or excluded (this endpoint is in the policy's excluded group).
-- `POST /api/agents/file-events` -- agent-facing, `Authorization: Bearer <token>`. Accepts a batch (`{ events: [...] }`, up to 1000 per call) of file activity events and bulk-inserts them into file_events. The agent buffers locally and calls this periodically, not once per file event -- see "File activity monitoring" below.
-- `GET /api/file-events` -- admin console-facing, paginated (page/pageSize, max 200/page) and filterable (endpoint_id, event_type, location_type, from/to on occurred_at). Any authenticated role can read (read_only+, same as policies). Embeds each row's endpoint hostname/display name/logged-in-user via a PostgREST join, since file_events itself only stores endpoint_id.
-- `POST /api/agents/print-events` -- agent-facing, `Authorization: Bearer <token>`. Accepts a batch (`{ events: [...] }`, up to 1000 per call) of print job detection/enforcement events and bulk-inserts them into print_events. Same buffer-locally-and-flush-periodically shape as `POST /api/agents/file-events` -- see "Printing control" below.
-- `GET /api/incidents` -- paginated; filter by status/source/endpoint_id/date range. Admin+ only -- see "Incident management and alert center" below.
-- `PATCH /api/incidents/:id` -- update status and/or resolution_note. Admin+ only.
-- `GET /api/alerts` -- most recent alerts, newest-first. read_only+.
-- `POST /api/alerts/:id/ack` -- mark an alert acknowledged. Admin+ only.
-- `GET /api/agents/commands` -- agent-facing, `Authorization: Bearer <token>`. Returns this endpoint's pending remote commands -- see "Remote administration actions and agent health monitoring" below.
-- `POST /api/agents/commands/:id/ack` -- agent-facing, `Authorization: Bearer <token>`. Updates a command's status (acknowledged/completed/failed) with an optional human-readable result.
+- `POST /api/agents/register` -- agent calls once on first startup. **Now
+  requires `enrollment_code`** (see "Breaking change" below).
+- `POST /api/agents/heartbeat` -- agent calls every 30s with `Authorization: Bearer <token>`.
+- `GET /api/agents/policy` -- agent calls on its own poll interval (every
+  60s by default) with `Authorization: Bearer <token>`. Returns the
+  *resolved* policy set for the calling endpoint: one effective policy per
+  `type`, after applying "most specific target wins" (device beats group
+  beats all; ties break on most recently updated) -- see "Policies" below.
+- `POST /api/agents/policy/ack` -- agent calls after a changed policy set
+  has been **successfully enforced** (not merely fetched -- see "USB
+  storage enforcement" below), with `Authorization: Bearer <token>`.
+  Records `policy_acknowledgments` rows the console uses for sync-status.
+  Rejects (`409`) any `policy_ids` entry that isn't currently the effective
+  (resolution-winning) policy for that endpoint -- acking an overridden
+  policy would make sync-status lie about what's actually in effect.
+- `GET /api/endpoints` -- debug/passthrough list (the frontend normally
+  reads Supabase directly instead).
+- `GET /api/endpoints/sync-status` -- per-endpoint overall policy sync
+  status (`synced` / `pending` / `never_synced` / `no_policies`), used for
+  the Endpoints page's "Policy Sync" column.
+- `POST /api/enrollment-codes` -- admin console generates a single-use,
+  24h-expiry code (`{ code, expires_at }`) for the "Add computer" flow.
+- `PATCH /api/endpoints/:id` -- admin rename (`display_name`) and/or
+  regroup (`group_id`).
+- `DELETE /api/endpoints/:id` -- admin removes an endpoint; its secret is
+  deleted too, so the next heartbeat with the old token gets a 401.
+- `POST /api/groups`, `PATCH /api/groups/:id`, `DELETE /api/groups/:id` --
+  group CRUD (deleting a group un-groups its endpoints, doesn't delete them).
+- `POST /api/auth/login-history` -- frontend calls this right after a
+  successful sign-in; records the caller's own login (identity comes from
+  their verified JWT, not the request body).
+- `GET /api/auth/login-history` -- paginated login history. `admin`,
+  `auditor`, `super_admin` only.
+- `GET /api/users` -- list all users with their role. `super_admin` only.
+- `PATCH /api/users/:id/role` -- change a user's role. `super_admin` only;
+  you can't change your own role (avoids a lone super_admin locking
+  themselves out).
+- `GET /api/policies`, `POST /api/policies`, `PATCH /api/policies/:id`,
+  `DELETE /api/policies/:id` -- policy CRUD. Any authenticated role can
+  read (the frontend normally reads Supabase directly with realtime
+  instead, like endpoints/groups); `admin`/`super_admin` only to write.
+  `type` is `block_usb_storage`, `block_file_copy`, or `block_printing`;
+  `block_file_copy` requires `extensions` (non-empty array) in the same
+  request that sets it. `block_printing` needs no type-specific fields for
+  this version -- printer allowlisting is a future enhancement (see
+  "Printing control" below). `excluded_group_id` is accepted for any type
+  -- see "Policy exceptions" below.
+- `GET /api/policies/:id/sync-status` -- per-endpoint status for one
+  policy's own target set: `synced`, `pending`, `never_synced`,
+  `overridden` (a more specific policy of the same type wins at that
+  endpoint, so this one isn't actually in effect there), or `excluded`
+  (this endpoint is in the policy's excluded group).
+- `POST /api/agents/file-events` -- agent-facing, `Authorization: Bearer
+  <token>`. Accepts a **batch** (`{ events: [...] }`, up to 1000 per call)
+  of file activity events and bulk-inserts them into `file_events`. The
+  agent buffers locally and calls this periodically, not once per file
+  event -- see "File activity monitoring" below.
+- `GET /api/file-events` -- admin console-facing, paginated
+  (`page`/`pageSize`, max 200/page) and filterable (`endpoint_id`,
+  `event_type`, `location_type`, `from`/`to` on `occurred_at`). Any
+  authenticated role can read (`read_only`+, same as policies). Embeds each
+  row's endpoint hostname/display name/logged-in-user via a PostgREST
+  join, since `file_events` itself only stores `endpoint_id`.
+- `POST /api/agents/print-events` -- agent-facing, `Authorization: Bearer
+  <token>`. Accepts a **batch** (`{ events: [...] }`, up to 1000 per call)
+  of print job detection/enforcement events and bulk-inserts them into
+  `print_events`. Same buffer-locally-and-flush-periodically shape as
+  `POST /api/agents/file-events` -- see "Printing control" below.
 - `GET /health` -- basic liveness check.
 
-All routes above except the agent-facing ones and `/health` require `Authorization: Bearer <supabase-access-token>`, and most also require a minimum role -- see "Roles and permissions" below. admin/super_admin additionally need an MFA-verified session (aal2) for every request, not just writes.
+All routes above except the agent-facing ones and `/health` require
+`Authorization: Bearer <supabase-access-token>`, and most also require a
+minimum role -- see "Roles and permissions" below. `admin`/`super_admin`
+additionally need an MFA-verified session (`aal2`) for **every** request,
+not just writes.
 
-### Breaking change: POST /api/agents/register requires an enrollment code
+### Breaking change: `POST /api/agents/register` requires an enrollment code
 
-Milestone 1 let an agent self-generate a device_guid and register itself unsolicited -- nothing proved it was an authorized device. As of this milestone, the manager console's "Add computer" button must generate a single-use, time-limited enrollment code first, and `POST /api/agents/register` rejects any request that's missing `enrollment_code`, or whose code is invalid, expired, or already used (401, with a clear error message for each case). Existing milestone-1 agents predating this change will fail to (re-)register until reinstalled with a valid code.
+Milestone 1 let an agent self-generate a `device_guid` and register itself
+unsolicited -- nothing proved it was an authorized device. As of this
+milestone, the manager console's **"Add computer"** button must generate a
+single-use, time-limited enrollment code first, and `POST /api/agents/register`
+rejects any request that's missing `enrollment_code`, or whose code is
+invalid, expired, or already used (`401`, with a clear `error` message for
+each case). Existing milestone-1 agents predating this change will fail to
+(re-)register until reinstalled with a valid code.
 
-A background sweep (every `OFFLINE_SWEEP_INTERVAL_SECONDS`, default 30s) flips any endpoint with no heartbeat in `HEARTBEAT_TIMEOUT_SECONDS` (default 90s) to offline.
+A background sweep (every `OFFLINE_SWEEP_INTERVAL_SECONDS`, default 30s)
+flips any endpoint with no heartbeat in `HEARTBEAT_TIMEOUT_SECONDS` (default
+90s) to `offline`.
 
 ### Frontend (React + Vite)
 
-```
+```bash
 cd manager/frontend
 cp .env.example .env    # fill in VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
 npm install
 npm run dev
 ```
 
-Opens on http://localhost:5173. You'll land on a sign-in/sign-up screen -- see the next section to get your first user.
+Opens on `http://localhost:5173`. You'll land on a sign-in/sign-up screen --
+see the next section to get your first user.
 
 ## 4. Bootstrap the first super_admin, roles, and MFA
 
-Every new signup gets a profiles row defaulting to the `read_only` role (via an `after insert on auth.users` trigger -- see migration 0005_user_management.sql). There's no admin-creation endpoint on purpose: you sign up normally like anyone else, then promote that one account by hand, once, directly in SQL:
+Every new signup gets a `profiles` row defaulting to the `read_only` role
+(via an `after insert on auth.users` trigger -- see migration
+`0005_user_management.sql`). There's no admin-creation endpoint on purpose:
+you sign up normally like anyone else, then **promote that one account by
+hand**, once, directly in SQL:
 
 ```sql
 update public.profiles set role = 'super_admin' where email = 'you@example.com';
 ```
 
-Run that in the Supabase dashboard's SQL Editor. After that, use the console's Users page (super_admin only) to promote/demote everyone else via the role dropdown -- no more manual SQL needed.
+Run that in the Supabase dashboard's **SQL Editor**. After that, use the
+console's **Users** page (super_admin only) to promote/demote everyone
+else via the role dropdown -- no more manual SQL needed.
 
 ### Roles and permissions
 
 | Role | Read endpoints/groups | Write endpoints/groups, generate enrollment codes | View login history | Manage user roles | MFA required |
 |---|---|---|---|---|---|
-| read_only | Yes | No | No | No | No |
-| auditor | Yes | No | Yes | No | No |
-| admin | Yes | Yes | Yes | No | Yes |
-| super_admin | Yes | Yes | Yes | Yes | Yes |
+| `read_only` | Yes | No | No | No | No |
+| `auditor` | Yes | No | Yes | No | No |
+| `admin` | Yes | Yes | Yes | No | **Yes** |
+| `super_admin` | Yes | Yes | Yes | Yes | **Yes** |
 
-(The File Activity page follows the same "any authenticated role can read" rule as Read endpoints/groups above -- not broken out as its own column since it's identical for every role.)
+(The **File Activity** page follows the same "any authenticated role can
+read" rule as `Read endpoints/groups` above -- not broken out as its own
+column since it's identical for every role.)
 
-admin and super_admin are mandatory-MFA roles: until that account has a verified TOTP factor, the console shows nothing but a forced "set up MFA" screen (MfaSettingsPage with mandatory), and the Express middleware independently rejects any of their requests unless the session's aal claim is aal2 (i.e. actually completed a TOTP challenge this session) -- so this isn't just a UI gate, it's enforced at the API and RLS layers too. read_only/auditor can optionally enable MFA from the Security page, but it's never required for them.
+`admin` and `super_admin` are mandatory-MFA roles: until that account has a
+verified TOTP factor, the console shows nothing but a forced "set up MFA"
+screen (`MfaSettingsPage` with `mandatory`), and the Express middleware
+independently rejects any of their requests unless the session's `aal`
+claim is `aal2` (i.e. actually completed a TOTP challenge this session) --
+so this isn't just a UI gate, it's enforced at the API and RLS layers too.
+`read_only`/`auditor` can optionally enable MFA from the **Security** page,
+but it's never required for them.
 
 ### MFA (TOTP)
 
-Enrollment: Security page -> "Set up MFA" -> scan the QR code with an authenticator app (Google Authenticator, 1Password, etc.) -> enter the 6-digit code to confirm. From then on, signing in prompts for a code right after the password step. read_only/auditor can disable it again from the same page; admin/super_admin can't remove their only factor (it's mandatory for those roles).
+Enrollment: **Security** page -> "Set up MFA" -> scan the QR code with an
+authenticator app (Google Authenticator, 1Password, etc.) -> enter the
+6-digit code to confirm. From then on, signing in prompts for a code right
+after the password step. `read_only`/`auditor` can disable it again from
+the same page; `admin`/`super_admin` can't remove their only factor (it's
+mandatory for those roles).
 
 ## 5. Policies
 
-The Policies page (any authenticated role can view it; create/edit/ delete controls are hidden for auditor/read_only, same gating pattern as the rest of the console) is where you create a policy:
+The **Policies** page (any authenticated role can view it; create/edit/
+delete controls are hidden for `auditor`/`read_only`, same gating pattern as
+the rest of the console) is where you create a policy:
 
-New policy -> give it a name, pick a type (block_usb_storage, block_file_copy, or block_printing -- more types arrive one per future milestone, each adding real enforcement for one channel), toggle Enabled, and pick a target:
-- All endpoints -- applies everywhere.
-- Specific endpoint -- picked from the same endpoint dropdown used elsewhere in the console.
-- Group -- picked from the same group dropdown.
-
-For block_file_copy: also enter the blocked extensions (a chip/tag input -- type `pdf`, press Enter, repeat).
-
-For block_printing: no extra fields for this version -- just name, enabled, target, and optionally an exclude group.
-
-Optionally pick an exclude group -- see "Policy exceptions" below. Available for every policy type, not just block_file_copy.
-
-Save. Every endpoint matching that target picks it up on its next policy poll (every 60s by default).
+1. **New policy** -> give it a name, pick a **type** (`block_usb_storage`,
+   `block_file_copy`, or `block_printing` -- more types arrive one per
+   future milestone, each adding real enforcement for one channel), toggle
+   **Enabled**, and pick a **target**:
+   - **All endpoints** -- applies everywhere.
+   - **Specific endpoint** -- picked from the same endpoint dropdown used
+     elsewhere in the console.
+   - **Group** -- picked from the same group dropdown.
+   - For `block_file_copy`: also enter the **blocked extensions** (a chip/tag
+     input -- type `pdf`, press Enter, repeat).
+   - For `block_printing`: no extra fields for this version -- just name,
+     enabled, target, and optionally an exclude group.
+   - Optionally pick an **exclude group** -- see "Policy exceptions" below.
+     Available for every policy type, not just `block_file_copy`.
+2. Save. Every endpoint matching that target picks it up on its next policy
+   poll (every 60s by default).
 
 ### How targeting/precedence works
 
-An endpoint can match more than one policy of the same type at once (e.g. an "All endpoints" block_usb_storage policy and a group-targeted one for a group that endpoint belongs to). The manager resolves this server-side, per type, before the agent ever sees it -- most specific target wins: device-targeted beats group-targeted beats all-targeted; if two policies tie on specificity (e.g. two "All endpoints" policies of the same type), the most recently updated one wins. `GET /api/agents/policy` only ever returns this resolved, de-duplicated set (one policy per type) -- the agent never has to do its own conflict resolution. This resolution logic lives in `manager/server/src/lib/policyResolver.js`.
+An endpoint can match more than one policy of the same `type` at once (e.g.
+an "All endpoints" `block_usb_storage` policy *and* a group-targeted one for
+a group that endpoint belongs to). The manager resolves this server-side,
+per type, before the agent ever sees it -- **most specific target wins**:
+device-targeted beats group-targeted beats all-targeted; if two policies
+tie on specificity (e.g. two "All endpoints" policies of the same type),
+the most recently updated one wins. `GET /api/agents/policy` only ever
+returns this resolved, de-duplicated set (one policy per type) -- the agent
+never has to do its own conflict resolution. This resolution logic lives in
+`manager/server/src/lib/policyResolver.js`.
 
 ### Policy exceptions ("block everyone except IT")
 
-Any policy, of any type, can optionally set an excluded group (`excluded_group_id`, migration 0008_file_copy_policy.sql) -- an endpoint in that group is skipped by the policy no matter how it matches target_type/target_id. This is what "All endpoints, block_file_copy, except IT" means in practice: target = All endpoints, excluded group = IT.
+Any policy, of any type, can optionally set an **excluded group**
+(`excluded_group_id`, migration `0008_file_copy_policy.sql`) -- an endpoint
+in that group is skipped by the policy no matter how it matches
+`target_type`/`target_id`. This is what "All endpoints, `block_file_copy`,
+except IT" means in practice: target = All endpoints, excluded group = IT.
 
-How it composes with targeting/precedence: exclusion is folded into winner selection, not applied afterward to whichever policy the tie-break already happened to pick. Concretely, `resolveEffectivePolicies` groups each type's matching candidates by specificity tier (device > group > all) same as before, but at each tier -- starting from the most specific -- candidates that exclude the endpoint's group are filtered out before the most-recently-updated tie-break runs among what's left. Only if filtering removes every candidate at a tier does resolution fall through to the next, less specific tier and repeat. If every candidate at every tier excludes the endpoint, the endpoint correctly gets no effective policy of that type at all -- a legitimate "fully excluded" outcome, not a resolution gap.
+How it composes with targeting/precedence: exclusion is folded *into*
+winner selection, not applied afterward to whichever policy the tie-break
+already happened to pick. Concretely, `resolveEffectivePolicies` groups
+each type's matching candidates by specificity tier (device > group > all)
+same as before, but at each tier -- starting from the most specific --
+candidates that exclude the endpoint's group are filtered out *before* the
+most-recently-updated tie-break runs among what's left. Only if filtering
+removes *every* candidate at a tier does resolution fall through to the
+next, less specific tier and repeat. If every candidate at every tier
+excludes the endpoint, the endpoint correctly gets no effective policy of
+that type at all -- a legitimate "fully excluded" outcome, not a
+resolution gap.
 
-This matters because of a tie-break trap the naive version fell into: with two "All endpoints" block_file_copy policies, one excluding IT and one not, if the excluding one happened to be updated more recently, the naive "resolve first, check exclusion on the winner only" approach let it win the tie-break and then withhold the whole type from IT -- even though the non-excluding sibling, at the exact same specificity, would otherwise have applied. The corrected algorithm considers exclusion before tie-breaking within a tier, so the non-excluding sibling wins in that scenario, exactly as "except IT" is supposed to mean. See `resolveWinnerForType` in `manager/server/src/lib/policyResolver.js` (and its test coverage in `manager/server/test/policyResolver.test.js`) for the full logic.
+This matters because of a tie-break trap the naive version fell into: with
+two "All endpoints" `block_file_copy` policies, one excluding IT and one
+not, if the excluding one happened to be updated more recently, the naive
+"resolve first, check exclusion on the winner only" approach let it win the
+tie-break and then withhold the whole type from IT -- even though the
+non-excluding sibling, at the exact same specificity, would otherwise have
+applied. The corrected algorithm considers exclusion before tie-breaking
+within a tier, so the non-excluding sibling wins in that scenario, exactly
+as "except IT" is supposed to mean. See `resolveWinnerForType` in
+`manager/server/src/lib/policyResolver.js` (and its test coverage in
+`manager/server/test/policyResolver.test.js`) for the full logic.
 
-The Policies page's per-policy sync-status view reflects this with its own excluded status, distinct from overridden (a more specific -- or equally-specific-but-not-excluded -- policy won instead) -- excluded means every applicable candidate at every specificity tier excluded this endpoint, so it was never a candidate to sync this policy in the first place, and it's not counted against the "N/M endpoints synced" total either.
+The **Policies** page's per-policy sync-status view reflects this with its
+own `excluded` status, distinct from `overridden` (a more specific -- or
+equally-specific-but-not-excluded -- policy won instead) -- `excluded`
+means every applicable candidate at every specificity tier excluded this
+endpoint, so it was never a candidate to sync this policy in the first
+place, and it's not counted against the "N/M endpoints synced" total
+either.
 
-### USB storage enforcement (block_usb_storage)
+### USB storage enforcement (`block_usb_storage`)
 
-This is the first policy type with real enforcement behind it (everything above -- targeting, resolution, sync status -- was already real; only the "apply" step used to be a log line). Implementation: `agent/Services/IUsbEnforcer.cs` (the abstraction; future channels -- clipboard, printing, etc. -- get their own implementation of the same shape) and `agent/Services/WindowsUsbStorageEnforcer.cs` (the mechanism).
+This is the first policy type with **real enforcement** behind it (everything
+above -- targeting, resolution, sync status -- was already real; only the
+"apply" step used to be a log line). Implementation:
+`agent/Services/IUsbEnforcer.cs` (the abstraction; future channels --
+clipboard, printing, etc. -- get their own implementation of the same
+shape) and `agent/Services/WindowsUsbStorageEnforcer.cs` (the mechanism).
 
-Mechanism chosen: toggling the USBSTOR driver's registry Start value (`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR\Start`, 4 = disabled, 3 = demand-start/Windows' own default), the same approach documented in Microsoft's own USB-storage-disabling guidance and used by most endpoint tools that predate Group Policy's device-installation-restriction feature. It was chosen over the alternative (active device-installation-restriction policy + device-class management) for being simpler and far better documented -- lower risk of a subtle scoping mistake for a first enforcement milestone. Two layers:
+**Mechanism chosen: toggling the USBSTOR driver's registry `Start` value**
+(`HKLM\SYSTEM\CurrentControlSet\Services\USBSTOR\Start`, `4` = disabled,
+`3` = demand-start/Windows' own default), the same approach documented in
+Microsoft's own USB-storage-disabling guidance and used by most endpoint
+tools that predate Group Policy's device-installation-restriction feature.
+It was chosen over the alternative (active device-installation-restriction
+policy + device-class management) for being simpler and far better
+documented -- lower risk of a subtle scoping mistake for a first
+enforcement milestone. Two layers:
 
-- Registry write (authoritative) -- what Block()/Unblock() actually succeed or fail on. Read by the OS at every device arrival and at boot, so a block survives a reboot on its own with no agent action needed -- though the agent still explicitly re-applies it on every service start anyway (see "startup reconciliation" below), as defense-in-depth against drift, not because the registry value would otherwise be lost. Limitation: this layer alone only ever affects future device arrivals -- the driver only (re)consults its Start value when a device is (re)enumerated, so a USB drive already plugged in and already working when a block is applied keeps working until it's unplugged and replugged.
-- Best-effort live device-instance disable -- closes the gap above. Uses CM_Disable_DevNode/CM_Enable_DevNode (the same Win32 calls Device Manager's "Disable device" button uses) against every currently-connected device instance enumerated under USBSTOR, so a drive already plugged in gets disabled immediately too, not just on replug. This layer is opportunistic: if it fails for some reason, the registry-level block above still holds for every future insertion -- Block() only reports failure if the registry write itself fails (e.g. a permissions problem), never because this best-effort layer couldn't reach a specific already-connected device.
+1. **Registry write (authoritative)** -- what `Block()`/`Unblock()` actually
+   succeed or fail on. Read by the OS at every device arrival *and* at
+   boot, so a block survives a reboot on its own with no agent action
+   needed -- though the agent still explicitly re-applies it on every
+   service start anyway (see "startup reconciliation" below), as
+   defense-in-depth against drift, not because the registry value would
+   otherwise be lost.
+   **Limitation**: this layer alone only ever affects *future* device
+   arrivals -- the driver only (re)consults its `Start` value when a
+   device is (re)enumerated, so a USB drive already plugged in and already
+   working when a block is applied keeps working until it's unplugged and
+   replugged.
+2. **Best-effort live device-instance disable** -- closes the gap above.
+   Uses `CM_Disable_DevNode`/`CM_Enable_DevNode` (the same Win32 calls
+   Device Manager's "Disable device" button uses) against every
+   currently-connected device instance enumerated under `USBSTOR`, so a
+   drive already plugged in gets disabled immediately too, not just on
+   replug. This layer is opportunistic: if it fails for some reason, the
+   registry-level block above still holds for every future insertion --
+   `Block()` only reports failure if the registry write itself fails (e.g.
+   a permissions problem), never because this best-effort layer couldn't
+   reach a specific already-connected device.
 
-Startup reconciliation: on every service start, PolicyWorker reloads the last cached policy (`%ProgramData%\EndpointDLP\policy.json`) and immediately re-applies it via IUsbEnforcer, before the first poll -- this is what makes a block (or unblock) survive a reboot/service restart, not just a live policy change.
+**Startup reconciliation**: on every service start, `PolicyWorker` reloads
+the last cached policy (`%ProgramData%\EndpointDLP\policy.json`) and
+immediately re-applies it via `IUsbEnforcer`, before the first poll --
+this is what makes a block (or unblock) survive a reboot/service restart,
+not just a live policy change.
 
-Failure handling: if Block()/Unblock() reports failure (the registry write itself failed -- e.g. a permissions problem), the agent logs it clearly at Error level and does not save the new policy as applied or ack it to the manager. The unchanged resolved_hash means the very next poll cycle retries automatically; sync status correctly keeps showing the endpoint as not synced the whole time, instead of the console being told enforcement succeeded when it didn't.
+**Failure handling**: if `Block()`/`Unblock()` reports failure (the
+registry write itself failed -- e.g. a permissions problem), the agent
+logs it clearly at `Error` level and does **not** save the new policy as
+applied or ack it to the manager. The unchanged `resolved_hash` means the
+very next poll cycle retries automatically; sync status correctly keeps
+showing the endpoint as not synced the whole time, instead of the console
+being told enforcement succeeded when it didn't.
 
-Uninstall: `uninstall.ps1` unblocks USB storage (registry Start back to 3, plus re-enabling any device instances it had disabled) before stopping and removing the service, and does this unconditionally -- even if the service is already stopped/broken -- so a machine is never left with USB storage disabled once nothing is managing it anymore.
+**Uninstall**: `uninstall.ps1` unblocks USB storage (registry `Start` back
+to `3`, plus re-enabling any device instances it had disabled) *before*
+stopping and removing the service, and does this unconditionally -- even
+if the service is already stopped/broken -- so a machine is never left
+with USB storage disabled once nothing is managing it anymore.
 
-### block_file_copy: file copy blocking by extension
+### `block_file_copy`: file copy blocking by extension
 
-Read this before enabling it: this does NOT prevent a file copy. It is reactive detect-and-delete, not real-time prevention. True prevention of a file copy on Windows generally requires a kernel-mode filesystem minifilter driver (code-signing/WHQL requirements, materially higher complexity and stability risk) -- that is explicitly not what this milestone builds. Instead:
+**Read this before enabling it: this does NOT prevent a file copy.** It is
+**reactive detect-and-delete**, not real-time prevention. True prevention
+of a file copy on Windows generally requires a kernel-mode filesystem
+minifilter driver (code-signing/WHQL requirements, materially higher
+complexity and stability risk) -- that is explicitly **not** what this
+milestone builds. Instead:
 
-- While a block_file_copy policy is enabled and effective for an endpoint, the agent watches every currently-mounted (and subsequently mounted) USB/removable drive for newly-created files, reusing the same drive-attach detection built for file activity monitoring (`agent/Services/RemovableDriveDetector.cs`, polling-based -- up to ~5s latency to start watching a drive that was just plugged in).
-- The instant a file lands (or is renamed into) a matching extension, the agent deletes it and logs the outcome.
-- There is a real window between the file landing on disk and the agent deleting it. A very fast or very small copy can complete in full before the agent reacts. This is a real, useful control -- most file copies aren't instantaneous, and this catches them -- but it is not a guarantee, and nothing in this repo should ever describe it as one.
+1. While a `block_file_copy` policy is enabled and effective for an
+   endpoint, the agent watches every currently-mounted (and subsequently
+   mounted) USB/removable drive for newly-created files, reusing the same
+   drive-attach detection built for file activity monitoring
+   (`agent/Services/RemovableDriveDetector.cs`, polling-based -- up to
+   ~5s latency to start watching a drive that was just plugged in).
+2. The instant a file lands (or is renamed into) a matching extension, the
+   agent deletes it and logs the outcome.
+3. **There is a real window between the file landing on disk and the agent
+   deleting it.** A very fast or very small copy can complete in full
+   before the agent reacts. This is a real, useful control -- most file
+   copies aren't instantaneous, and this catches them -- but it is not a
+   guarantee, and nothing in this repo should ever describe it as one.
 
-Implementation: `agent/Services/IFileCopyEnforcer.cs` (the abstraction -- its doc comment carries this same warning, read it before wiring anything new to it) and `agent/Services/WindowsFileCopyEnforcer.cs` (the mechanism: one FileSystemWatcher per mounted removable drive, watching for Created/Renamed events matching the policy's blocked extensions, with a brief retry-on-IOException loop for the common case where the copying process still has the file open when the delete is first attempted).
+Implementation: `agent/Services/IFileCopyEnforcer.cs` (the abstraction --
+its doc comment carries this same warning, read it before wiring anything
+new to it) and `agent/Services/WindowsFileCopyEnforcer.cs` (the mechanism:
+one `FileSystemWatcher` per mounted removable drive, watching for
+`Created`/`Renamed` events matching the policy's blocked extensions, with a
+brief retry-on-`IOException` loop for the common case where the copying
+process still has the file open when the delete is first attempted).
 
-Extensions: entered in the console without the dot or wildcard baggage (`pdf`, not `*.pdf` or `.PDF`) -- normalized server-side (lowercase, no leading ./*) regardless of what's typed, and stored that way on the policy row (`policies.extensions`, migration 0008_file_copy_policy.sql). Same convention `file_events.extension` already uses (migration 0007), so the agent compares a newly-arrived file's extension against the blocked list with a plain case-insensitive string match.
+**Extensions**: entered in the console without the dot or wildcard baggage
+(`pdf`, not `*.pdf` or `.PDF`) -- normalized server-side (lowercase, no
+leading `.`/`*`) regardless of what's typed, and stored that way on the
+policy row (`policies.extensions`, migration `0008_file_copy_policy.sql`).
+Same convention `file_events.extension` already uses (migration `0007`),
+so the agent compares a newly-arrived file's extension against the blocked
+list with a plain case-insensitive string match.
 
-Scope: USB/removable drives only, matching the destination this milestone's detection infrastructure actually covers. Network shares, cloud upload folders, email attachments, and browser uploads are not watched by this policy type -- those are separate future enforcement channels.
+**Scope**: USB/removable drives only, matching the destination this
+milestone's detection infrastructure actually covers. Network shares,
+cloud upload folders, email attachments, and browser uploads are **not**
+watched by this policy type -- those are separate future enforcement
+channels.
 
-No persistent system state: unlike block_usb_storage's USBSTOR registry change, block_file_copy never touches anything outside this service's own process memory -- there's no registry key to restore and nothing for uninstall.ps1 to reverse. The moment the agent service stops (crash, Stop-Service, uninstall), blocking simply stops; a reboot or service restart with the policy still enabled and effective picks it back up via the same startup reconciliation block_usb_storage uses.
+**No persistent system state**: unlike `block_usb_storage`'s USBSTOR
+registry change, `block_file_copy` never touches anything outside this
+service's own process memory -- there's no registry key to restore and
+nothing for `uninstall.ps1` to reverse. The moment the agent service stops
+(crash, `Stop-Service`, uninstall), blocking simply stops; a reboot or
+service restart with the policy still enabled and effective picks it back
+up via the same startup reconciliation `block_usb_storage` uses.
 
-Failure handling: same principle as block_usb_storage -- Block() only reports failure if it was handed zero usable extensions (shouldn't happen; Express requires at least one). A watcher that fails to attach to one drive, or a delete that fails on one specific file, is logged at Error/Warning level and retried on the next reconcile cycle or file event respectively, but does not flip the overall enforcement result to failure -- the watcher for every other drive, and the block as a whole, is still correctly running. This means sync status can show "Synced" for a policy where one specific file on one specific drive briefly slipped through; that's expected given the reactive design, not a sync-status bug.
+**Failure handling**: same principle as `block_usb_storage` -- `Block()`
+only reports failure if it was handed zero usable extensions (shouldn't
+happen; Express requires at least one). A watcher that fails to attach to
+one drive, or a delete that fails on one specific file, is logged at
+`Error`/`Warning` level and retried on the next reconcile cycle or file
+event respectively, but does **not** flip the overall enforcement result to
+failure -- the watcher for every *other* drive, and the block as a whole,
+is still correctly running. This means sync status can show "Synced" for a
+policy where one specific file on one specific drive briefly slipped
+through; that's expected given the reactive design, not a sync-status bug.
 
-### Printing control (block_printing)
+### Printing control (`block_printing`)
 
-Read this before enabling it: this does NOT prevent a print job. Like block_file_copy, this is reactive detect-and-pause/delete, not real-time prevention. True pre-spool interception on Windows generally requires a port monitor or print-processor filter driver (code-signing/ WHQL requirements, materially higher complexity and stability risk) -- that is explicitly not what this milestone builds.
+**Read this before enabling it: this does NOT prevent a print job.** Like
+`block_file_copy`, this is **reactive detect-and-pause/delete, not
+real-time prevention**. True pre-spool interception on Windows generally
+requires a port monitor or print-processor filter driver (code-signing/
+WHQL requirements, materially higher complexity and stability risk) --
+that is explicitly **not** what this milestone builds.
 
-- While a block_printing policy is enabled and effective for an endpoint, the agent enumerates every installed printer (EnumPrinters) and subscribes to spooler change notifications (FindFirstPrinterChangeNotification, PRINTER_CHANGE_ADD_JOB) on each one.
-- The instant a new job is detected on a watched printer, the agent enumerates it (EnumJobs) and immediately attempts SetJob(PAUSE) then SetJob(DELETE).
-- There is a real window between a job being spooled and the agent pausing/deleting it. By the time the notification fires, the job is already spooled -- a very fast or very small job (virtual/PDF printers especially) can complete before the agent reacts. This is a real, useful control -- most jobs aren't instantaneous -- but it is not a guarantee, and nothing in this repo should ever describe it as one.
+1. While a `block_printing` policy is enabled and effective for an
+   endpoint, the agent enumerates every installed printer (`EnumPrinters`)
+   and subscribes to spooler change notifications
+   (`FindFirstPrinterChangeNotification`, `PRINTER_CHANGE_ADD_JOB`) on
+   each one.
+2. The instant a new job is detected on a watched printer, the agent
+   enumerates it (`EnumJobs`) and immediately attempts `SetJob(PAUSE)`
+   then `SetJob(DELETE)`.
+3. **There is a real window between a job being spooled and the agent
+   pausing/deleting it.** By the time the notification fires, the job is
+   already spooled -- a very fast or very small job (virtual/PDF printers
+   especially) can complete before the agent reacts. This is a real,
+   useful control -- most jobs aren't instantaneous -- but it is not a
+   guarantee, and nothing in this repo should ever describe it as one.
 
-Implementation: `agent/Services/IPrintEnforcer.cs` (the abstraction -- same Block()/Unblock()/IsCurrentlyBlocked() shape as IUsbEnforcer/IFileCopyEnforcer, its doc comment carries this same warning) and `agent/Services/WindowsPrintEnforcer.cs` (the mechanism).
+Implementation: `agent/Services/IPrintEnforcer.cs` (the abstraction --
+same `Block()`/`Unblock()`/`IsCurrentlyBlocked()` shape as
+`IUsbEnforcer`/`IFileCopyEnforcer`, its doc comment carries this same
+warning) and `agent/Services/WindowsPrintEnforcer.cs` (the mechanism).
 
-New printers installed while blocking is active: picked up within one rescan interval (30s), not instantly -- there's no reliable OS-level "a printer was installed" push notification this service can cheaply subscribe to, so discovery is periodic re-enumeration via EnumPrinters on the same timer that also flushes queued events (see below), same spirit as block_usb_storage re-enumerating connected devices rather than assuming a static snapshot.
+**New printers installed while blocking is active**: picked up within one
+rescan interval (30s), not instantly -- there's no reliable OS-level "a
+printer was installed" push notification this service can cheaply
+subscribe to, so discovery is periodic re-enumeration via `EnumPrinters`
+on the same timer that also flushes queued events (see below), same
+spirit as `block_usb_storage` re-enumerating connected devices rather than
+assuming a static snapshot.
 
-Scope: local and connected printers this endpoint can enumerate. Printer allowlisting by name/vendor ID, watermarking printed documents, and capturing actual document content are explicitly out of scope for this version -- see "Out of scope" below.
+**Scope**: local and connected printers this endpoint can enumerate.
+Printer allowlisting by name/vendor ID, watermarking printed documents,
+and capturing actual document content are explicitly out of scope for
+this version -- see "Out of scope" below.
 
-No persistent system state: same as block_file_copy -- nothing outside this service's own process/thread state is touched. The moment the agent service stops, blocking simply stops; startup reconciliation (same mechanism as block_usb_storage/block_file_copy) re-applies an active policy on service start/reboot.
+**No persistent system state**: same as `block_file_copy` -- nothing
+outside this service's own process/thread state is touched. The moment
+the agent service stops, blocking simply stops; startup reconciliation
+(same mechanism as `block_usb_storage`/`block_file_copy`) re-applies an
+active policy on service start/reboot.
 
-Failure handling: Block() reports success once printer enumeration and notification-handle registration complete, even if attaching to one specific printer failed (logged as a warning, retried on the next rescan) -- the same "one bad instance doesn't fail the whole operation" discipline as WindowsUsbStorageEnforcer's live-device-disable step. A per-job pause/delete failure (either or both SetJob calls) is logged as a Warning-level "Failed to fully block print job" line and recorded in print_events with `outcome = 'attempted'` rather than `'blocked'` -- see "Print event logging" below -- but does not flip the overall policy enforcement result to failure; the watcher for every other printer, and the policy as a whole, is still correctly running.
+**Failure handling**: `Block()` reports success once printer enumeration
+and notification-handle registration complete, even if attaching to one
+specific printer failed (logged as a warning, retried on the next
+rescan) -- the same "one bad instance doesn't fail the whole operation"
+discipline as `WindowsUsbStorageEnforcer`'s live-device-disable step. A
+per-job pause/delete failure (either or both `SetJob` calls) is logged as
+a `Warning`-level "Failed to fully block print job" line and recorded in
+`print_events` with `outcome = 'attempted'` rather than `'blocked'` -- see
+"Print event logging" below -- but does **not** flip the overall policy
+enforcement result to failure; the watcher for every other printer, and
+the policy as a whole, is still correctly running.
 
-### Print event logging
+#### Print event logging
 
-Every detected print job -- blocked or merely attempted -- is recorded, following the exact same offline-safe local-queue-then-batch-flush shape as file_events/FileEventQueue: `agent/Services/PrintEventQueue.cs` queues each event to `%ProgramData%\EndpointDLP\print-events-queue.jsonl`, and WindowsPrintEnforcer flushes batches to `POST /api/agents/print-events` on the same 30s timer used for printer rescanning. A failed flush leaves the queue untouched for retry next cycle -- nothing is silently dropped.
+Every detected print job -- blocked or merely attempted -- is recorded,
+following the exact same offline-safe local-queue-then-batch-flush shape
+as `file_events`/`FileEventQueue`:
+`agent/Services/PrintEventQueue.cs` queues each event to
+`%ProgramData%\EndpointDLP\print-events-queue.jsonl`, and
+`WindowsPrintEnforcer` flushes batches to `POST /api/agents/print-events`
+on the same 30s timer used for printer rescanning. A failed flush leaves
+the queue untouched for retry next cycle -- nothing is silently dropped.
 
-Stored in print_events (migration 0012_print_events.sql): `outcome` (blocked or attempted -- see "Failure handling" above), `document_name`, `printer_name`, `user_name`, `page_count` (nullable -- not every printer driver populates TotalPages), `occurred_at`, `synced_at`. This table is separate from file_events rather than reusing it -- printing has no meaningful file_path/extension/location_type, and file_events' check constraints are file-operation-specific; a dedicated table keeps both narrow rather than loosening one to fit the other. This is what feeds the Incident Management milestone (see below) -- see "Qualifying event -> incident" for exactly which print_events rows become incidents.
+Stored in `print_events` (migration `0012_print_events.sql`): `outcome`
+(`blocked` or `attempted` -- see "Failure handling" above),
+`document_name`, `printer_name`, `user_name`, `page_count` (nullable --
+not every printer driver populates `TotalPages`), `occurred_at`,
+`synced_at`. This table is separate from `file_events` rather than reusing
+it -- printing has no meaningful `file_path`/`extension`/`location_type`,
+and `file_events`' check constraints are file-operation-specific; a
+dedicated table keeps both narrow rather than loosening one to fit the
+other. This is what will feed the Incident Management milestone later, the
+same as `[POLICY]` log lines do today for every other enforcement channel
+-- no incident records exist yet.
 
-There is no 'allowed' outcome value in this version: the agent does not log an event when block_printing is disabled and a job simply goes through -- only PolicyWorker's own `[POLICY]` log line records that policy state, same as every other channel.
+There is no `'allowed'` outcome value in this version: the agent does not
+log an event when `block_printing` is disabled and a job simply goes
+through -- only `PolicyWorker`'s own `[POLICY]` log line records that
+policy state, same as every other channel.
 
-### Verifying it's working
+#### Verifying it's working
 
-Via agent logs (`%ProgramData%\EndpointDLP\logs\agent.log`) -- same `[POLICY]`-prefixed pattern as every other channel:
+**Via agent logs** (`%ProgramData%\EndpointDLP\logs\agent.log`) -- same
+`[POLICY]`-prefixed pattern as every other channel:
 
 ```
 [POLICY] block_printing = True. Print job watcher started; watching 4 printer(s).
@@ -248,152 +587,349 @@ Blocked print job: document='Untitled - Notepad' printer='Microsoft Print to PDF
 Flushed 1 print event(s) to the manager (1 accepted, 0 still queued locally).
 ```
 
-A `Failed to fully block print job (pause=..., delete=...)` warning instead of "Blocked print job" means detection worked but pause/delete didn't fully succeed -- expect this occasionally with fast virtual printers (Microsoft Print to PDF, XPS Document Writer), per the reactive-not-preventive limitation above.
+A `Failed to fully block print job (pause=..., delete=...)` warning
+instead of "Blocked print job" means detection worked but pause/delete
+didn't fully succeed -- expect this occasionally with fast virtual
+printers (Microsoft Print to PDF, XPS Document Writer), per the
+reactive-not-preventive limitation above.
 
-Live, on a disposable VM/test machine you're comfortable printing on -- never a machine with a physical printer you depend on:
+**Live, on a disposable VM/test machine you're comfortable printing on --
+never a machine with a physical printer you depend on**:
 
-1. Install the agent on a test VM (see "Install/run the agent" below) and confirm it registers.
-2. Confirm the VM has at least one printer installed -- a built-in virtual one ("Microsoft Print to PDF") is sufficient and avoids consuming any physical paper/ink.
-3. In the console's Policies page, create a block_printing policy targeting that endpoint (or its group, or "All endpoints"), enabled.
-4. Within one policy poll interval (60s by default), confirm agent.log shows `[POLICY] block_printing = True` and an "Attached print job watcher to ''" line for each installed printer.
-5. Print anything from any application to the test printer. Confirm agent.log shows either a "Blocked print job" line, or a "Failed to fully block print job" warning -- either is expected behavior for a reactive control; confirm the outcome matches what actually happened (job disappeared from the queue / partially or fully printed).
-6. Within one flush interval (30s), confirm a "Flushed N print event(s)" line, and confirm the corresponding row exists in print_events (Supabase SQL Editor: `select * from print_events order by occurred_at desc limit 5;`).
-7. Confirm the Endpoints/Policies page sync-status shows this endpoint as Synced for the block_printing policy.
-8. Disable (or delete) the policy; confirm within one poll interval that agent.log shows `block_printing = False` and printing works normally again.
-9. Install a new printer on the VM while a block_printing policy is still enabled; confirm within one rescan interval (30s) that agent.log shows it being attached too, without an agent restart.
-10. Reboot the test VM with the policy enabled; confirm the block is still in effect immediately after boot (startup reconciliation, not a live poll).
+1. Install the agent on a test VM (see "Install/run the agent" above) and
+   confirm it registers.
+2. Confirm the VM has at least one printer installed -- a built-in virtual
+   one ("Microsoft Print to PDF") is sufficient and avoids consuming any
+   physical paper/ink.
+3. In the console's **Policies** page, create a `block_printing` policy
+   targeting that endpoint (or its group, or "All endpoints"), enabled.
+4. Within one policy poll interval (60s by default), confirm `agent.log`
+   shows `[POLICY] block_printing = True` and an "Attached print job
+   watcher to '<printer>'" line for each installed printer.
+5. Print anything from any application to the test printer. Confirm
+   `agent.log` shows either a "Blocked print job" line, or a "Failed to
+   fully block print job" warning -- either is expected behavior for a
+   reactive control; confirm the outcome matches what actually happened
+   (job disappeared from the queue / partially or fully printed).
+6. Within one flush interval (30s), confirm a "Flushed N print event(s)"
+   line, and confirm the corresponding row exists in `print_events`
+   (Supabase SQL Editor: `select * from print_events order by
+   occurred_at desc limit 5;`).
+7. Confirm the **Endpoints**/**Policies** page sync-status shows this
+   endpoint as **Synced** for the `block_printing` policy.
+8. Disable (or delete) the policy; confirm within one poll interval that
+   `agent.log` shows `block_printing = False` and printing works normally
+   again.
+9. Install a *new* printer on the VM while a `block_printing` policy is
+   still enabled; confirm within one rescan interval (30s) that
+   `agent.log` shows it being attached too, without an agent restart.
+10. Reboot the test VM with the policy enabled; confirm the block is
+    still in effect immediately after boot (startup reconciliation, not a
+    live poll).
 
 ### Sync status
 
-Every resolved policy set has a `resolved_hash` (a hash over the effective set). The agent only acks a policy set -- and only saves it as its local "applied" cache -- after real enforcement for it has actually succeeded (see "Failure handling" above); a failed enforcement action is never reported as synced. The console compares the endpoint's most recent ack hash against the current resolved hash for that endpoint to classify each endpoint as:
+Every resolved policy set has a `resolved_hash` (a hash over the effective
+set). The agent only acks a policy set -- and only saves it as its local
+"applied" cache -- **after real enforcement for it has actually succeeded**
+(see "Failure handling" above); a failed enforcement action is never
+reported as synced. The console compares the endpoint's most recent ack
+hash against the *current* resolved hash for that endpoint to classify each
+endpoint as:
 
-- Synced -- last ack matches the current resolved policy set.
-- Pending -- the endpoint has acked before, but something changed since (a policy was edited, or a new one now applies) and it hasn't re-synced yet.
-- Never synced -- policies apply to this endpoint but it has never acked (agent not yet running/reachable, or still on its first poll cycle).
-- No policies -- nothing currently targets this endpoint. Deliberately distinct from the other three: nothing is actually owed, so it's not "pending" or "never synced" anything.
-- Overridden (policy-level sync-status view only) -- this specific policy isn't the one in effect at that endpoint because a more specific policy of the same type won instead.
-- Excluded (policy-level sync-status view only) -- this endpoint is in the policy's excluded group (see "Policy exceptions" above); it was never a candidate to sync this policy at all, distinct from "overridden".
+- **Synced** -- last ack matches the current resolved policy set.
+- **Pending** -- the endpoint has acked before, but something changed since
+  (a policy was edited, or a new one now applies) and it hasn't re-synced
+  yet.
+- **Never synced** -- policies apply to this endpoint but it has never
+  acked (agent not yet running/reachable, or still on its first poll
+  cycle).
+- **No policies** -- nothing currently targets this endpoint. Deliberately
+  distinct from the other three: nothing is actually owed, so it's not
+  "pending" or "never synced" anything.
+- **Overridden** (policy-level sync-status view only) -- this specific
+  policy isn't the one in effect at that endpoint because a more specific
+  policy of the same type won instead.
+- **Excluded** (policy-level sync-status view only) -- this endpoint is in
+  the policy's excluded group (see "Policy exceptions" above); it was never
+  a candidate to sync this policy at all, distinct from "overridden".
 
-See it on the Endpoints page's "Policy Sync" column (overall status per endpoint), or on the Policies page's "View sync status" per policy (per-endpoint breakdown for that policy's own target set, e.g. "3/5 endpoints synced").
+See it on the **Endpoints** page's "Policy Sync" column (overall status per
+endpoint), or on the **Policies** page's "View sync status" per policy
+(per-endpoint breakdown for that policy's own target set, e.g. "3/5
+endpoints synced").
 
 ### Verifying USB storage enforcement is working
 
-Via agent logs (`%ProgramData%\EndpointDLP\logs\agent.log`, or the console window if running via `dotnet run`) -- every enforcement action is logged, prefixed `[POLICY]`, including no-ops and failures, not just "policy received":
+**Via agent logs** (`%ProgramData%\EndpointDLP\logs\agent.log`, or the
+console window if running via `dotnet run`) -- every enforcement action is
+logged, prefixed `[POLICY]`, including no-ops and failures, not just
+"policy received":
 
 ```
 [POLICY] block_usb_storage = True. USBSTOR driver Start value 3 -> 4. 1/1 currently-connected USB mass-storage device instance(s) disabled live.
 [POLICY] block_usb_storage = False. USBSTOR driver Start value 4 -> 3. No USB mass-storage devices currently connected (nothing to enable).
 ```
 
-On startup, before its first successful fetch, it logs that it's running with a safe baseline (no restrictions). If it has a cached policy from a previous run, it immediately reconciles (re-applies) that cached state on startup too -- log line starts with "Reconciling USB enforcement with last cached policy on startup" -- so a reboot or service restart doesn't silently drop an active block. If a poll cycle fails (manager unreachable), it logs a warning naming the resolved_hash it's still enforcing from cache -- it never silently reverts to "no restrictions" just because the manager is down. If enforcement itself fails, you'll see an Error-level `[POLICY] Failed to apply block_usb_storage = ...` line with the reason (e.g. a permissions problem writing the registry).
+On startup, before its first successful fetch, it logs that it's running
+with a safe baseline (no restrictions). If it has a cached policy from a
+previous run, it immediately reconciles (re-applies) that cached state on
+startup too -- log line starts with "Reconciling USB enforcement with last
+cached policy on startup" -- so a reboot or service restart doesn't
+silently drop an active block. If a poll cycle fails (manager unreachable),
+it logs a warning naming the `resolved_hash` it's still enforcing from
+cache -- it never silently reverts to "no restrictions" just because the
+manager is down. If enforcement itself fails, you'll see an `Error`-level
+`[POLICY] Failed to apply block_usb_storage = ...` line with the reason
+(e.g. a permissions problem writing the registry).
 
-Live, on a VM or test machine you're comfortable with USB storage being disabled on -- this is real enforcement, not a simulation, so this repo can't verify it for you beyond the build. A full pass:
+**Live, on a VM or test machine you're comfortable with USB storage being
+disabled on** -- this is real enforcement, not a simulation, so this repo
+can't verify it for you beyond the build. A full pass:
 
 1. Install the agent on a test VM (see below) and confirm it registers.
-2. Plug in a USB flash drive; confirm it's usable (shows up in File Explorer) before any policy is applied.
-3. In the console's Policies page, create a block_usb_storage policy targeting that endpoint (or its group, or "All endpoints"), enabled.
-4. Within one policy poll interval (60s by default), confirm in agent.log that it applied the block, and that the already-inserted drive from step 2 stopped working (may require unplug/replug for that specific already-connected drive -- see the live-disable limitation above; a newly-plugged-in drive after this point should be blocked immediately with no replug needed).
-5. Confirm the Endpoints page's "Policy Sync" column and the Policies page's sync-status view both show "Synced" for that endpoint.
-6. Disable the policy (or delete it) and confirm within one poll interval that USB storage works again (plug in a drive after the unblock is logged -- it should just work).
-7. Reboot the test VM with the policy enabled; confirm the block is still in effect immediately after boot (this is the startup-reconciliation path, not a live poll).
-8. Run `uninstall.ps1` while a block is active; confirm the console output shows USB storage being unblocked, and confirm a drive works again afterward.
+2. Plug in a USB flash drive; confirm it's usable (shows up in File
+   Explorer) before any policy is applied.
+3. In the console's **Policies** page, create a `block_usb_storage` policy
+   targeting that endpoint (or its group, or "All endpoints"), enabled.
+4. Within one policy poll interval (60s by default), confirm in
+   `agent.log` that it applied the block, and that the already-inserted
+   drive from step 2 stopped working (may require unplug/replug for that
+   *specific already-connected* drive -- see the live-disable limitation
+   above; a newly-plugged-in drive after this point should be blocked
+   immediately with no replug needed).
+5. Confirm the **Endpoints** page's "Policy Sync" column and the
+   **Policies** page's sync-status view both show "Synced" for that
+   endpoint.
+6. Disable the policy (or delete it) and confirm within one poll interval
+   that USB storage works again (plug in a drive after the unblock is
+   logged -- it should just work).
+7. Reboot the test VM with the policy enabled; confirm the block is still
+   in effect immediately after boot (this is the startup-reconciliation
+   path, not a live poll).
+8. Run `uninstall.ps1` while a block is active; confirm the console output
+   shows USB storage being unblocked, and confirm a drive works again
+   afterward.
 
-`block_file_copy` manual test checklist -- same "disposable VM, not your own machine" caveat as above (this one deletes files on whatever USB drive you plug in):
+**`block_file_copy` manual test checklist** -- same "disposable VM, not
+your own machine" caveat as above (this one deletes files on whatever USB
+drive you plug in):
 
-1. In the console, create a block_file_copy policy targeting a test endpoint (or its group / all endpoints), enabled, with extensions e.g. `pdf`, `docx`.
-2. Within one policy poll interval, confirm agent.log shows `[POLICY] block_file_copy = True. Now blocking file copy to USB for extensions: pdf, docx.` and, once a drive is plugged in, a `block_file_copy now watching <drive> for extensions: ...` line.
-3. Copy a .pdf onto the drive. Confirm it gets deleted (check agent.log for a `deleted <path>` line, and confirm the file is gone from the drive) -- for an ordinary-sized file this should happen well under a second after the copy starts.
-4. Copy a .txt (not in the blocked list) onto the same drive; confirm it is left alone.
-5. Confirm the reactive-not-preventive limitation for yourself: copy a very small/fast .pdf and watch closely -- depending on timing you may see it exist on the drive for a brief moment before disappearing. This is expected, not a bug -- it's exactly the limitation documented above.
-6. Add the test endpoint's group as the policy's excluded group; confirm within one poll interval that agent.log shows `block_file_copy = False` (unblocked) for that endpoint, and that a .pdf copied to a drive on it is no longer deleted. Confirm the Policies page's sync-status view shows that endpoint as Excluded, not Overridden.
-7. Disable (or delete) the policy; confirm file copies of any extension work normally again.
-8. Stop the agent service entirely while a block is active; confirm files copy normally while it's stopped (there's nothing to uninstall/reverse for this channel -- see "No persistent system state" above), then confirm blocking resumes automatically once the service is started again (startup reconciliation, same as block_usb_storage).
+1. In the console, create a `block_file_copy` policy targeting a test
+   endpoint (or its group / all endpoints), enabled, with extensions e.g.
+   `pdf, docx`.
+2. Within one policy poll interval, confirm `agent.log` shows
+   `[POLICY] block_file_copy = True. Now blocking file copy to USB for
+   extensions: pdf, docx.` and, once a drive is plugged in, a
+   `block_file_copy now watching <drive> for extensions: ...` line.
+3. Copy a `.pdf` onto the drive. Confirm it gets deleted (check
+   `agent.log` for a `deleted <path>` line, and confirm the file is gone
+   from the drive) -- for an ordinary-sized file this should happen well
+   under a second after the copy starts.
+4. Copy a `.txt` (not in the blocked list) onto the same drive; confirm it
+   is left alone.
+5. **Confirm the reactive-not-preventive limitation for yourself**: copy a
+   very small/fast `.pdf` and watch closely -- depending on timing you may
+   see it exist on the drive for a brief moment before disappearing. This
+   is expected, not a bug -- it's exactly the limitation documented above.
+6. Add the test endpoint's group as the policy's **excluded group**;
+   confirm within one poll interval that `agent.log` shows
+   `block_file_copy = False` (unblocked) for that endpoint, and that a
+   `.pdf` copied to a drive on it is no longer deleted. Confirm the
+   Policies page's sync-status view shows that endpoint as **Excluded**,
+   not **Overridden**.
+7. Disable (or delete) the policy; confirm file copies of any extension
+   work normally again.
+8. Stop the agent service entirely while a block is active; confirm files
+   copy normally while it's stopped (there's nothing to uninstall/reverse
+   for this channel -- see "No persistent system state" above), then
+   confirm blocking resumes automatically once the service is started
+   again (startup reconciliation, same as `block_usb_storage`).
 
-See "Printing control" above for the block_printing manual test checklist.
+See "Printing control" above for the `block_printing` manual test
+checklist.
 
 ## 6. File activity monitoring
 
-The File Activity page (any authenticated role can view it, read_only+ -- same as Policies) shows a paginated, filterable table of file operations the agent observed for each endpoint: endpoint, user, event type, file name, location, and time. Filters: endpoint, event type, location, and date range. This is detection/logging only -- nothing described here is ever blocked, and file contents are never read (that's the future Sensitive Data Discovery / File Classification milestones; this one only ever sees file metadata: path, name, extension, size, and what happened to it).
+The **File Activity** page (any authenticated role can view it, `read_only`+
+-- same as Policies) shows a paginated, filterable table of file operations
+the agent observed for each endpoint: endpoint, user, event type, file name,
+location, and time. Filters: endpoint, event type, location, and date range.
+This is **detection/logging only** -- nothing described here is ever
+blocked, and file *contents* are never read (that's the future Sensitive
+Data Discovery / File Classification milestones; this one only ever sees
+file metadata: path, name, extension, size, and what happened to it).
 
 ### What's watched
 
-For whoever is logged in at the console (resolved via the same WTS session lookup LoggedInUserResolver already uses for logged_in_user on register/heartbeat):
+For whoever is logged in at the console (resolved via the same WTS session
+lookup `LoggedInUserResolver` already uses for `logged_in_user` on
+register/heartbeat):
 
-- Desktop, Downloads, Documents (resolved via that user's actual profile directory in the registry, not a path guess -- see "How it works" below; the agent runs as LocalSystem, so `Environment.GetFolderPath` alone would resolve to SYSTEM's folders, not the interactive user's).
-- That user's mapped network drives -- best-effort, and only captured at the moment the console user is (re-)resolved (service start, reboot, or a user logging on/off/switching), not continuously -- a drive mapped after that point isn't picked up until the console user changes again.
-- Any currently-attached USB drive, detected by polling (every `Agent:FileActivityPollIntervalSeconds`, default 10s) rather than a Windows device-change notification, since a Worker Service has no native message pump to receive WM_DEVICECHANGE on without adding one. This means up to ~10s of latency between plugging in a drive and monitoring starting for it -- acceptable for visibility, unlike the instant reaction IUsbEnforcer needs for actual blocking.
+- Desktop, Downloads, Documents (resolved via that user's actual profile
+  directory in the registry, not a path guess -- see "How it works" below;
+  the agent runs as LocalSystem, so `Environment.GetFolderPath` alone would
+  resolve to *SYSTEM's* folders, not the interactive user's).
+- That user's mapped network drives -- best-effort, and only captured at
+  the moment the console user is (re-)resolved (service start, reboot, or a
+  user logging on/off/switching), **not** continuously -- a drive mapped
+  after that point isn't picked up until the console user changes again.
+- Any currently-attached USB drive, detected by polling (every
+  `Agent:FileActivityPollIntervalSeconds`, default 10s) rather than a
+  Windows device-change notification, since a Worker Service has no native
+  message pump to receive `WM_DEVICECHANGE` on without adding one. This
+  means up to ~10s of latency between plugging in a drive and monitoring
+  starting for it -- acceptable for visibility, unlike the instant reaction
+  `IUsbEnforcer` needs for actual blocking.
 
-Watching starts/stops (and any failure, e.g. an inaccessible network share) are logged to agent.log, same as everything else in this agent.
+Watching starts/stops (and any failure, e.g. an inaccessible network
+share) are logged to `agent.log`, same as everything else in this agent.
 
 ### What's captured, and what's approximated
 
-Windows' FileSystemWatcher (what this is built on) cannot cleanly distinguish all six operations the original spec called out. Here's exactly what you get, so this doesn't get overclaimed:
+Windows' `FileSystemWatcher` (what this is built on) cannot cleanly
+distinguish all six operations the original spec called out. Here's exactly
+what you get, so this doesn't get overclaimed:
 
 | Operation | How it's detected | Reliability |
 |---|---|---|
-| Create | Created event | Reliable for genuinely new files. |
-| Copy | Also just a Created event | Not distinguishable from Create -- Windows gives no signal that a new file arrived via copy vs. being freshly written. Recorded as create. |
-| Delete | Deleted event | Reliable. |
-| Rename | Renamed event, old/new parent directory match | Reliable when the rename stays in the same folder. |
-| Move | Renamed event, old/new parent directory differ | Reliable only within a single watched root (e.g. Desktop\A\file.txt -> Desktop\B\file.txt). A move between two separately-watched locations (e.g. Desktop -> a USB drive) is not one event at all -- it's an unpaired delete on the source watcher and create on the destination watcher, with no way to correlate them as one move without also reading file contents/hashes (out of scope here). |
-| Modify | Changed event (name/last-write/size only, not attributes/ACLs) | Can fire more than once for a single logical save (many editors write in multiple flushes) -- expect occasional duplicate modify rows for one edit, deliberately not debounced in this milestone. |
+| **Create** | `Created` event | Reliable for genuinely new files. |
+| **Copy** | Also just a `Created` event | **Not distinguishable from Create** -- Windows gives no signal that a new file arrived via copy vs. being freshly written. Recorded as `create`. |
+| **Delete** | `Deleted` event | Reliable. |
+| **Rename** | `Renamed` event, old/new parent directory match | Reliable when the rename stays in the same folder. |
+| **Move** | `Renamed` event, old/new parent directory differ | Reliable **only within a single watched root** (e.g. `Desktop\A\file.txt` -> `Desktop\B\file.txt`). A move *between* two separately-watched locations (e.g. Desktop -> a USB drive) is not one event at all -- it's an unpaired `delete` on the source watcher and `create` on the destination watcher, with no way to correlate them as one move without also reading file contents/hashes (out of scope here). |
+| **Modify** | `Changed` event (name/last-write/size only, not attributes/ACLs) | Can fire more than once for a single logical save (many editors write in multiple flushes) -- expect occasional duplicate `modify` rows for one edit, deliberately not debounced in this milestone. |
 
-Additional known limitations, all inherent to FileSystemWatcher rather than something a config change fixes:
+Additional known limitations, all inherent to `FileSystemWatcher` rather
+than something a config change fixes:
 
-- Buffer overflow under heavy burst activity (e.g. extracting a large archive) can silently drop events; the agent requests a larger-than-default internal buffer and logs a warning via the watcher's Error event when this happens, but some events may still be missed in extreme cases.
-- `occurred_at` is when the agent's handler ran, not a true filesystem timestamp (the API doesn't expose one) -- normally milliseconds of lag, more if the agent is busy or the file event queue is deep.
-- Watching a large network share recursively (`IncludeSubdirectories = true`) can generate significant event volume and some remote I/O load; there's no scoping/exclusion-list option in this milestone.
+- **Buffer overflow under heavy burst activity** (e.g. extracting a large
+  archive) can silently drop events; the agent requests a larger-than-default
+  internal buffer and logs a warning via the watcher's `Error` event when
+  this happens, but some events may still be missed in extreme cases.
+- **`occurred_at` is when the agent's handler ran**, not a true filesystem
+  timestamp (the API doesn't expose one) -- normally milliseconds of lag,
+  more if the agent is busy or the file event queue is deep.
+- Watching a large network share recursively (`IncludeSubdirectories =
+  true`) can generate significant event volume and some remote I/O load;
+  there's no scoping/exclusion-list option in this milestone.
 
 ### How it works (agent)
 
-`agent/Services/FileActivityWatcher.cs` runs one FileSystemWatcher per watched location. On a fixed tick (`Agent:FileActivityPollIntervalSeconds`, default 10s) it: re-resolves the logged-in console user and rebuilds the Desktop/Downloads/Documents/network-drive watcher set if it changed (so a service that starts before anyone logs in -- the normal case right after boot -- picks up monitoring as soon as someone does, instead of never watching anything that session); polls `DriveInfo.GetDrives()` for currently-attached removable drives and adds/removes USB watchers to match; and checks whether it's time to flush the local queue.
+`agent/Services/FileActivityWatcher.cs` runs one `FileSystemWatcher` per
+watched location. On a fixed tick (`Agent:FileActivityPollIntervalSeconds`,
+default 10s) it: re-resolves the logged-in console user and rebuilds the
+Desktop/Downloads/Documents/network-drive watcher set if it changed (so a
+service that starts before anyone logs in -- the normal case right after
+boot -- picks up monitoring as soon as someone does, instead of never
+watching anything that session); polls `DriveInfo.GetDrives()` for
+currently-attached removable drives and adds/removes USB watchers to match;
+and checks whether it's time to flush the local queue.
 
-Resolving the logged-in user's folders/drives from a SYSTEM service: `Environment.GetFolderPath(SpecialFolder.Desktop)` and friends would return SYSTEM's profile, not the interactive user's, since the agent runs as LocalSystem. Instead: the resolved username is translated to a SecurityIdentifier, which is used to read `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>\ProfileImagePath` for the real profile directory, and `HKEY_USERS\<SID>\Network` for that user's mapped drives (each subkey there is a drive letter with a RemotePath value) -- `DriveInfo.GetDrives()` alone would see none of a different session's interactively-mapped drives, since `net use` mappings are scoped to the logon session that created them. Both registry reads are best-effort: if the user's hive isn't loaded, or the profile lookup fails, the agent logs a warning and simply skips that part of monitoring for the session rather than failing the whole watcher.
+**Resolving the logged-in user's folders/drives from a SYSTEM service**:
+`Environment.GetFolderPath(SpecialFolder.Desktop)` and friends would return
+*SYSTEM's* profile, not the interactive user's, since the agent runs as
+LocalSystem. Instead: the resolved username is translated to a
+`SecurityIdentifier`, which is used to read
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>\ProfileImagePath`
+for the real profile directory, and `HKEY_USERS\<SID>\Network` for that
+user's mapped drives (each subkey there is a drive letter with a
+`RemotePath` value) -- `DriveInfo.GetDrives()` alone would see none of a
+different session's interactively-mapped drives, since `net use` mappings
+are scoped to the logon session that created them. Both registry reads are
+best-effort: if the user's hive isn't loaded, or the profile lookup fails,
+the agent logs a warning and simply skips that part of monitoring for the
+session rather than failing the whole watcher.
 
-Buffering and offline safety: every detected event is enqueued to `agent/Services/FileEventQueue.cs`, an append-only, file-backed queue at `%ProgramData%\EndpointDLP\file-events-queue.jsonl` (one JSON object per line) -- not an in-memory-only buffer, so events survive a crash or service restart between being detected and being successfully uploaded. FileActivityWatcher flushes a batch (`POST /api/agents/file-events`) whenever either `Agent:FileActivityFlushIntervalSeconds` (default 20s) has elapsed since the last attempt, or the queue has grown past `Agent:FileActivityBatchSize` (default 200) events, whichever comes first; that same batch-size value also caps how many events go out per call. A failed upload (manager unreachable) leaves the queue file untouched -- nothing is removed until the manager actually accepts the batch -- so the agent keeps accumulating locally and catches up automatically once connectivity returns, the same "never silently drop data while offline" principle used by heartbeat backoff and cached-policy enforcement elsewhere in this agent. This monitoring is always active, not gated behind a policy toggle -- it's a visibility feature (like heartbeat/ inventory), not an enforcement channel.
+**Buffering and offline safety**: every detected event is enqueued to
+`agent/Services/FileEventQueue.cs`, an append-only, file-backed queue at
+`%ProgramData%\EndpointDLP\file-events-queue.jsonl` (one JSON object per
+line) -- **not** an in-memory-only buffer, so events survive a crash or
+service restart between being detected and being successfully uploaded.
+`FileActivityWatcher` flushes a batch (`POST /api/agents/file-events`)
+whenever either `Agent:FileActivityFlushIntervalSeconds` (default 20s) has
+elapsed since the last attempt, or the queue has grown past
+`Agent:FileActivityBatchSize` (default 200) events, whichever comes first;
+that same batch-size value also caps how many events go out per call. A
+failed upload (manager unreachable) leaves the queue file untouched --
+nothing is removed until the manager actually accepts the batch -- so the
+agent keeps accumulating locally and catches up automatically once
+connectivity returns, the same "never silently drop data while offline"
+principle used by heartbeat backoff and cached-policy enforcement
+elsewhere in this agent. This monitoring is **always active**, not gated
+behind a policy toggle -- it's a visibility feature (like heartbeat/
+inventory), not an enforcement channel.
 
 ### Retention
 
-file_events and print_events have no automated pruning as of this milestone -- on a fleet with meaningful activity, these tables can grow quickly (a single busy endpoint doing routine work can produce hundreds of rows a day). Treat this as a known follow-up: a scheduled cleanup job (e.g. pg_cron, or an external job hitting Supabase on a schedule) with a retention window -- possibly different per location_type for file_events -- should land before running this against a real fleet for any length of time. Nothing in this milestone depends on old rows being purged, so adding retention later is non-breaking.
+`file_events` and `print_events` have **no automated pruning** as of this
+milestone -- on a fleet with meaningful activity, these tables can grow
+quickly (a single busy endpoint doing routine work can produce hundreds of
+rows a day). Treat this as a known follow-up: a scheduled cleanup job
+(e.g. `pg_cron`, or an external job hitting Supabase on a schedule) with a
+retention window -- possibly different per `location_type` for
+`file_events` -- should land before running this against a real fleet for
+any length of time. Nothing in this milestone depends on old rows being
+purged, so adding retention later is non-breaking.
 
 ### Verifying it's working
 
-1. Install/run the agent (see below) on a machine where you're logged in at the console, pointed at your manager.
-2. Create, edit, rename, move, and delete a file in Desktop, Downloads, or Documents; plug in a USB drive and do the same on it.
-3. Within `Agent:FileActivityPollIntervalSeconds` (10s) of the activity, check agent.log for `Watching <location> at <path>` lines confirming the relevant watcher started, and within `Agent:FileActivityFlushIntervalSeconds` (20s) for a `Flushed N file activity event(s) to the manager` line.
-4. Open the console's File Activity page and confirm the events appear (endpoint, correct event type, file name, location, timestamp) -- refresh/re-apply filters to see new pages, since this page doesn't auto-update live.
-5. Stop the manager (or disconnect networking) briefly, generate a few more events, then restore connectivity -- confirm agent.log shows the upload failing and retrying, then succeeding once reachable again, and that those events eventually show up in the console too (nothing lost).
+1. Install/run the agent (see below) on a machine where you're logged in
+   at the console, pointed at your manager.
+2. Create, edit, rename, move, and delete a file in Desktop, Downloads, or
+   Documents; plug in a USB drive and do the same on it.
+3. Within `Agent:FileActivityPollIntervalSeconds` (10s) of the activity,
+   check `agent.log` for `Watching <location> at <path>` lines confirming
+   the relevant watcher started, and within
+   `Agent:FileActivityFlushIntervalSeconds` (20s) for a `Flushed N file
+   activity event(s) to the manager` line.
+4. Open the console's **File Activity** page and confirm the events appear
+   (endpoint, correct event type, file name, location, timestamp) --
+   refresh/re-apply filters to see new pages, since this page doesn't
+   auto-update live.
+5. Stop the manager (or disconnect networking) briefly, generate a few more
+   events, then restore connectivity -- confirm `agent.log` shows the
+   upload failing and retrying, then succeeding once reachable again, and
+   that those events eventually show up in the console too (nothing lost).
 
 ## 7. Install/run the agent
 
-Requires the .NET 8 SDK on the machine you build on, and the .NET 8 runtime on the machine the agent runs on (a framework-dependent publish is used below).
+Requires the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+on the machine you build on, and the .NET 8 runtime on the machine the
+agent runs on (a framework-dependent publish is used below).
 
 ### Quick local test (runs as a console app, not a service)
 
-Generate an enrollment code first from the admin console's "Add computer" button (or `POST /api/enrollment-codes` directly), then:
+Generate an enrollment code first from the admin console's "Add computer"
+button (or `POST /api/enrollment-codes` directly), then:
 
-```
+```powershell
 cd agent
 dotnet run -- --Agent:ManagerBaseUrl=http://localhost:4000 --Agent:EnrollmentCode=<code>
 ```
 
-`AddWindowsService()` is a no-op when the process isn't actually running under the Service Control Manager, so this is safe to use for local testing without installing anything.
+`AddWindowsService()` is a no-op when the process isn't actually running
+under the Service Control Manager, so this is safe to use for local testing
+without installing anything.
 
 ### Install as a real Windows Service
 
-1. In the admin console, open Endpoints -> Add computer to generate a single-use enrollment code (expires in 24h -- generate it right before you install, not in advance).
-2. From an elevated PowerShell prompt on the target machine:
+1. In the admin console, open **Endpoints -> Add computer** to generate a
+   single-use enrollment code (expires in 24h -- generate it right before
+   you install, not in advance).
+2. From an **elevated** PowerShell prompt on the target machine:
 
-```
+```powershell
 cd agent
 .\install.ps1 -EnrollmentCode "<code>" -ManagerUrl "http://your-manager-host:4000"
 ```
 
-This publishes the project, copies it to `%ProgramFiles%\EndpointDLP\Agent`, and creates a Windows Service named `EndpointDLPAgent` (auto-start, running as LocalSystem) pointed at the given Manager URL. `install.ps1` runs a Release publish -- if you're building/copying a service binary by hand instead (e.g. for a quick VM test), use `dotnet publish -c Release -r win-x64 --self-contained true -o publish` rather than pointing `sc.exe create` at a raw Debug build output under `bin\Debug\...`; that still works for a one-off manual test, but a Release publish is what `install.ps1` gives you for anything beyond that.
+This publishes the project, copies it to
+`%ProgramFiles%\EndpointDLP\Agent`, and creates a Windows Service named
+`EndpointDLPAgent` (auto-start, running as LocalSystem) pointed at the
+given Manager URL. To remove it:
 
-To remove it:
-
-```
+```powershell
 .\uninstall.ps1
 ```
 
@@ -401,128 +937,319 @@ To remove it:
 
 Precedence (highest wins), all standard .NET configuration providers:
 
-1. Command-line: `--Agent:ManagerBaseUrl=http://host:4000` (what install.ps1 bakes into the service's binPath)
+1. Command-line: `--Agent:ManagerBaseUrl=http://host:4000` (what
+   `install.ps1` bakes into the service's `binPath`)
 2. Environment variable: `Agent__ManagerBaseUrl`
-3. appsettings.json (`Agent.ManagerBaseUrl`, defaults to `http://localhost:4000`)
+3. `appsettings.json` (`Agent.ManagerBaseUrl`, defaults to
+   `http://localhost:4000`)
 
 ### What the agent does
 
-- On first run, checks for `%ProgramData%\EndpointDLP\config.json`. If absent, generates a device GUID and calls `POST /api/agents/register` with hostname/OS version/agent version/device GUID/logged-in user/the configured enrollment code, then saves the returned token + GUID to that file. Registration fails if the code is missing, invalid, expired, or already used -- generate a fresh one and reinstall in that case.
-- Every 30s (configurable via `Agent:HeartbeatIntervalSeconds`), calls `POST /api/agents/heartbeat` with `Authorization: Bearer <token>`, optionally including CPU/RAM/disk/uptime -- see "Remote administration actions and agent health monitoring" below.
-  - On a 401 (manager doesn't recognize the token -- e.g. the Supabase table was reset), it re-registers using the same device GUID, which reissues a fresh token server-side.
-  - Network/manager failures retry with exponential backoff (5s up to 5min) instead of crashing the service.
-- Separately, every 60s (configurable via `Agent:PolicyPollIntervalSeconds` -- a different loop/interval than heartbeat on purpose, so one never delays the other), calls `GET /api/agents/policy` with the same bearer token, compares the result against the local cache (`%ProgramData%\EndpointDLP\policy.json`), and if it changed: applies real enforcement via IUsbEnforcer/IFileCopyEnforcer/IPrintEnforcer (see "Policies" above), and only on success saves the new cache and calls `POST /api/agents/policy/ack` -- a failed enforcement action is logged at Error level and never reported to the manager as applied. On every service start (covers reboot), it re-applies the last cached policy immediately, before the first poll. If the manager is unreachable, it keeps enforcing whatever's in the cache -- it does not fail open to "no restrictions". Before any policy has ever been fetched, the safe baseline is no restrictions. A remote `refresh_policy` command forces this same path to run immediately, outside its normal interval -- see below. See "Policies" above for the full picture.
-- Separately, on a fixed tick (`Agent:FileActivityPollIntervalSeconds`, default 10s), FileActivityWatcher re-resolves the logged-in console user's Desktop/Downloads/Documents/mapped-network-drive watchers and polls for attached USB drives, queues every detected file event to a local file-backed queue, and flushes batches to `POST /api/agents/file-events` on its own interval/size threshold -- see "File activity monitoring" above for the full picture. Always active, not gated by any policy.
-- Separately, BrowserUploadDetector subscribes once (for the agent's whole lifetime, not on a poll tick) to a global UI Automation event for file-open dialogs appearing over a monitored browser process, queues every detection to its own local file-backed queue, and flushes batches to `POST /api/agents/browser-upload-events` on a tick (`Agent:BrowserUploadFlushIntervalSeconds`, default 20s) -- see "Browser upload detection" below for the full picture, including why this is detection/logging only. Always active, not gated by any policy.
-- While a block_printing policy is enabled and effective, WindowsPrintEnforcer watches every installed printer for new jobs, pauses/deletes them, and queues a detection event for each to its own local file-backed queue, flushing batches to `POST /api/agents/print-events` on the same timer that rescans for newly-installed printers -- see "Printing control" above for the full picture.
-- Separately, RemoteCommandWorker polls `GET /api/agents/commands` on its own interval (`Agent:CommandPollIntervalSeconds`, default 30s) for admin-issued single-endpoint remote actions, and executes each one -- see "Remote administration actions and agent health monitoring" below for the full picture.
-- Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet -- fine for this milestone, revisit later).
+1. On first run, checks for `%ProgramData%\EndpointDLP\config.json`. If
+   absent, generates a device GUID and calls `POST /api/agents/register`
+   with hostname/OS version/agent version/device GUID/logged-in user/the
+   configured enrollment code, then saves the returned token + GUID to that
+   file. Registration fails if the code is missing, invalid, expired, or
+   already used -- generate a fresh one and reinstall in that case.
+2. Every 30s (configurable via `Agent:HeartbeatIntervalSeconds`), calls
+   `POST /api/agents/heartbeat` with `Authorization: Bearer <token>`.
+3. On a `401` (manager doesn't recognize the token -- e.g. the Supabase
+   table was reset), it re-registers using the same device GUID, which
+   reissues a fresh token server-side.
+4. Network/manager failures retry with exponential backoff (5s up to 5min)
+   instead of crashing the service.
+5. Separately, every 60s (configurable via `Agent:PolicyPollIntervalSeconds`
+   -- a different loop/interval than heartbeat on purpose, so one never
+   delays the other), calls `GET /api/agents/policy` with the same bearer
+   token, compares the result against the local cache
+   (`%ProgramData%\EndpointDLP\policy.json`), and if it changed: applies
+   real enforcement via `IUsbEnforcer`/`IFileCopyEnforcer`/`IPrintEnforcer`
+   (see "Policies" above), and only on success saves the new cache and
+   calls `POST /api/agents/policy/ack` -- a failed enforcement action is
+   logged at `Error` level and never reported to the manager as applied.
+   On every service start (covers reboot), it re-applies the last cached
+   policy immediately, before the first poll. If the manager is
+   unreachable, it keeps enforcing whatever's in the cache -- it does not
+   fail open to "no restrictions". Before any policy has ever been
+   fetched, the safe baseline is no restrictions. See "Policies" above for
+   the full picture.
+6. Separately, on a fixed tick (`Agent:FileActivityPollIntervalSeconds`,
+   default 10s), `FileActivityWatcher` re-resolves the logged-in console
+   user's Desktop/Downloads/Documents/mapped-network-drive watchers and
+   polls for attached USB drives, queues every detected file event to a
+   local file-backed queue, and flushes batches to
+   `POST /api/agents/file-events` on its own interval/size threshold --
+   see "File activity monitoring" above for the full picture. Always
+   active, not gated by any policy.
+7. Separately, `BrowserUploadDetector` subscribes once (for the agent's
+   whole lifetime, not on a poll tick) to a global UI Automation event for
+   file-open dialogs appearing over a monitored browser process, queues
+   every detection to its own local file-backed queue, and flushes batches
+   to `POST /api/agents/browser-upload-events` on a tick
+   (`Agent:BrowserUploadFlushIntervalSeconds`, default 20s) -- see
+   "Browser upload detection" below for the full picture, including why
+   this is detection/logging only. Always active, not gated by any policy.
+8. While a `block_printing` policy is enabled and effective,
+   `WindowsPrintEnforcer` watches every installed printer for new jobs,
+   pauses/deletes them, and queues a detection event for each to its own
+   local file-backed queue, flushing batches to
+   `POST /api/agents/print-events` on the same timer that rescans for
+   newly-installed printers -- see "Printing control" above for the full
+   picture.
+9. Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet --
+   fine for this milestone, revisit later).
 
 ## 8. Browser upload detection (heuristic, detection-only)
 
-Read this whole section before treating anything from this feature as confirmed fact. This is a best-effort heuristic detector, not a reliable upload blocker, and it does not block anything.
+**Read this whole section before treating anything from this feature as
+confirmed fact.** This is a best-effort heuristic detector, not a reliable
+upload blocker, and it does not block anything.
 
 ### Why this exists, and why it doesn't block
 
-Real-time, reliable detection of "a file was uploaded to Google Drive/ Dropbox/OneDrive/Gmail/etc from inside a browser" is genuinely hard without either a browser extension (a separate install, a different trust boundary than this agent) or deep packet/proxy inspection (heavy infrastructure, out of scope for this system's architecture as it stands). This milestone implements detection via local signals only, and is explicit about what that does and doesn't catch rather than overclaiming coverage.
+Real-time, reliable detection of "a file was uploaded to Google Drive/
+Dropbox/OneDrive/Gmail/etc from inside a browser" is genuinely hard without
+either a browser extension (a separate install, a different trust boundary
+than this agent) or deep packet/proxy inspection (heavy infrastructure,
+out of scope for this system's architecture as it stands). This milestone
+implements detection via **local signals only**, and is explicit about
+what that does and doesn't catch rather than overclaiming coverage.
 
 ### What's watched
 
-`BrowserUploadDetector` (`agent/Services/BrowserUploadDetector.cs`) wraps `FileDialogWatcher`, which subscribes once, globally, to the Windows UI Automation `WindowOpenedEvent`. When a window opens with the standard file-dialog window class (`#32770`) owned by a monitored browser process (Chrome, Edge, or Firefox -- matched by process name, see `BrowserProcessMonitor`), it tracks that dialog's filename field live and records whatever value was last in it when the dialog closes, for any reason.
+`BrowserUploadDetector` (`agent/Services/BrowserUploadDetector.cs`) wraps
+`FileDialogWatcher`, which subscribes once, globally, to the Windows UI
+Automation `WindowOpenedEvent`. When a window opens with the standard
+file-dialog window class (`#32770`) owned by a monitored browser process
+(Chrome, Edge, or Firefox -- matched by process name, see
+`BrowserProcessMonitor`), it tracks that dialog's filename field live and
+records whatever value was last in it when the dialog closes, for **any**
+reason.
 
 ### Confidence levels (and why there's currently only one in practice)
 
-Every event carries a confidence (low/medium/high) and a mandatory notes field explaining why -- a bare tier with no reason is exactly the kind of overclaiming this milestone is trying to avoid.
+Every event carries a `confidence` (`low`/`medium`/`high`) and a
+mandatory `notes` field explaining why -- a bare tier with no reason is
+exactly the kind of overclaiming this milestone is trying to avoid.
 
-- medium -- the only tier this milestone actually produces. Means: a filename matching a monitored extension was present in a browser's file-picker dialog when it closed.
-- high -- accepted by the schema (migration 0009) but not currently produced by the agent. Reserved for a future signal that corroborates the file-dialog signal with something else (e.g. that same browser process having active network activity to a known upload domain shortly before/after). That correlation was deliberately not built for this milestone: a browser process having some connection to, say, drive.google.com around the same time a dialog closed is weak corroboration on its own (browsers keep many background connections open to sites the user isn't actively interacting with), and building it properly needs its own design pass (which domains, what time window, what to do with TLS-only visibility) rather than being bolted on here just to say a second signal exists. Accepting the value now means that future work won't need a schema migration just to widen the constraint.
-- low -- also accepted by the schema, also not currently produced. Reserved the same way, for a future weaker/noisier signal someone may want to log without conflating it with the current medium-confidence one.
+- **`medium`** -- the only tier this milestone actually produces. Means: a
+  filename matching a monitored extension was present in a browser's
+  file-picker dialog when it closed.
+- **`high`** -- accepted by the schema (migration `0009`) but **not
+  currently produced by the agent**. Reserved for a future signal that
+  corroborates the file-dialog signal with something else (e.g. that same
+  browser process having active network activity to a known upload
+  domain shortly before/after). That correlation was deliberately **not**
+  built for this milestone: a browser process having *some* connection to,
+  say, `drive.google.com` around the same time a dialog closed is weak
+  corroboration on its own (browsers keep many background connections
+  open to sites the user isn't actively interacting with), and building it
+  properly needs its own design pass (which domains, what time window,
+  what to do with TLS-only visibility) rather than being bolted on here
+  just to say a second signal exists. Accepting the value now means that
+  future work won't need a schema migration just to widen the constraint.
+- **`low`** -- also accepted by the schema, also not currently produced.
+  Reserved the same way, for a future weaker/noisier signal someone may
+  want to log without conflating it with the current medium-confidence
+  one.
 
 ### What this catches
 
-A monitored-extension file selected in Chrome's, Edge's, or Firefox's native file-open dialog, while that dialog is still open or at the moment it closes -- regardless of whether the user actually clicked Open, Cancelled, or pressed Escape (see below for why that distinction isn't available).
+A monitored-extension file selected in Chrome's, Edge's, or Firefox's
+native file-open dialog, while that dialog is still open or at the moment
+it closes -- regardless of whether the user actually clicked Open,
+Cancelled, or pressed Escape (see below for why that distinction isn't
+available).
 
-Which extensions count as "monitored" is not a second hand-maintained list: `BrowserUploadMonitoredExtensions.Resolve()` reads the endpoint's currently-effective block_file_copy policy (extensions the admin actually configured -- see "Policies" above) and uses those; only when no such policy is assigned to this endpoint's group yet does it fall back to a small baseline list (pdf, docx, doc, xlsx, xls, csv, txt, pptx, zip, rar, 7z). This re-reads the agent's cached policy once per detector tick, so it's never staler than the agent's last successful policy fetch.
+Which extensions count as "monitored" is **not** a second hand-maintained
+list: `BrowserUploadMonitoredExtensions.Resolve()` reads the endpoint's
+currently-effective `block_file_copy` policy (extensions the admin
+actually configured -- see "Policies" above) and uses those; only when no
+such policy is assigned to this endpoint's group yet does it fall back to
+a small baseline list (`pdf, docx, doc, xlsx, xls, csv, txt, pptx, zip,
+rar, 7z`). This re-reads the agent's cached policy once per detector tick,
+so it's never staler than the agent's last successful policy fetch.
 
 ### What this deliberately does NOT catch
 
-- Open vs. Cancel. This cannot distinguish "user clicked Open" from "user clicked Cancel/pressed Escape after selecting a filename." An earlier prototype tried hooking the dialog's Open button directly to get a precise signal; live testing showed the Open button isn't reliably identifiable apart from the first row of the file list (both can expose the same AutomationId), which risked the tool occasionally acting on the wrong UI element -- unacceptable for a passive monitor. That approach was dropped rather than shipped as a flaky "fix," which is why every event's notes field says this plainly instead of implying more certainty than the signal actually has.
-- Non-native/custom pickers. A site or browser could in principle draw a fully custom in-page file picker that never triggers a standard OS dialog. Invisible to this detector.
-- Any browser other than Chrome, Edge, and Firefox, or any upload path that doesn't go through a file-open dialog at all (drag-and-drop directly onto a page, for instance).
-- Whether an upload actually completed, to where, or of what size -- this only observes a filename in a dialog, never any network traffic.
-- Full paths for multi-select. Windows sometimes puts quoted filenames only (no directory) in the field for multi-file selections; in that case selected_file_path may be filename-only.
-- Actually blocking anything. Covered in more detail below, but worth repeating here: this is visibility, not enforcement.
+- **Open vs. Cancel.** This cannot distinguish "user clicked Open" from
+  "user clicked Cancel/pressed Escape after selecting a filename." An
+  earlier prototype tried hooking the dialog's Open button directly to get
+  a precise signal; live testing showed the Open button isn't reliably
+  identifiable apart from the first row of the file list (both can expose
+  the same `AutomationId`), which risked the tool occasionally acting on
+  the wrong UI element -- unacceptable for a passive monitor. That
+  approach was dropped rather than shipped as a flaky "fix," which is why
+  every event's `notes` field says this plainly instead of implying more
+  certainty than the signal actually has.
+- **Non-native/custom pickers.** A site or browser could in principle draw
+  a fully custom in-page file picker that never triggers a standard OS
+  dialog. Invisible to this detector.
+- **Any browser other than Chrome, Edge, and Firefox**, or any upload path
+  that doesn't go through a file-open dialog at all (drag-and-drop
+  directly onto a page, for instance).
+- **Whether an upload actually completed, to where, or of what size** --
+  this only observes a filename in a dialog, never any network traffic.
+- **Full paths for multi-select.** Windows sometimes puts quoted
+  filenames only (no directory) in the field for multi-file selections; in
+  that case `selected_file_path` may be filename-only.
+- **Actually blocking anything.** Covered in more detail below, but worth
+  repeating here: this is visibility, not enforcement.
 
 ### How it works (agent)
 
-1. `FileDialogWatcher` reports each raw detection (browser process, filename, timestamp) to `BrowserUploadDetector`.
-2. `BrowserUploadDetector` builds a `BrowserUploadEventItem` (adding confidence + notes) and enqueues it to a local file-backed queue at `%ProgramData%\EndpointDLP\browser-upload-events-queue.jsonl` -- same offline-safe shape as FileEventQueue (survives a crash/restart with nothing lost, since nothing is removed from the queue file until a flush is confirmed accepted by the manager).
-3. On a fixed tick (`Agent:BrowserUploadFlushIntervalSeconds`, default 20s) or once the queue passes `Agent:BrowserUploadBatchSize` (default 200), it flushes a batch to `POST /api/agents/browser-upload-events`. A failed flush leaves the queue untouched for retry next cycle.
-4. Always active from agent start, not gated by any policy -- this is a visibility feature (like heartbeat/inventory/file activity), not an enforcement channel like IUsbEnforcer/IFileCopyEnforcer/ IPrintEnforcer.
+1. `FileDialogWatcher` reports each raw detection (browser process,
+   filename, timestamp) to `BrowserUploadDetector`.
+2. `BrowserUploadDetector` builds a `BrowserUploadEventItem` (adding
+   confidence + notes) and enqueues it to a local file-backed queue at
+   `%ProgramData%\EndpointDLP\browser-upload-events-queue.jsonl` -- same
+   offline-safe shape as `FileEventQueue` (survives a crash/restart with
+   nothing lost, since nothing is removed from the queue file until a
+   flush is confirmed accepted by the manager).
+3. On a fixed tick (`Agent:BrowserUploadFlushIntervalSeconds`, default
+   20s) or once the queue passes `Agent:BrowserUploadBatchSize` (default
+   200), it flushes a batch to `POST /api/agents/browser-upload-events`.
+   A failed flush leaves the queue untouched for retry next cycle.
+4. Always active from agent start, not gated by any policy -- this is a
+   visibility feature (like heartbeat/inventory/file activity), not an
+   enforcement channel like `IUsbEnforcer`/`IFileCopyEnforcer`/
+   `IPrintEnforcer`.
 
 ### Retention
 
-No automated pruning yet, same open follow-up as file_events/ print_events -- revisit together (see migration 0009's notes).
+No automated pruning yet, same open follow-up as `file_events`/
+`print_events` -- revisit together (see migration `0009`'s notes).
 
 ### Verifying it's working
 
-The core UI Automation detection logic (FileDialogWatcher) was originally built and manually tested as a standalone console prototype against a real Chrome/Edge file-open dialog on Windows 11, confirming it correctly identified the filename field and reported a medium-confidence event on dialog close.
+The core UI Automation detection logic (`FileDialogWatcher`) was
+originally built and manually tested as a standalone console prototype
+against a real Chrome/Edge file-open dialog on Windows 11, confirming it
+correctly identified the filename field and reported a medium-confidence
+event on dialog close.
 
-That prototype testing is not the same as testing this agent integration. Porting it into EndpointDlp.Agent (namespace changes, ILogger instead of Console.WriteLine, the policy-driven extension resolver, the queue/flush wiring, the UseWPF addition to the agent's .csproj) was done by careful pattern-matching against the rest of this codebase, but has not been rebuilt or re-run on a real Windows machine -- this environment has no Windows, no .NET SDK, and no network access to install one. See the static verification report in this PR/commit for the precise line between what was and wasn't checked. Before relying on this in any real deployment:
+**That prototype testing is not the same as testing this agent
+integration.** Porting it into `EndpointDlp.Agent` (namespace changes,
+`ILogger` instead of `Console.WriteLine`, the policy-driven extension
+resolver, the queue/flush wiring, the `UseWPF` addition to the agent's
+`.csproj`) was done by careful pattern-matching against the rest of this
+codebase, but **has not been rebuilt or re-run on a real Windows machine**
+-- this environment has no Windows, no .NET SDK, and no network access to
+install one. See the static verification report in this PR/commit for the
+precise line between what was and wasn't checked. Before relying on this
+in any real deployment:
 
-1. `dotnet build` the agent on Windows and fix anything the port above introduced.
-2. Run it locally (`dotnet run`, see "Install/run the agent" above), trigger a file-upload dialog in Chrome/Edge/Firefox with a monitored-extension file, and confirm an event appears in agent.log and, after the next flush, in the manager's Browser Activity page.
-3. Confirm the block_file_copy-policy extension sync actually reflects policy edits made from the console (change a policy's extension list, confirm the next detection tick picks it up without an agent restart).
+1. `dotnet build` the agent on Windows and fix anything the port above
+   introduced.
+2. Run it locally (`dotnet run`, see "Install/run the agent" above),
+   trigger a file-upload dialog in Chrome/Edge/Firefox with a
+   monitored-extension file, and confirm an event appears in
+   `agent.log` and, after the next flush, in the manager's Browser
+   Activity page.
+3. Confirm the `block_file_copy`-policy extension sync actually reflects
+   policy edits made from the console (change a policy's extension list,
+   confirm the next detection tick picks it up without an agent restart).
 
 ## 9. Incident management and alert center
 
-Aggregation + UX milestone: the per-channel violation events described above are unified into a proper incident record system with status tracking, plus a real-time alert feed. No new enforcement -- this consumes what the agent already reports.
+Aggregation + UX milestone: the per-channel violation events described
+above are unified into a proper incident record system with status
+tracking, plus a real-time alert feed. No new enforcement -- this consumes
+what the agent already reports.
 
-### Schema (migration 0013_incidents_and_alerts.sql)
+### Schema (migration `0013_incidents_and_alerts.sql`)
 
-- `incidents` -- one row per violation: endpoint_id, policy_id (nullable, unused in v1 -- see "Limitations" below), source (usb/file_copy/clipboard/printing/browser_upload), summary, file_path (nullable), action_taken (blocked/logged/allowed), status (open/investigating/resolved/false_positive), created_at/updated_at, resolved_by (FK to profiles), resolution_note.
-- `alerts` -- the live feed: incident_id (nullable -- some alerts aren't tied to an incident), type (incident_created/ agent_offline/policy_changed), message, severity (info/warning/critical), created_at, acknowledged_at, acknowledged_by. Published to supabase_realtime, so the Alert Center bell and the Dashboard's "Recent alerts" panel update live.
-- RLS follows the repo's established pattern: any authenticated role can read (role/MFA-aware via `session_meets_role_requirements()`); all writes go through the service-role client, gated admin+ at the API layer (PATCH incident status, acknowledge alert).
+- **`incidents`** -- one row per violation: `endpoint_id`, `policy_id`
+  (nullable, unused in v1 -- see "Limitations" below), `source`
+  (`usb`/`file_copy`/`clipboard`/`printing`/`browser_upload`), `summary`,
+  `file_path` (nullable), `action_taken` (`blocked`/`logged`/`allowed`),
+  `status` (`open`/`investigating`/`resolved`/`false_positive`),
+  `created_at`/`updated_at`, `resolved_by` (FK to `profiles`),
+  `resolution_note`.
+- **`alerts`** -- the live feed: `incident_id` (nullable -- some alerts
+  aren't tied to an incident), `type` (`incident_created`/
+  `agent_offline`/`policy_changed`), `message`, `severity`
+  (`info`/`warning`/`critical`), `created_at`, `acknowledged_at`,
+  `acknowledged_by`. Published to `supabase_realtime`, so the Alert
+  Center bell and the Dashboard's "Recent alerts" panel update live.
+- RLS follows the repo's established pattern: any authenticated role can
+  read (role/MFA-aware via `session_meets_role_requirements()`); all
+  writes go through the service-role client, gated admin+ at the API
+  layer (PATCH incident status, acknowledge alert).
 
 ### Qualifying event -> incident (v1 criteria)
 
-Conversion is a pair of Postgres AFTER INSERT triggers (one per source table), so every qualifying event becomes an incident and its alert atomically, in the same transaction as the event insert -- no polling job, nothing missed while the manager restarts, no "did we convert this" bookkeeping. Only actual violations are incidentized, never pure monitoring/logging events:
+Conversion is a pair of Postgres AFTER INSERT triggers (one per source
+table), so every qualifying event becomes an incident **and** its alert
+atomically, in the same transaction as the event insert -- no polling
+job, nothing missed while the manager restarts, no "did we convert this"
+bookkeeping. Only actual violations are incidentized, never pure
+monitoring/logging events:
 
 | Source | Event table | Qualifies when | action_taken |
 |---|---|---|---|
-| printing | print_events | outcome in (blocked, attempted) -- any enforcement action; attempted means the block may have failed and the job may have printed | blocked |
-| browser_upload | browser_upload_events | confidence in (medium, high) -- heuristic detection at or above the medium tier (the only tier the agent currently produces) | logged |
-| usb / file_copy / clipboard | -- | Nothing in v1. USB storage is a registry toggle with no event stream; block_file_copy deletions are agent-local logs only (never reported to the manager); clipboard isn't part of this branch. The source values are schema-valid so no migration is needed when those channels start reporting | -- |
+| printing | `print_events` | `outcome` in (`blocked`, `attempted`) -- any enforcement action; `attempted` means the block may have failed and the job may have printed | `blocked` |
+| browser_upload | `browser_upload_events` | `confidence` in (`medium`, `high`) -- heuristic detection at or above the medium tier (the only tier the agent currently produces) | `logged` |
+| usb / file_copy / clipboard | -- | **Nothing in v1.** USB storage is a registry toggle with no event stream; `block_file_copy` deletions are agent-local logs only (never reported to the manager); clipboard isn't part of this branch. The `source` values are schema-valid so no migration is needed when those channels start reporting | -- |
 
-The migration also backfills qualifying events that predate it, deduped on (endpoint_id, source, created_at).
+The migration also backfills qualifying events that predate it, deduped
+on `(endpoint_id, source, created_at)`.
 
 ### Alerts
 
 Emitted automatically for:
 
-- Any new incident -- written by the conversion trigger itself (type `incident_created`), so it can never be missed.
-- An endpoint going offline -- the existing offline sweeper (`manager/server/src/lib/offlineSweeper.js`) writes an `agent_offline` alert for every endpoint it transitions online -> offline (only on the transition, not on every sweep).
-- A policy being created or changed -- the policy routes (`manager/server/src/routes/policies.js`) write a `policy_changed` alert on POST and PATCH.
+- **Any new incident** -- written by the conversion trigger itself (type
+  `incident_created`), so it can never be missed.
+- **An endpoint going offline** -- the existing offline sweeper
+  (`manager/server/src/lib/offlineSweeper.js`) writes an `agent_offline`
+  alert for every endpoint it transitions online -> offline (only on the
+  transition, not on every sweep).
+- **A policy being created or changed** -- the policy routes
+  (`manager/server/src/routes/policies.js`) write a `policy_changed`
+  alert on POST and PATCH.
 
 ### Manager API
 
-- `GET /api/incidents` -- paginated; filter by status/source/ endpoint_id/date range. Admin+ only (see `routes/incidents.js`).
-- `PATCH /api/incidents/:id` -- update status and/or resolution_note; moving to resolved/false_positive stamps resolved_by with the acting admin. Admin+ only.
-- `GET /api/alerts` -- most recent alerts, newest-first. read_only+.
-- `POST /api/alerts/:id/ack` -- mark acknowledged (stamps acknowledged_by). Admin+ only.
+- `GET /api/incidents` -- paginated; filter by `status`/`source`/
+  `endpoint_id`/date range. **Admin+ only** (see `routes/incidents.js`).
+- `PATCH /api/incidents/:id` -- update `status` and/or `resolution_note`;
+  moving to `resolved`/`false_positive` stamps `resolved_by` with the
+  acting admin. **Admin+ only.**
+- `GET /api/alerts` -- most recent alerts, newest-first. **read_only+.**
+- `POST /api/alerts/:id/ack` -- mark acknowledged (stamps
+  `acknowledged_by`). **Admin+ only.**
 
 ### Console
 
-- Incidents page (tab visible to admin+): filterable/paginated table; click a row to open a triage modal where you change the status and add a resolution note.
-- Alert Center (bell in the header, all roles): live recent-alerts feed with an unacknowledged-count badge and an Acknowledge action (admin+).
-- Dashboard: "Policy violations" (total incidents, with the open/investigating split in the note), "Blocked print jobs", "Browser upload detections", and the "Recent alerts" panel are now backed by real data. "Blocked USB attempts", "Blocked file copies", "Sensitive files detected", and "Risk score" remain placeholders: the first two have no event data in this branch (see the qualifying table above), the last two depend on the deferred PII/sensitive-data milestone.
+- **Incidents** page (tab visible to admin+): filterable/paginated table;
+  click a row to open a triage modal where you change the status and add
+  a resolution note.
+- **Alert Center** (bell in the header, all roles): live recent-alerts
+  feed with an unacknowledged-count badge and an Acknowledge action
+  (admin+).
+- **Dashboard**: "Policy violations" (total incidents, with the
+  open/investigating split in the note), "Blocked print jobs", "Browser
+  upload detections", and the "Recent alerts" panel are now backed by
+  real data. "Blocked USB attempts", "Blocked file copies", "Sensitive
+  files detected", and "Risk score" remain placeholders: the first two
+  have no event data in this branch (see the qualifying table above), the
+  last two depend on the deferred PII/sensitive-data milestone.
 
 ### Limitations / follow-ups
 
-- `incidents.policy_id` is always null in v1: the agent's event rows don't report which policy (if any) was effective at the moment of the violation, and reconstructing that retroactively would need historical policy state that doesn't exist.
-- USB/file-copy/clipboard incidents -- and those Dashboard tiles -- wait on those channels reporting violation events to the manager (see the qualifying table above).
-- browser_upload incidents are heuristic by design (see section 8) -- treat them as "worth a closer look", not confirmed exfiltration.
-- No retention/pruning of incidents/alerts yet (same caveat as the high-volume event tables), and alert delivery (email/SMS/Slack/Teams) is a future milestone.
+- `incidents.policy_id` is always null in v1: the agent's event rows don't
+  report which policy (if any) was effective at the moment of the
+  violation, and reconstructing that retroactively would need historical
+  policy state that doesn't exist.
+- USB/file-copy/clipboard incidents -- and those Dashboard tiles -- wait
+  on those channels reporting violation events to the manager (see the
+  qualifying table above).
+- `browser_upload` incidents are heuristic by design (see section 8) --
+  treat them as "worth a closer look", not confirmed exfiltration.
+- No retention/pruning of `incidents`/`alerts` yet (same caveat as the
+  high-volume event tables), and alert delivery (email/SMS/Slack/Teams)
+  is a future milestone.
 
 ## 10. Remote administration actions and agent health monitoring
 
@@ -568,9 +1295,7 @@ Planned fix (not yet implemented): have the agent launch a small detached helper
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies,
-              file activity, file-copy policy, browser upload detection, printing
-              policy/events, incidents/alerts, realtime, agent health + remote commands)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime, agent health + remote commands)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -578,4 +1303,42 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 
 ## Out of scope for this milestone
 
-Enforcement for any channel other than USB mass storage, USB file-copy by extension, and printing (Bluetooth, clipboard, screenshot, email, browser upload blocking, cloud storage, FTP, network-share blocking -- each is a separate future milestone, adding its own policy type and its own enforcer implementation; browser upload detection, as opposed to blocking, is covered by the milestone above), device allowlisting by vendor/device ID, incident records for USB/file-copy/clipboard block events (those channels don't report violation events to the manager yet -- see section 9; print and browser-upload incidents exist as of that milestone), sensitive data discovery, alert delivery (email/SMS/Slack/Teams -- the in-console alert feed itself exists as of section 9), reports, agent auto-update, self-protection/tamper resistance, and integrations. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out of scope for the user-management milestone specifically: user deletion/deactivation (Supabase Auth user deletion has more edge cases -- follow-up), SSO/OAuth providers, session timeout policies, and audit logging beyond login history. Also explicitly out of scope for the file activity monitoring milestone specifically: reading/scanning file contents, sensitive-data pattern matching, file classification/labeling, blocking any file operation, screenshots/evidence capture, creating incident records from file activity (this data is what will feed Incident Management later, but no incident logic exists yet), and automated retention/pruning of file_events (see "Retention" above). Also explicitly out of scope for the file-copy-blocking milestone specifically: kernel-mode filesystem filtering / true prevention (see "block_file_copy" above for why), network share monitoring, cloud upload/browser upload blocking, email attachment blocking, clipboard monitoring, printing control, screenshot blocking, and per-user (as opposed to per-group) exceptions. Also explicitly out of scope for the browser upload detection milestone specifically: actually blocking uploads (see "Why this exists, and why it doesn't block" above), browser extension development, deep packet inspection, any cloud-storage-provider API integration, and email attachment scanning (a separate future milestone). Also explicitly out of scope for the printing-control milestone specifically: watermarking printed documents, capturing the actual document content, printer allowlisting by name/vendor ID, network printer discovery beyond what's needed to log which printer was used, and a port-monitor/print-processor filter driver for true pre-spool prevention (see "Printing control" above for why). All come later.
+Enforcement for any channel other than USB mass storage, USB file-copy by
+extension, and printing (Bluetooth, clipboard, screenshot, email, browser
+upload blocking, cloud storage, FTP, network-share blocking -- each is a
+separate future milestone, adding its own policy `type` and its own
+enforcer implementation; browser upload *detection*, as opposed to
+blocking, is covered by the milestone below), device allowlisting by
+vendor/device ID, incident records for USB/file-copy/clipboard block events
+(those channels don't report violation events to the manager yet -- see
+section 9; print and browser-upload incidents exist as of that milestone),
+sensitive data
+discovery, alert delivery (email/SMS/Slack/Teams -- the in-console alert
+feed itself exists as of section 9), reports, agent auto-update,
+self-protection/tamper resistance, and integrations. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out
+of scope for the user-management milestone specifically: user
+deletion/deactivation (Supabase Auth user deletion has more edge cases --
+follow-up), SSO/OAuth providers, session timeout policies, and audit
+logging beyond login history. Also explicitly out of scope for the file
+activity monitoring milestone specifically: reading/scanning file
+*contents*, sensitive-data pattern matching, file classification/labeling,
+blocking any file operation, screenshots/evidence capture, creating
+incident records from file activity (this data is what will feed Incident
+Management later, but no incident logic exists yet), and automated
+retention/pruning of `file_events` (see "Retention" above). Also
+explicitly out of scope for the file-copy-blocking milestone specifically:
+kernel-mode filesystem filtering / true prevention (see "block_file_copy"
+above for why), network share monitoring, cloud upload/browser upload
+blocking, email attachment blocking, clipboard monitoring, printing
+control, screenshot blocking, and per-user (as opposed to per-group)
+exceptions. Also explicitly out of scope for the browser upload detection
+milestone specifically: actually blocking uploads (see "Why this exists,
+and why it doesn't block" above), browser extension development, deep
+packet inspection, any cloud-storage-provider API integration, and email
+attachment scanning (a separate future milestone). Also explicitly out of
+scope for the printing-control milestone specifically: watermarking
+printed documents, capturing the actual document content, printer
+allowlisting by name/vendor ID, network printer discovery beyond what's
+needed to log which printer was used, and a port-monitor/print-processor
+filter driver for true pre-spool prevention (see "Printing control" above
+for why). All come later.
