@@ -4,6 +4,8 @@ public class AgentOptions
 {
     public string ManagerBaseUrl { get; set; } = "http://localhost:4000";
 
+    public int CommandPollIntervalSeconds { get; set; } = 30;
+
     public int HeartbeatIntervalSeconds { get; set; } = 30;
 
     // Separate from the heartbeat interval on purpose -- a slow/failing

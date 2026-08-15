@@ -35,6 +35,8 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
+    <PackageReference Include="System.Management" Version="8.0.0" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
     <!-- Consumes the built-in Microsoft-Windows-DNS-Client ETW provider in
          Services/DnsQueryMonitor.cs. NOTE: DnsQueryMonitor is RETIRED (see
          that file's header),BrowserUploadDetector no longer uses it,

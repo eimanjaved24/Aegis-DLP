@@ -73,8 +73,7 @@ ever come from the agent's own token-authenticated batch upload call -- see
 
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
-   `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0012_print_events.sql` as of this milestone -- each one builds on the
+   `manager/supabase/migrations/` **in order** (`0001_init.sql` through `0015_agent_health_and_commands.sql` as of this milestone -- each one builds on the
    last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
@@ -1252,11 +1251,51 @@ Emitted automatically for:
   high-volume event tables), and alert delivery (email/SMS/Slack/Teams)
   is a future milestone.
 
+## 10. Remote administration actions and agent health monitoring
+
+Single-endpoint remote actions an admin can trigger from the console, plus a live per-endpoint health snapshot. Two independent additions, both from migration 0015_agent_health_and_commands.sql.
+
+### Agent health monitoring (endpoint_health)
+
+Every heartbeat (`POST /api/agents/heartbeat`) can now optionally include `cpu_usage_percent`, `ram_usage_percent`, `disk_usage_percent`, and `uptime_seconds`. The agent's collector (`agent/Services/AgentHealthCollector.cs`) gathers these via WMI, per-metric best-effort -- a single WMI query failing on a given machine reports null for just that metric, not a failed heartbeat. `uptime_seconds` is agent process uptime (since the Worker Service last started), not OS uptime -- a remote `restart_agent` action or a crash resets it even if the machine itself has been up for weeks.
+
+Stored as one row per endpoint (`endpoint_health`), latest snapshot only -- not a history table in this version. Shown on the Endpoints page's Health column, updating live via Realtime; hover a row for uptime and last-updated time. A blank entry means no health data has arrived yet (older/newly-registered agent), not necessarily a problem.
+
+### Remote actions (remote_commands)
+
+From the Endpoints page's Actions menu, admin/super_admin can issue a single-endpoint command:
+
+- `force_scan` -- placeholder in this version; the agent acknowledges and reports success without performing an actual scan (sensitive-data discovery, and therefore a real scan implementation, is a future milestone).
+- `collect_logs` -- zips the agent's local log file and reports a summary (path, size, line count) in the command's result. Not uploaded anywhere -- this version has no Storage bucket configured -- so retrieving the zip means pulling it directly off the endpoint by hand.
+- `refresh_policy` -- forces an immediate policy fetch/apply/ack, bypassing the normal poll interval and the resolved-hash-unchanged short-circuit. Reuses the exact same enforcement path the regular poll loop uses.
+- `lock_workstation` -- locks the endpoint's screen (Win32 `LockWorkStation()`).
+- `restart_agent` -- see "Known limitation" below before relying on this.
+- `restart_endpoint` / `shutdown_endpoint` -- reboots/shuts down the whole machine via `shutdown.exe` (5s delay). The console requires an explicit confirmation modal before either fires, given how disruptive they are -- enforced in the frontend only; the backend route (`POST /api/endpoints/:id/commands`) accepts any valid command_type from an admin+ caller regardless.
+
+Mechanism: the console call inserts a pending `remote_commands` row. The agent's `RemoteCommandWorker` polls `GET /api/agents/commands` on its own interval (`Agent:CommandPollIntervalSeconds`, default 30s -- separate from the policy/heartbeat loops, same "one loop's slowness never delays another" principle used throughout this agent), immediately POSTs an `acknowledged` ack to prove receipt before executing, then executes and POSTs a final `completed`/`failed` ack with a human-readable result. A command is only ever reported `completed` after the underlying action genuinely succeeded -- never optimistically -- same discipline as every enforcement channel elsewhere in this repo. Status/result update live on the Endpoints page (Last Command column) via Realtime.
+
+### Known limitation: restart_agent can report "completed" without the service actually coming back
+
+`ExecuteRestartAgent()` stops and restarts its own Windows Service (`EndpointDLPAgent`) from within its own process. In testing, this reliably stops the service, but the follow-up start does not reliably happen: the process hosting that code is torn down as part of stopping itself, so the code meant to start it again may never run. This reproduced even with SCM failure-recovery configured (`sc.exe failure ... actions= restart/...` and `sc.exe failureflag 1`) -- a clean/intentional service stop doesn't trigger Windows' crash-recovery path the way an actual crash would.
+
+Net effect: after a `restart_agent` command, manually verify the service came back (`Get-Service EndpointDLPAgent` should show `Running`) rather than trusting a `completed` result alone. If it's `Stopped`, start it manually: `sc.exe start EndpointDLPAgent`.
+
+Planned fix (not yet implemented): have the agent launch a small detached helper process before stopping itself -- e.g. a short-lived `cmd.exe /c timeout 3 && sc start EndpointDLPAgent` launched via `Process.Start()` with no parent-child lifetime tie -- so the restart survives the original process's death. This needs its own test pass and isn't in this branch.
+
+### Verifying it's working
+
+1. Install the agent on a test VM/machine and confirm it registers and shows Online.
+2. From the Endpoints page, click Actions on that row and fire `collect_logs`. Confirm the Last Command column shows pending -> acknowledged -> completed within a few seconds (agent poll interval, default 30s, plus execution time), and that hovering shows a result with a real zip path/size/line count.
+3. Repeat for `refresh_policy` and `lock_workstation` (the latter will lock your screen -- expected).
+4. On a disposable VM only: test `restart_endpoint` and `shutdown_endpoint`, confirming the confirmation modal fires first, and that the endpoint correctly shows Offline afterward (for shutdown) or comes back Online (for restart).
+5. Test `restart_agent`, then independently confirm via `Get-Service EndpointDLPAgent` on the endpoint whether it's actually Running -- do not rely on the console status alone, per the known limitation above.
+6. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime, agent health + remote commands)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -1275,8 +1314,8 @@ vendor/device ID, incident records for USB/file-copy/clipboard block events
 section 9; print and browser-upload incidents exist as of that milestone),
 sensitive data
 discovery, alert delivery (email/SMS/Slack/Teams -- the in-console alert
-feed itself exists as of section 9), reports, remote actions, agent auto-update,
-self-protection/tamper resistance, and integrations. Also explicitly out
+feed itself exists as of section 9), reports, agent auto-update,
+self-protection/tamper resistance, and integrations. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out
 of scope for the user-management milestone specifically: user
 deletion/deactivation (Supabase Auth user deletion has more edge cases --
 follow-up), SSO/OAuth providers, session timeout policies, and audit

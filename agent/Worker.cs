@@ -19,16 +19,19 @@ public class Worker : BackgroundService
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly IOptionsMonitor<AgentOptions> _options;
+    private readonly AgentHealthCollector _healthCollector;
 
     public Worker(
         ILogger<Worker> logger,
         ManagerApiClient api,
         ConfigStore configStore,
+        AgentHealthCollector healthCollector,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
         _api = api;
         _configStore = configStore;
+        _healthCollector = healthCollector;
         _options = options;
     }
 
@@ -141,11 +144,19 @@ public class Worker : BackgroundService
         return identity;
     }
 
-    private static HeartbeatRequest BuildHeartbeatRequest() => new(
-        Hostname: Environment.MachineName,
-        OsVersion: RuntimeInformation.OSDescription,
-        AgentVersion: AgentVersion,
-        LoggedInUser: LoggedInUserResolver.GetActiveConsoleUser());
+    private HeartbeatRequest BuildHeartbeatRequest()
+    {
+        var health = _healthCollector.Collect();
+        return new HeartbeatRequest(
+            Hostname: Environment.MachineName,
+            OsVersion: RuntimeInformation.OSDescription,
+            AgentVersion: AgentVersion,
+            LoggedInUser: LoggedInUserResolver.GetActiveConsoleUser(),
+            CpuUsagePercent: health.CpuUsagePercent,
+            RamUsagePercent: health.RamUsagePercent,
+            DiskUsagePercent: health.DiskUsagePercent,
+            UptimeSeconds: health.UptimeSeconds); 
+    }
 
     private static async Task<TimeSpan> DelayWithBackoff(TimeSpan backoff, CancellationToken ct)
     {

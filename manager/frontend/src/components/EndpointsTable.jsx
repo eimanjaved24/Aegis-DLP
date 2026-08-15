@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { useGroups } from '../hooks/useGroups';
 import { useAuth } from '../hooks/useAuth';
+import { useEndpointHealth } from '../hooks/useEndpointHealth';
+import { useRemoteCommands } from '../hooks/useRemoteCommands';
 import { formatRelativeTime } from '../lib/time';
-import { removeEndpoint, fetchEndpointsSyncStatus } from '../lib/api';
+import { removeEndpoint, fetchEndpointsSyncStatus, issueCommand } from '../lib/api';
 import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
@@ -29,6 +31,37 @@ const SYNC_STATUS_CLASSES = {
 // ack call, not on any change to the endpoints table itself, so there's no
 // realtime event to key off of here.
 const SYNC_STATUS_POLL_MS = 15000;
+
+// Command menu items in the order they appear -- destructive ones
+// (restart_endpoint, shutdown_endpoint) carry a confirm message; every
+// other type fires immediately on click, same as force_scan/collect_logs
+// etc. having no meaningful "undo" risk.
+const COMMAND_ITEMS = [
+  { type: 'force_scan', label: 'Force Scan' },
+  { type: 'collect_logs', label: 'Collect Logs' },
+  { type: 'refresh_policy', label: 'Refresh Policy' },
+  { type: 'restart_agent', label: 'Restart Agent' },
+  { type: 'lock_workstation', label: 'Lock Workstation' },
+  {
+    type: 'restart_endpoint',
+    label: 'Restart Endpoint',
+    confirm: (label) => `Restart ${label}? The user will lose unsaved work.`,
+  },
+  {
+    type: 'shutdown_endpoint',
+    label: 'Shutdown Endpoint',
+    confirm: (label) => `Shut down ${label}? It will need to be turned back on manually.`,
+  },
+];
+
+const COMMAND_LABEL_BY_TYPE = Object.fromEntries(COMMAND_ITEMS.map((c) => [c.type, c.label]));
+
+const COMMAND_STATUS_CLASSES = {
+  pending: 'text-amber-700',
+  acknowledged: 'text-blue-700',
+  completed: 'text-green-700',
+  failed: 'text-red-700',
+};
 
 function useEndpointsSyncStatus() {
   const [statusById, setStatusById] = useState({});
@@ -65,6 +98,8 @@ export default function EndpointsTable() {
   const { groups } = useGroups();
   const { role } = useAuth();
   const syncStatusById = useEndpointsSyncStatus();
+  const healthById = useEndpointHealth();
+  const latestCommandByEndpoint = useRemoteCommands();
   const canWrite = CAN_WRITE_ROLES.has(role);
   // Bumped every few seconds purely to force "X sec ago" labels to
   // re-render even when no realtime event has come in.
@@ -75,11 +110,27 @@ export default function EndpointsTable() {
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [pendingCommandEndpointId, setPendingCommandEndpointId] = useState(null);
 
   useEffect(() => {
     const interval = setInterval(() => setClockTick((t) => t + 1), 5000);
     return () => clearInterval(interval);
   }, []);
+
+  // Close the open command menu on any click outside one -- menus are
+  // marked with data-command-menu so this doesn't have to track refs
+  // per row.
+  useEffect(() => {
+    if (!openMenuId) return undefined;
+    function handleDocumentClick(e) {
+      if (!e.target.closest('[data-command-menu]')) {
+        setOpenMenuId(null);
+      }
+    }
+    document.addEventListener('mousedown', handleDocumentClick);
+    return () => document.removeEventListener('mousedown', handleDocumentClick);
+  }, [openMenuId]);
 
   const groupNameById = useMemo(() => {
     const map = new Map();
@@ -116,6 +167,25 @@ export default function EndpointsTable() {
     }
   }
 
+  async function handleCommand(endpoint, item) {
+    setOpenMenuId(null);
+    const label = endpoint.display_name || endpoint.hostname;
+
+    if (item.confirm && !window.confirm(item.confirm(label))) {
+      return;
+    }
+
+    setActionError(null);
+    setPendingCommandEndpointId(endpoint.id);
+    try {
+      await issueCommand(endpoint.id, item.type);
+    } catch (err) {
+      setActionError(`${item.label} on ${label} failed: ${err.message}`);
+    } finally {
+      setPendingCommandEndpointId(null);
+    }
+  }
+
   if (loading) {
     return <p className="p-6 text-slate-500">Loading endpoints...</p>;
   }
@@ -123,6 +193,8 @@ export default function EndpointsTable() {
   if (error) {
     return <p className="p-6 text-red-600">Failed to load endpoints: {error}</p>;
   }
+
+  const columnCount = canWrite ? 12 : 11;
 
   return (
     <div className="space-y-3">
@@ -183,13 +255,17 @@ export default function EndpointsTable() {
               <Th title="Synced means the agent has already applied real enforcement (e.g. USB storage is actually disabled), not just fetched the policy. One caveat: a USB drive already plugged in before a block was applied may still need to be unplugged and replugged, even once this shows Synced.">
                 Policy Sync
               </Th>
+              <Th title="Latest agent-reported CPU/RAM/disk usage. Updates live as heartbeats arrive.">
+                Health
+              </Th>
+              <Th>Last Command</Th>
               {canWrite && <Th>Actions</Th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={canWrite ? 10 : 9} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={columnCount} className="px-4 py-6 text-center text-slate-400">
                   {endpoints.length === 0
                     ? 'No endpoints registered yet.'
                     : 'No endpoints match your search.'}
@@ -231,9 +307,15 @@ export default function EndpointsTable() {
                     <span className="text-slate-400">—</span>
                   )}
                 </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  <HealthCell health={healthById[endpoint.id]} />
+                </td>
+                <td className="whitespace-nowrap px-4 py-3">
+                  <LastCommandCell command={latestCommandByEndpoint[endpoint.id]} />
+                </td>
                 {canWrite && (
                   <td className="whitespace-nowrap px-4 py-3">
-                    <div className="flex gap-3">
+                    <div className="flex items-center gap-3">
                       <button
                         type="button"
                         onClick={() => setEditingEndpoint(endpoint)}
@@ -248,6 +330,34 @@ export default function EndpointsTable() {
                       >
                         Remove
                       </button>
+                      <div className="relative" data-command-menu>
+                        <button
+                          type="button"
+                          disabled={pendingCommandEndpointId === endpoint.id}
+                          onClick={() =>
+                            setOpenMenuId(openMenuId === endpoint.id ? null : endpoint.id)
+                          }
+                          className="rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          {pendingCommandEndpointId === endpoint.id ? 'Sending…' : 'Actions ▾'}
+                        </button>
+                        {openMenuId === endpoint.id && (
+                          <div className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                            {COMMAND_ITEMS.map((item) => (
+                              <button
+                                key={item.type}
+                                type="button"
+                                onClick={() => handleCommand(endpoint, item)}
+                                className={`block w-full px-3 py-2 text-left text-sm hover:bg-slate-50 ${
+                                  item.confirm ? 'text-red-600' : 'text-slate-700'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </td>
                 )}
@@ -292,6 +402,64 @@ function StatusBadge({ status }) {
       <span className={online ? 'text-green-700' : 'text-red-700'}>
         {online ? 'Online' : 'Offline'}
       </span>
+    </span>
+  );
+}
+
+function HealthCell({ health }) {
+  if (!health) {
+    return <span className="text-slate-400">—</span>;
+  }
+
+  const cpu = health.cpu_usage_percent;
+  const ram = health.ram_usage_percent;
+  const disk = health.disk_usage_percent;
+
+  // Any of the three can be null (a single WMI query failing on the
+  // agent side, per migration 0013's notes) -- render only what's there
+  // rather than showing a misleading 0%.
+  const parts = [];
+  if (cpu !== null && cpu !== undefined) parts.push(`CPU ${cpu}%`);
+  if (ram !== null && ram !== undefined) parts.push(`RAM ${ram}%`);
+  if (disk !== null && disk !== undefined) parts.push(`Disk ${disk}%`);
+
+  if (parts.length === 0) {
+    return <span className="text-slate-400">—</span>;
+  }
+
+  const uptimeLabel = formatUptime(health.uptime_seconds);
+  const title = `Uptime: ${uptimeLabel}\nUpdated ${formatRelativeTime(health.updated_at)}`;
+
+  return (
+    <span title={title} className="cursor-default">
+      {parts.join(' · ')}
+    </span>
+  );
+}
+
+function formatUptime(totalSeconds) {
+  if (!totalSeconds || totalSeconds < 60) return `${totalSeconds || 0}s`;
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
+}
+
+function LastCommandCell({ command }) {
+  if (!command) {
+    return <span className="text-slate-400">—</span>;
+  }
+
+  const label = COMMAND_LABEL_BY_TYPE[command.command_type] || command.command_type;
+  const statusClass = COMMAND_STATUS_CLASSES[command.status] || 'text-slate-500';
+
+  return (
+    <span title={command.result || undefined} className="cursor-default">
+      <span className="text-slate-700">{label}</span>{' '}
+      <span className={statusClass}>({command.status})</span>{' '}
+      <span className="text-slate-400">{formatRelativeTime(command.requested_at)}</span>
     </span>
   );
 }

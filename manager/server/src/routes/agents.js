@@ -151,7 +151,16 @@ router.post('/heartbeat', async (req, res) => {
     return res.status(401).json({ error: 'invalid token' });
   }
 
-  const { hostname, os_version, agent_version, logged_in_user } = req.body || {};
+  const {
+    hostname,
+    os_version,
+    agent_version,
+    logged_in_user,
+    cpu_usage_percent: cpuUsagePercent,
+    ram_usage_percent: ramUsagePercent,
+    disk_usage_percent: diskUsagePercent,
+    uptime_seconds: uptimeSeconds,
+  } = req.body || {};
   const update = {
     status: 'online',
     last_seen_at: new Date().toISOString(),
@@ -169,9 +178,39 @@ router.post('/heartbeat', async (req, res) => {
     .update(update)
     .eq('id', secret.endpoint_id);
 
-  if (updateError) {
-    console.error('[heartbeat] update failed:', updateError.message);
-    return res.status(500).json({ error: 'internal error' });
+    if (updateError) {
+      console.error('[heartbeat] update failed:', updateError.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+
+  // Health metrics land in their own table (see migration 0012's notes) --
+  // upserted every heartbeat, latest snapshot only. Best-effort: a
+  // failure here is logged but never fails the heartbeat itself, since
+  // the core liveness signal (endpoints.last_seen_at above) already
+  // succeeded and that's what matters most.
+  if (
+    cpuUsagePercent !== undefined ||
+    ramUsagePercent !== undefined ||
+    diskUsagePercent !== undefined ||
+    uptimeSeconds !== undefined
+  ) {
+    const { error: healthError } = await supabase
+      .from('endpoint_health')
+      .upsert(
+        {
+          endpoint_id: secret.endpoint_id,
+          cpu_usage_percent: cpuUsagePercent ?? null,
+          ram_usage_percent: ramUsagePercent ?? null,
+          disk_usage_percent: diskUsagePercent ?? null,
+          uptime_seconds: uptimeSeconds ?? 0,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'endpoint_id' }
+      );
+
+    if (healthError) {
+      console.error('[heartbeat] health upsert failed:', healthError.message);
+    }
   }
 
   return res.status(200).json({ ok: true, heartbeat_interval_seconds: HEARTBEAT_INTERVAL_SECONDS });
@@ -545,6 +584,80 @@ router.post('/browser-upload-events', async (req, res) => {
   }
 
   return res.status(200).json({ ok: true, inserted: rows.length });
+});
+const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
+
+// GET /api/agents/commands
+// Agent-facing, "Authorization: Bearer <token>". Returns this endpoint's
+// pending commands (oldest first) for the agent's command-poll loop to
+// execute. Does NOT mark them acknowledged -- that's a separate call
+// (POST /api/agents/commands/:id/ack), so a command that's fetched but
+// the agent crashes before acking stays 'pending' and gets re-fetched
+// next poll rather than silently lost.
+router.get('/commands', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { data, error } = await supabase
+    .from('remote_commands')
+    .select('*')
+    .eq('endpoint_id', endpoint.id)
+    .eq('status', 'pending')
+    .order('requested_at', { ascending: true });
+
+  if (error) {
+    console.error('[commands] agent fetch failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ commands: data || [] });
+});
+
+// POST /api/agents/commands/:id/ack
+// Agent-facing, "Authorization: Bearer <token>". Updates a command's
+// status -- 'acknowledged' when the agent has picked it up and started
+// executing, 'completed'/'failed' once execution actually finishes, with
+// an optional human-readable `result`. Only ever updates a command that
+// belongs to the calling (token-authenticated) endpoint.
+router.post('/commands/:id/ack', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) {
+    return res.status(400).json({ error: 'invalid command id' });
+  }
+
+  const { status, result } = req.body || {};
+  if (!status || !VALID_COMMAND_STATUSES.has(status) || status === 'pending') {
+    return res.status(400).json({ error: 'status must be one of: acknowledged, completed, failed' });
+  }
+  if (result !== undefined && result !== null && typeof result !== 'string') {
+    return res.status(400).json({ error: 'result must be a string or null' });
+  }
+
+  const update = { status };
+  if (result !== undefined) {
+    update.result = result;
+  }
+
+  const { data, error } = await supabase
+    .from('remote_commands')
+    .update(update)
+    .eq('id', id)
+    .eq('endpoint_id', endpoint.id)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    console.error('[commands] ack failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!data) {
+    return res.status(404).json({ error: 'command not found for this endpoint' });
+  }
+
+  return res.status(200).json(data);
 });
 
 module.exports = router;
