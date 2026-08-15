@@ -100,4 +100,27 @@ public class ManagerApiClient
         var result = await response.Content.ReadFromJsonAsync<BrowserUploadEventBatchResponse>(cancellationToken: ct);
         return result ?? throw new InvalidOperationException("Manager returned an empty browser-upload-events response.");
     }
+    public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToken, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/agents/commands");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<RemoteCommandsResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty commands response.");
+    }
+
+    public async Task AckCommandAsync(string apiToken, string commandId, CommandAckRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/commands/{commandId}/ack")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+    }
 }

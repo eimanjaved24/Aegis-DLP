@@ -246,4 +246,47 @@ public class PolicyWorker : BackgroundService
 
         return usbResult.Success && fileCopyResult.Success;
     }
+    // Forces an immediate policy fetch-and-reapply, bypassing the normal
+// resolved_hash-unchanged short-circuit in PollOnceAsync -- used by
+// RemoteCommandWorker for the refresh_policy remote command. Reuses the
+// exact same fetch/apply/save/ack path the poll loop uses (not a
+// lightweight duplicate) so a forced refresh behaves identically to a
+// real poll cycle picking up a change, just on demand.
+  public async Task<bool> RefreshNowAsync(CancellationToken ct)
+    {
+        var identity = _configStore.Load();
+        if (identity is null)
+        {
+            _logger.LogWarning("[refresh_policy] Not registered with the manager yet -- cannot refresh.");
+            return false;
+        }
+
+        try
+        {
+            var response = await _api.GetPolicyAsync(identity.ApiToken, ct);
+            _logger.LogInformation("[refresh_policy] Forcing immediate policy refresh (resolved_hash={Hash}).", response.ResolvedHash);
+
+            var applied = ApplyEffectivePolicies(response);
+            if (!applied)
+            {
+                _logger.LogError("[refresh_policy] Enforcement failed during forced refresh -- NOT saving or acknowledging.");
+                return false;
+            }
+
+            _policyStore.Save(response);
+            await _api.AckPolicyAsync(
+                identity.ApiToken,
+                new PolicyAckRequest(response.Policies.ConvertAll(p => p.Id), response.ResolvedHash),
+                ct);
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[refresh_policy] Forced policy refresh failed.");
+            return false;
+        }
+    }
 }
+
+

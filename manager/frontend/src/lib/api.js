@@ -148,3 +148,13 @@ export function fetchBrowserUploadEvents(filters = {}) {
   }
   return request(`/api/browser-upload-events?${params.toString()}`);
 }
+// Remote actions -- creates a pending remote_commands row for the given
+// endpoint (see routes/endpoints.js POST /:id/commands). Status/result
+// then update live via useRemoteCommands' realtime subscription; this
+// call's return value isn't used for display, just error surfacing.
+export function issueCommand(endpointId, commandType) {
+  return request(`/api/endpoints/${endpointId}/commands`, {
+    method: 'POST',
+    body: JSON.stringify({ command_type: commandType }),
+  });
+}

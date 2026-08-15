@@ -28,8 +28,11 @@ builder.Services.AddSingleton<FileEventQueue>();
 builder.Services.AddSingleton<BrowserUploadEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
+builder.Services.AddSingleton<AgentHealthCollector>();
+builder.Services.AddHostedService<RemoteCommandWorker>();
 builder.Services.AddHostedService<Worker>();
-builder.Services.AddHostedService<PolicyWorker>();
+builder.Services.AddSingleton<PolicyWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 builder.Services.AddHostedService<FileActivityWatcher>();
 builder.Services.AddHostedService<BrowserUploadDetector>();
 

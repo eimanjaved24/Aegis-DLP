@@ -102,4 +102,58 @@ router.delete('/endpoints/:id', requireRole(['admin', 'super_admin']), async (re
   return res.status(204).end();
 });
 
+const VALID_COMMAND_TYPES = new Set([
+  'restart_agent', 'refresh_policy', 'collect_logs',
+  'force_scan', 'lock_workstation', 'restart_endpoint', 'shutdown_endpoint',
+]);
+
+// POST /api/endpoints/:id/commands
+// admin/super_admin only. Creates a pending remote_commands row. Single-
+// endpoint only for v1. Confirmation for restart_endpoint/
+// shutdown_endpoint is a frontend concern (a modal before this call is
+// even made) -- this route accepts any valid command_type from an
+// admin+ caller regardless.
+router.post('/endpoints/:id/commands', requireRole(['admin', 'super_admin']), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) {
+    return res.status(400).json({ error: 'invalid endpoint id' });
+  }
+
+  const { command_type: commandType } = req.body || {};
+  if (!commandType || !VALID_COMMAND_TYPES.has(commandType)) {
+    return res.status(400).json({ error: `command_type must be one of: ${[...VALID_COMMAND_TYPES].join(', ')}` });
+  }
+
+  const { data: endpoint, error: endpointError } = await supabase
+    .from('endpoints')
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (endpointError) {
+    console.error('[endpoints] command target lookup failed:', endpointError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!endpoint) {
+    return res.status(404).json({ error: 'endpoint not found' });
+  }
+
+  const { data, error } = await supabase
+    .from('remote_commands')
+    .insert({
+      endpoint_id: id,
+      command_type: commandType,
+      requested_by: req.user.id,
+    })
+    .select()
+    .single();
+
+  if (error) {
+    console.error('[endpoints] command create failed:', error.message);
+    return res.status(500).json({ error: 'failed to create command' });
+  }
+
+  return res.status(201).json(data);
+});
+
 module.exports = router;
