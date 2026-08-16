@@ -14,7 +14,16 @@ var builderSettings = new HostApplicationBuilderSettings
 };
 
 var builder = Host.CreateApplicationBuilder(builderSettings);
-Console.OutputEncoding = System.Text.Encoding.UTF8;
+// Only set console encoding when NOT running as a Windows Service --
+// under the Service Control Manager there's no console handle at all,
+// and calling this unconditionally throws IOException("The handle is
+// invalid") before the host can even start, crashing the service
+// immediately on launch (SCM then reports error 1053, since the
+// process never got far enough to signal it had started).
+if (!WindowsServiceHelpers.IsWindowsService())
+{
+    Console.OutputEncoding = System.Text.Encoding.UTF8;
+}
 
 builder.Services.AddWindowsService(options =>
 {

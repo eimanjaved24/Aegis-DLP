@@ -195,50 +195,50 @@ public class RemoteCommandWorker : BackgroundService
         }
     }
 
-    // Restarts the Windows Service via ServiceController -- the agent
-    // can't cleanly restart itself in-process, so this asks the SCM to do
-    // it. NOTE: since this process IS the service being restarted, the
-    // 'completed' ack for THIS command is best-effort -- if the process
-    // dies before the final ack POST lands, the command may be left
-    // 'acknowledged' rather than 'completed' even though the restart
-    // genuinely succeeded. Documented limitation, not a bug: there's no
-    // way to report success from a process that no longer exists.
-    private (bool, string) ExecuteRestartAgent()
+    // Restarts the Windows Service via a detached helper process, NOT by
+// calling ServiceController.Stop()+Start() from within this same
+// process. Rationale (see README section 10's "Known limitation"):
+// this process IS the service being restarted -- if it tries to stop
+// itself and then start itself again in the same Task.Run, the Stop()
+// call tears the process down before the Start() call can ever run.
+// Launching a separate, detached cmd.exe to do the stop+start survives
+// the parent's death because the child has no dependency on the
+// parent process still existing.
+private (bool, string) ExecuteRestartAgent()
+{
+    const string serviceName = "EndpointDLPAgent";
+    try
     {
-        const string serviceName = "EndpointDLPAgent";
-        try
-        {
-            using var probe = new ServiceController(serviceName);
-            _ = probe.Status; // throws if the service doesn't exist / isn't installed
+        using var probe = new ServiceController(serviceName);
+        _ = probe.Status; // throws if the service doesn't exist / isn't installed
 
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    Thread.Sleep(2000); // let the "completed" ack attempt land first
-                    using var sc = new ServiceController(serviceName);
-                    if (sc.Status != ServiceControllerStatus.Stopped)
-                    {
-                        sc.Stop();
-                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-                    }
-                    sc.Start();
-                }
-                catch
-                {
-                    // Best-effort -- if this fails, the service either
-                    // stays running (safe) or needs manual intervention;
-                    // there's no one left to report to at this point.
-                }
-            });
-
-            return (true, "Service restart initiated.");
-        }
-        catch (Exception ex)
+        // /c runs the command then exits; timeout gives this process time
+        // to send its own "completed" ack before the stop actually lands.
+        // sc stop/start is used directly (not another ServiceController
+        // instance) since this runs in its own process, independent of
+        // whether EndpointDlp.Agent.exe is still alive by the time it executes.
+        var psi = new ProcessStartInfo("cmd.exe")
         {
-            return (false, $"Could not initiate service restart (is it installed as '{serviceName}'?): {ex.Message}");
+            Arguments = $"/c timeout /t 3 /nobreak >nul && sc stop {serviceName} && timeout /t 2 /nobreak >nul && sc start {serviceName}",
+            UseShellExecute = true,   // detached: no handle/pipe tying it to this process
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+        };
+
+        using var helper = Process.Start(psi);
+        if (helper is null)
+        {
+            return (false, "Failed to launch the restart helper process.");
         }
+
+        _logger.LogInformation("[restart_agent] Detached helper process (pid={Pid}) launched to stop and restart the service.", helper.Id);
+        return (true, "Restart helper launched; service will stop and restart within ~5 seconds.");
     }
+    catch (Exception ex)
+    {
+        return (false, $"Could not launch restart helper (is the service installed as '{serviceName}'?): {ex.Message}");
+    }
+}
 
     private (bool, string) ExecuteLockWorkstation()
     {

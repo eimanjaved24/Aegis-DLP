@@ -1269,18 +1269,32 @@ From the Endpoints page's Actions menu, admin/super_admin can issue a single-end
 - `collect_logs` -- zips the agent's local log file and reports a summary (path, size, line count) in the command's result. Not uploaded anywhere -- this version has no Storage bucket configured -- so retrieving the zip means pulling it directly off the endpoint by hand.
 - `refresh_policy` -- forces an immediate policy fetch/apply/ack, bypassing the normal poll interval and the resolved-hash-unchanged short-circuit. Reuses the exact same enforcement path the regular poll loop uses.
 - `lock_workstation` -- locks the endpoint's screen (Win32 `LockWorkStation()`).
-- `restart_agent` -- see "Known limitation" below before relying on this.
+- `restart_agent` -- see "How restart_agent survives its own process dying" below for the mechanism.
 - `restart_endpoint` / `shutdown_endpoint` -- reboots/shuts down the whole machine via `shutdown.exe` (5s delay). The console requires an explicit confirmation modal before either fires, given how disruptive they are -- enforced in the frontend only; the backend route (`POST /api/endpoints/:id/commands`) accepts any valid command_type from an admin+ caller regardless.
 
 Mechanism: the console call inserts a pending `remote_commands` row. The agent's `RemoteCommandWorker` polls `GET /api/agents/commands` on its own interval (`Agent:CommandPollIntervalSeconds`, default 30s -- separate from the policy/heartbeat loops, same "one loop's slowness never delays another" principle used throughout this agent), immediately POSTs an `acknowledged` ack to prove receipt before executing, then executes and POSTs a final `completed`/`failed` ack with a human-readable result. A command is only ever reported `completed` after the underlying action genuinely succeeded -- never optimistically -- same discipline as every enforcement channel elsewhere in this repo. Status/result update live on the Endpoints page (Last Command column) via Realtime.
 
-### Known limitation: restart_agent can report "completed" without the service actually coming back
+### How restart_agent survives its own process dying
 
-`ExecuteRestartAgent()` stops and restarts its own Windows Service (`EndpointDLPAgent`) from within its own process. In testing, this reliably stops the service, but the follow-up start does not reliably happen: the process hosting that code is torn down as part of stopping itself, so the code meant to start it again may never run. This reproduced even with SCM failure-recovery configured (`sc.exe failure ... actions= restart/...` and `sc.exe failureflag 1`) -- a clean/intentional service stop doesn't trigger Windows' crash-recovery path the way an actual crash would.
+`ExecuteRestartAgent()`'s first implementation stopped and restarted its own Windows Service (`EndpointDLPAgent`) from within its own process, and reliably failed to come back: the process hosting that code was torn down as part of stopping itself, so the code meant to start it again never ran -- and this held true even with Windows Service Recovery configured, since a clean/intentional stop doesn't trigger the SCM's crash-recovery path.
 
-Net effect: after a `restart_agent` command, manually verify the service came back (`Get-Service EndpointDLPAgent` should show `Running`) rather than trusting a `completed` result alone. If it's `Stopped`, start it manually: `sc.exe start EndpointDLPAgent`.
+The fix: rather than stopping/starting itself, `ExecuteRestartAgent()` launches a **detached helper process** (`cmd.exe`, via `Process.Start()` with `UseShellExecute = true`, which gives it no lifetime dependency on the agent process) that waits a few seconds, then runs `sc stop` and `sc start` against the service by name. Because the helper is a fully independent process, it survives the moment the agent service actually stops -- unlike code running inside the agent's own `Task.Run`, which dies along with it.
 
-Planned fix (not yet implemented): have the agent launch a small detached helper process before stopping itself -- e.g. a short-lived `cmd.exe /c timeout 3 && sc start EndpointDLPAgent` launched via `Process.Start()` with no parent-child lifetime tie -- so the restart survives the original process's death. This needs its own test pass and isn't in this branch.
+```csharp
+var psi = new ProcessStartInfo("cmd.exe")
+{
+    Arguments = $"/c timeout /t 3 /nobreak >nul && sc stop {serviceName} && timeout /t 2 /nobreak >nul && sc start {serviceName}",
+    UseShellExecute = true,
+    CreateNoWindow = true,
+    WindowStyle = ProcessWindowStyle.Hidden,
+};
+```
+
+One honest caveat remains, and is worth keeping in mind rather than treating this as a fully closed loop: the `completed` ack fires on the helper process **launching successfully**, not on the restart having actually finished -- there's still no way for the (about to be stopped) agent process to confirm the outcome of an action that happens after it's gone. In practice this is a much smaller gap than before: launching the helper is a fast, simple, low-failure operation (versus the previous version's entire stop+start sequence needing to succeed inside a process that was already tearing itself down), so a `completed` ack now reliably correlates with the restart actually happening -- confirmed via live VM testing (`Get-Service` showing `Running` with a fresh process start time matching when the command was issued).
+
+### A related fix: agent crashing under the Service Control Manager
+
+While testing the above, a separate, unrelated crash was found and fixed: `Program.cs` unconditionally called `Console.OutputEncoding = System.Text.Encoding.UTF8` on startup. Under the Service Control Manager there's no console handle at all, so this threw `IOException: The handle is invalid` and crashed the process before the host could even start -- which SCM reports as error 1053 ("service did not respond to the start or control request in a timely fashion"), since the process never got far enough to signal it had started. This affected every command type, not just `restart_agent` -- any fresh service install would have hit it. Fixed by guarding the call with the same `WindowsServiceHelpers.IsWindowsService()` check already used elsewhere in `Program.cs` for content-root resolution.
 
 ### Verifying it's working
 
@@ -1288,7 +1302,7 @@ Planned fix (not yet implemented): have the agent launch a small detached helper
 2. From the Endpoints page, click Actions on that row and fire `collect_logs`. Confirm the Last Command column shows pending -> acknowledged -> completed within a few seconds (agent poll interval, default 30s, plus execution time), and that hovering shows a result with a real zip path/size/line count.
 3. Repeat for `refresh_policy` and `lock_workstation` (the latter will lock your screen -- expected).
 4. On a disposable VM only: test `restart_endpoint` and `shutdown_endpoint`, confirming the confirmation modal fires first, and that the endpoint correctly shows Offline afterward (for shutdown) or comes back Online (for restart).
-5. Test `restart_agent`, then independently confirm via `Get-Service EndpointDLPAgent` on the endpoint whether it's actually Running -- do not rely on the console status alone, per the known limitation above.
+5. Test `restart_agent`; confirm `Get-Service EndpointDLPAgent` shows `Running` with a fresh process start time -- the fix has been verified to work reliably, but this is still worth confirming directly rather than trusting the console status blindly, same discipline as every other command here.
 6. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
 
 ## Repo layout
