@@ -1,0 +1,187 @@
+# Round 3 Verification Report — feature/self-protection (spec M & P)
+
+**Branch:** `feature/self-protection`
+**Scope:** Agent tamper resistance (service failure-action, ACL protection,
+uninstall-token mechanism, tamper-attempt alerting) + secure-communications
+audit (HTTPS enforcement, cert validation, plaintext-token-logging check).
+
+---
+
+## 1. Service failure-action + ACL protection
+
+**Status: ✅ Verified working on VM.**
+
+- `install.ps1` configures `sc.exe failure ... actions= restart/5000` and
+  `sc.exe failureflag 1`, and locks down `%ProgramData%\EndpointDLP` via
+  `icacls` (SYSTEM + Administrators = full control, Everyone = read+execute).
+- Fresh install on a clean VM confirmed both the failure-action recovery
+  config and the ACL lockdown apply successfully, service starts and
+  registers correctly.
+
+### Bug found and fixed: `sc.exe create` exit 1639
+
+`install.ps1`'s original `sc.exe create` line failed with exit code 1639
+(`ERROR_INVALID_COMMAND_LINE`). Root cause: `sc.exe`'s command-line
+tokenization is unreliable when handed a `$binPath` PowerShell variable
+containing embedded double-quotes and spaces (from the
+`"$exePath" --args...` construction combined with `C:\Program Files\...`).
+The original code also piped to `| Out-Null`, silently swallowing the
+error and letting the script continue past a nonexistent service into a
+`Start-Service` failure with a confusing downstream error message.
+
+**Fix:** Replaced `sc.exe create` + `sc.exe description` with the native
+`New-Service` cmdlet, which accepts `-BinaryPathName` as a properly typed
+PowerShell string parameter rather than a re-tokenized native command-line
+argument. Confirmed working on a clean reinstall.
+
+---
+
+## 2. Uninstall-token mechanism
+
+**Status: ✅ Verified working end-to-end on VM.**
+
+- `POST /api/endpoints/:id/uninstall-token` (admin/super_admin only)
+  generates a single-use, 1-hour-expiry token, stores only its hash, and
+  fires an `uninstall_token_generated` alert (severity `warning`)
+  **immediately on generation**, not just on use.
+- `POST /api/agents/uninstall-token/verify` confirms the token matches
+  the calling endpoint before `uninstall.ps1` does anything destructive.
+- Full test cycle on VM: generated a token from the console → confirmed
+  the alert appeared in the Alert Center before running the script →
+  ran `uninstall.ps1` with the token → token verified → recovery
+  disabled → authorized-stop marker written → service stopped cleanly
+  (log confirmed `"Authorized stop marker present -- shutting down
+  cleanly"`, not the tamper path) → service actually removed
+  (`sc.exe delete` succeeded) → USB mass storage confirmed unblocked.
+- Confirmed `routes/endpoints.js` (generation route) and `routes/agents.js`
+  (verify route) are both present and wired correctly.
+
+---
+
+## 3. Tamper-attempt alerting
+
+**Status: ✅ Verified working end-to-end on VM, across all three scenarios.**
+
+### Design
+
+`Worker.cs`'s `CheckForUnexpectedRestartAsync` runs at every startup and
+distinguishes:
+- An `expected-restart.marker` present → sanctioned `restart_agent` command,
+  no alert.
+- No marker + OS uptime < 3 minutes → fresh OS boot, no alert.
+- No marker + OS uptime > 3 minutes → unauthorized stop recovered by
+  Service Recovery → `tamper_attempt` alert (severity `critical`) reported
+  to `POST /api/agents/tamper-alert`.
+
+### Bug found and fixed: recovery never actually triggered on a plain stop
+
+Initial testing showed `failureflag 1` alone was not sufficient: a .NET
+Worker Service's `StopAsync` reports a clean `SERVICE_STOPPED` with exit
+code 0 on any stop request (including an unauthorized `Stop-Service`),
+which the SCM treats as a *successful* stop, not a failure — so Service
+Recovery's restart action never fired, regardless of the failure-flag
+setting.
+
+**Fix:** Added a `StopAsync` override in `Worker.cs` that checks for an
+`authorized-stop.marker` file. If present, the marker is deleted and
+shutdown proceeds normally. If absent, the stop is refused via
+`Environment.Exit(1)` — a crash-style exit the SCM does treat as a
+failure, correctly triggering Service Recovery's restart. Matching
+marker-write calls were added to `uninstall.ps1` (before its
+`Stop-Service` call, alongside the existing recovery-disable step) and to
+`RemoteCommandWorker.ExecuteRestartAgent` (before its detached helper's
+`sc stop`), so both legitimate stop paths aren't misflagged as tampering.
+
+### Test 1 — Unauthorized stop
+
+`Stop-Service -Name EndpointDLPAgent` run directly (no token, no marker).
+Confirmed: service returned to `Running` within ~8 seconds via Service
+Recovery; log showed the `[TAMPER]` warning path; a `tamper_attempt`
+alert (critical) landed in the `alerts` table and appeared correctly on
+the dashboard.
+
+### Test 2 — Uninstall (authorized stop)
+
+See section 2 above. No false tamper alert fired.
+
+### Test 3 — restart_agent (authorized stop)
+
+Triggered `restart_agent` from the console. Confirmed: service restarted
+cleanly via the detached-helper mechanism, dashboard showed
+`Restart Agent (completed)`, and **no** new `tamper_attempt` alert
+appeared in Recent Alerts.
+
+---
+
+## 4. Comms security audit
+
+**Status: ✅ Complete, clean.**
+
+- **HTTPS enforcement**: Real, not cosmetic. `Program.cs` checks the
+  actual `ManagerUrl` scheme at startup and throws unless it's HTTPS,
+  loopback, or `AllowInsecureHttp` was explicitly set. Confirmed via
+  direct code inspection of the startup check and `AgentOptions.cs`.
+- **Certificate validation**: Default .NET validation, untouched.
+  Grepped the full codebase for `ServerCertificateValidationCallback`,
+  `ServicePointManager`, `TrustAllCerts`, `InsecureSkipVerify`,
+  `ValidateServerCertificate` — zero matches. `HttpClient` is registered
+  via plain `AddHttpClient<ManagerApiClient>()` with no custom handler.
+  No certificate pinning is implemented — standard validation only.
+- **Plaintext token logging**: None found. Grepped every log statement
+  referencing "token" across the codebase; the only match is a
+  401-rejection notice reporting the event, never the token value.
+
+---
+
+## 5. Known issues found and fixed during testing (infrastructure, not agent code)
+
+These were manager/database issues surfaced by end-to-end testing, not
+bugs in the self-protection feature code itself, but are recorded here
+since they blocked test verification until resolved:
+
+- **Migration `0019_self_protection.sql` applied incompletely on first
+  run.** The `uninstall_tokens` table and its RLS policies were created
+  successfully, but the trailing `ALTER TABLE public.alerts` statement
+  widening the `alerts.type` CHECK constraint (to permit
+  `uninstall_token_generated` and `tamper_attempt`) silently did not
+  execute — the reason isn't confirmed (possibly the SQL editor run was
+  cut short, or a transaction boundary issue), but the practical effect
+  was every alert insert for the two new types failing with a generic
+  500. Diagnosed by checking `pg_get_constraintdef` directly against the
+  live constraint. **Fixed** by re-running the `ALTER TABLE` statements
+  directly. Recommendation: after any manual/dashboard SQL migration run,
+  verify the *last* statement in the file took effect, not just the
+  first — don't assume a multi-statement file ran atomically.
+- **Stale PostgREST schema cache** caused `POST /api/agents/file-events`
+  to 500 with "Could not find the table 'public.file_events' in the
+  schema cache," despite the table genuinely existing in Postgres. Not
+  related to this feature branch, but discovered during the same testing
+  session. **Fixed** via `NOTIFY pgrst, 'reload schema';` in the Supabase
+  SQL editor.
+- **Migration numbering gap**: the migrations folder jumps from
+  `0015_agent_health_and_commands.sql` to `0019_self_protection.sql`;
+  files `0016`–`0018` do not exist on disk. This appears to be an
+  intentional renumbering rather than lost work, but is worth a
+  deliberate sanity check before merge to confirm nothing was dropped.
+
+---
+
+## Summary
+
+All six Round 3 deliverables are complete:
+
+| # | Deliverable | Status |
+|---|---|---|
+| 1 | Service failure-action + ACL protection | ✅ Verified on VM |
+| 2 | Uninstall-code mechanism | ✅ Verified end-to-end on VM |
+| 3 | Tamper-attempt alerting | ✅ Verified, all 3 scenarios |
+| 4 | Comms security audit + fixes | ✅ Complete, clean |
+| 5 | README updated, honest about ceiling | ✅ Section 11 added |
+| 6 | This verification report | ✅ |
+
+No plaintext token logging was found at any point (per the explicit
+instruction to flag rather than silently patch if found — nothing to
+flag). Two real bugs were found and fixed during testing (`sc.exe create`
+quoting failure; Service Recovery never triggering on a clean `StopAsync`
+exit) plus one infrastructure issue (incomplete migration application) —
+all documented above rather than glossed over.

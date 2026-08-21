@@ -13,7 +13,38 @@ var builderSettings = new HostApplicationBuilderSettings
     ContentRootPath = WindowsServiceHelpers.IsWindowsService() ? AppContext.BaseDirectory : null,
 };
 
+
 var builder = Host.CreateApplicationBuilder(builderSettings);
+
+// Self-protection / secure comms (spec P): refuse to start against a
+// plaintext HTTP manager URL, except localhost (loopback traffic never
+// leaves the machine, so there's nothing to intercept -- the same reason
+// browsers treat localhost as a secure context over HTTP). Anything else
+// -- a LAN IP, a real hostname -- must be HTTPS, or the operator must
+// explicitly acknowledge the risk via --Agent:AllowInsecureHttp=true.
+// This is a hard fail at startup, not a warning: an agent bearer token
+// sent in cleartext over a real network is fully interceptable by
+// anyone on that network segment, and this codebase's whole design
+// philosophy (see every other [POLICY]/[COMMAND]/[TAMPER] check in this
+// agent) is "never silently accept a state we know is unsafe."
+var managerBaseUrl = builder.Configuration["Agent:ManagerBaseUrl"] ?? "http://localhost:4000";
+var allowInsecureHttp = builder.Configuration.GetValue<bool>("Agent:AllowInsecureHttp");
+
+if (Uri.TryCreate(managerBaseUrl, UriKind.Absolute, out var managerUri))
+{
+    var isLoopback = managerUri.IsLoopback; // covers localhost, 127.0.0.1, ::1
+    var isHttps = managerUri.Scheme == Uri.UriSchemeHttps;
+
+    if (!isHttps && !isLoopback && !allowInsecureHttp)
+    {
+        Console.Error.WriteLine(
+            $"FATAL: Agent:ManagerBaseUrl ('{managerBaseUrl}') is plain HTTP and not localhost. " +
+            "Sending the agent's bearer token in cleartext over a real network is not safe. " +
+            "Use an https:// URL, or explicitly acknowledge the risk with " +
+            "--Agent:AllowInsecureHttp=true (lab/testing only -- never in production).");
+        Environment.Exit(1);
+    }
+}
 // Only set console encoding when NOT running as a Windows Service --
 // under the Service Control Manager there's no console handle at all,
 // and calling this unconditionally throws IOException("The handle is

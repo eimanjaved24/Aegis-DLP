@@ -660,4 +660,96 @@ router.post('/commands/:id/ack', async (req, res) => {
   return res.status(200).json(data);
 });
 
+// POST /api/agents/uninstall-token/verify
+// Agent-facing, "Authorization: Bearer <token>". Called by uninstall.ps1
+// before it does anything destructive. Marks the token used_at on success
+// -- single-use, matching enrollment_codes' pattern -- so a leaked/reused
+// token can't authorize a second uninstall. Deliberately checks
+// endpoint_id match: a token issued for one machine must not work on a
+// different one, even if somehow presented with a different (still valid)
+// endpoint bearer token.
+router.post('/uninstall-token/verify', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { token } = req.body || {};
+  if (!token || typeof token !== 'string') {
+    return res.status(400).json({ error: 'token is required' });
+  }
+
+  const tokenHash = hashApiToken(token);
+
+  const { data: record, error } = await supabase
+    .from('uninstall_tokens')
+    .select('id, endpoint_id, expires_at, used_at')
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+
+  if (error) {
+    console.error('[uninstall-token] lookup failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!record || record.endpoint_id !== endpoint.id) {
+    return res.status(401).json({ error: 'invalid uninstall token for this endpoint' });
+  }
+  if (record.used_at) {
+    return res.status(409).json({ error: 'uninstall token has already been used' });
+  }
+  if (new Date(record.expires_at) < new Date()) {
+    return res.status(401).json({ error: 'uninstall token has expired' });
+  }
+
+  const { error: updateError } = await supabase
+    .from('uninstall_tokens')
+    .update({ used_at: new Date().toISOString() })
+    .eq('id', record.id);
+
+  if (updateError) {
+    console.error('[uninstall-token] mark-used failed:', updateError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true });
+});
+
+// POST /api/agents/tamper-alert
+// Agent-facing, "Authorization: Bearer <token>". Called by the agent
+// itself when it detects it was restarted without a matching expected-
+// restart marker (see Worker.cs) -- i.e. something stopped the service
+// (an intentional "sc stop", not a crash and not our own restart_agent
+// remote command) and Windows Service Recovery brought it back. Writes
+// straight to alerts, no incidents row (tamper detection isn't a DLP
+// policy violation in the same sense as USB/print/upload -- see
+// incidents.source's fixed check constraint, which this deliberately
+// does not touch).
+router.post('/tamper-alert', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { data: endpointRow, error: endpointError } = await supabase
+    .from('endpoints')
+    .select('hostname, display_name')
+    .eq('id', endpoint.id)
+    .maybeSingle();
+
+  if (endpointError) {
+    console.error('[tamper-alert] endpoint lookup failed:', endpointError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  const label = endpointRow?.display_name || endpointRow?.hostname || endpoint.id;
+  const { error } = await supabase.from('alerts').insert({
+    type: 'tamper_attempt',
+    message: `${label}: agent service restarted without an expected-restart marker -- possible unauthorized stop attempt.`,
+    severity: 'critical',
+  });
+
+  if (error) {
+    console.error('[tamper-alert] insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(201).json({ ok: true });
+});
+
 module.exports = router;

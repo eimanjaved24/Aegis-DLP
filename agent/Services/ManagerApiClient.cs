@@ -138,4 +138,12 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
         using var response = await _http.SendAsync(message, ct);
         response.EnsureSuccessStatusCode();
     }
+    public async Task ReportTamperAttemptAsync(string apiToken, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/tamper-alert");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+    }
 }

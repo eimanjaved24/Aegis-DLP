@@ -212,15 +212,28 @@ private (bool, string) ExecuteRestartAgent()
         using var probe = new ServiceController(serviceName);
         _ = probe.Status; // throws if the service doesn't exist / isn't installed
 
-        // /c runs the command then exits; timeout gives this process time
-        // to send its own "completed" ack before the stop actually lands.
-        // sc stop/start is used directly (not another ServiceController
-        // instance) since this runs in its own process, independent of
-        // whether EndpointDlp.Agent.exe is still alive by the time it executes.
+        // Drop a marker so the next startup can tell this restart apart
+        // from an unauthorized "sc stop" that Windows Service Recovery
+        // brought back -- see Worker.cs's CheckForUnexpectedRestartAsync.
+        // Written here (before the helper stops the service) so it's
+        // present by the time the process comes back up.
+        var markerPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "EndpointDLP", "expected-restart.marker");
+        File.WriteAllText(markerPath, DateTime.UtcNow.ToString("o"));
+
+            // Also mark this as an authorized stop, or Worker.StopAsync's new
+            // tamper guard will force a crash-exit on the `sc stop` below,
+            // misreporting this legitimate restart as tampering.
+        var authorizedStopMarkerPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "EndpointDLP", "authorized-stop.marker");
+            File.WriteAllText(authorizedStopMarkerPath, DateTime.UtcNow.ToString("o"));
+
         var psi = new ProcessStartInfo("cmd.exe")
         {
             Arguments = $"/c timeout /t 3 /nobreak >nul && sc stop {serviceName} && timeout /t 2 /nobreak >nul && sc start {serviceName}",
-            UseShellExecute = true,   // detached: no handle/pipe tying it to this process
+            UseShellExecute = true,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
         };
@@ -277,6 +290,7 @@ private (bool, string) ExecuteRestartAgent()
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            
             using var process = Process.Start(psi);
             process?.WaitForExit(5000);
 
