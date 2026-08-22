@@ -240,3 +240,111 @@ export async function downloadReportExport(type, format, filters = {}) {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+// Notifications (round 3, part B) -- admin/super_admin only (see
+// routes/notificationSettings.js), no realtime: this is a Settings page,
+// edited rarely and refetched on the admin's own save action, same
+// reasoning as fetchReport/listUsers rather than the
+// usePolicies/useAlerts realtime-hook pattern.
+export function fetchNotificationChannels() {
+  return request('/api/notification-channels');
+}
+
+export function createNotificationChannel(channel) {
+  return request('/api/notification-channels', {
+    method: 'POST',
+    body: JSON.stringify(channel),
+  });
+}
+
+export function updateNotificationChannel(id, updates) {
+  return request(`/api/notification-channels/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(updates),
+  });
+}
+
+export function deleteNotificationChannel(id) {
+  return request(`/api/notification-channels/${id}`, { method: 'DELETE' });
+}
+
+// Sends a real test notification through this channel and reports back
+// whether it actually succeeded -- always resolves (never throws for a
+// failed send), since the server returns { success, error? } with a 200
+// either way. See routes/notificationSettings.js's POST .../test for why.
+export function testNotificationChannel(id) {
+  return request(`/api/notification-channels/${id}/test`, { method: 'POST' });
+}
+
+export function fetchNotificationRules() {
+  return request('/api/notification-rules');
+}
+
+export function createNotificationRule(alertType, channelId) {
+  return request('/api/notification-rules', {
+    method: 'POST',
+    body: JSON.stringify({ alert_type: alertType, channel_id: channelId }),
+  });
+}
+
+export function setNotificationRuleEnabled(id, enabled) {
+  return request(`/api/notification-rules/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function deleteNotificationRule(id) {
+  return request(`/api/notification-rules/${id}`, { method: 'DELETE' });
+}
+
+// Any authenticated role (unlike everything else notification-related) --
+// see routes/notificationSettings.js's GET /notification-rules/desktop-types
+// for why this one's deliberately narrower/safer than the rest.
+export function fetchDesktopNotificationTypes() {
+  return request('/api/notification-rules/desktop-types');
+}
+
+// Agent updates (round 3, part A). fetchAgentBuilds/fetchBuildRolloutStatus
+// are plain GETs like everything else here; uploadAgentBuild needs
+// multipart, so it bypasses the request() helper's JSON content-type to
+// let the browser set the multipart boundary itself.
+export function fetchAgentBuilds() {
+  return request('/api/agent-builds');
+}
+
+export function fetchBuildRolloutStatus(buildId) {
+  return request(`/api/agent-builds/${buildId}/rollout-status`);
+}
+
+export async function uploadAgentBuild({ version, targetType, targetId, releaseNotes, file }) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const form = new FormData();
+  form.append('version', version);
+  form.append('target_type', targetType);
+  if (targetId) form.append('target_id', targetId);
+  if (releaseNotes) form.append('release_notes', releaseNotes);
+  form.append('build', file);
+
+  const res = await fetch(`${API_URL}/api/agent-builds`, {
+    method: 'POST',
+    headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {},
+    body: form,
+  });
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `upload failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export function widenBuildTarget(buildId, targetType, targetId) {
+  return request(`/api/agent-builds/${buildId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ target_type: targetType, target_id: targetId || null }),
+  });
+}

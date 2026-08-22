@@ -73,7 +73,7 @@ ever come from the agent's own token-authenticated batch upload call -- see
 
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
-   `manager/supabase/migrations/` **in order** (`0001_init.sql` through `0015_agent_health_and_commands.sql` as of this milestone -- each one builds on the
+   `manager/supabase/migrations/` **in order** (`0001_init.sql` through `0017_notifications.sql` as of this milestone -- each one builds on the
    last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
@@ -108,12 +108,18 @@ ever come from the agent's own token-authenticated batch upload call -- see
 |---|---|---|
 | `SUPABASE_URL` | `manager/server/.env` | No |
 | `SUPABASE_SERVICE_ROLE_KEY` | `manager/server/.env` | **No, never** |
+| `AGENT_UPDATE_SIGNING_PRIVATE_KEY` | `manager/server/.env` | **No, never** |
 | `VITE_SUPABASE_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
 | `VITE_SUPABASE_ANON_KEY` | `manager/frontend/.env` | Yes (safe -- RLS restricts access by session role/MFA) |
 | `VITE_API_URL` | `manager/frontend/.env` | Yes (safe -- just a URL) |
 
 The agent holds neither key -- only `Agent:ManagerBaseUrl` and
-`Agent:EnrollmentCode` (see the agent section below).
+`Agent:EnrollmentCode` (see the agent section below), plus, as of section
+11, `Agent:UpdatePublicKeyPem` (safe to bake in -- it's a public key, not
+a secret).
+
+`AGENT_UPDATE_SIGNING_PRIVATE_KEY` isn't a Supabase key -- it's generated
+locally, once per deployment, not per team member. See section 11 for how.
 
 ## 3. Run the manager locally
 
@@ -1291,11 +1297,326 @@ Planned fix (not yet implemented): have the agent launch a small detached helper
 5. Test `restart_agent`, then independently confirm via `Get-Service EndpointDLPAgent` on the endpoint whether it's actually Running -- do not rely on the console status alone, per the known limitation above.
 6. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
 
+## 11. Automatic agent updates and notification system
+
+Two independent additions, spec sections Q (agent auto-update) and O
+(notifications), migrations `0016_agent_updates.sql` and
+`0017_notifications.sql`.
+
+**Status as of this branch:** fully implemented and tested end-to-end,
+including live testing against a real Supabase project, real third-party
+providers (Gmail SMTP, Mailtrap, a live Slack incoming webhook), and a
+real `dotnet build`/`dotnet run` of the agent. See
+`VERIFICATION-round3-updates-notifications.md` for the full testing
+writeup, including every real bug found and fixed along the way. Short
+version: the manager-side build signing/upload/staged-targeting pipeline,
+the agent-side installer (`UpdateWorker.cs`), the notification delivery
+system (Part B, including the desktop browser toast), and the console UI
+(**Update Notification** tab) are all implemented, wired together, and
+confirmed working live -- not just reviewed. The real binary-swap
+proof-of-concept was deliberately not built this round due to time --
+see "Known limitations."
+
+### What's built vs. planned
+
+| Piece | Status |
+|---|---|
+| `agent_builds` / `agent_update_status` schema, staged targeting (all/device/group), widen-rollout | Done -- tested live via UI and `test-round3.js` |
+| Ed25519 build signing at upload (`lib/updateSigning.js`) | Done -- signing/verification round-trip tested in isolation, and confirmed again live via a real agent's `verified OK` log line |
+| `POST /api/agent-builds` (admin upload), `PATCH /api/agent-builds/:id` (widen) | Done -- tested live via UI |
+| `GET /api/agents/update-check`, `POST /api/agents/updates/:buildId/status` | Done -- tested live via `test-round3.js` (10/10) and a real running agent |
+| Agent-side `UpdateWorker.cs` (poll / verify / install / rollback) | Done -- `dotnet build` succeeds, `dotnet run` confirmed live: real download, real hash check, real Ed25519 verification against a real build, simulated install completes |
+| `notification_channels` / `notification_rules` schema | Done |
+| Notification Settings page, actual send logic (`lib/notifier.js`) | Done -- real email (SMTP, both Mailtrap and Gmail) and real webhook sends (a live Slack incoming webhook) confirmed via the UI's "Send test" button and via a real end-to-end alert trigger |
+| Desktop notification (`DesktopNotifier.jsx`, browser `Notification()` toast) | Done -- confirmed working live; admin/super_admin only, same boundary as the rest of notification config |
+| Manager console UI (**Update Notification** tab): build upload/widen/rollout-status, channel config, alert routing | Done -- tested live via UI |
+
+### Agent build signing and upload
+
+Admin uploads a version-tagged build (`POST /api/agent-builds`,
+multipart) with an optional target scope -- the same `all` / `device` /
+`group` shape policy targeting already uses. The server hashes the
+binary (SHA-256), signs that hash with an Ed25519 private key, and
+stores the binary in Supabase Storage (bucket `agent-builds`) alongside
+the hash, signature, and target scope in `agent_builds`.
+
+The private key never leaves the server process. The matching public key
+is meant to be baked into the agent's own config
+(`agent/appsettings.json` -> `Agent:UpdatePublicKeyPem`) rather than
+fetched at runtime -- an agent that asked the server which key to trust
+would have no real trust boundary, since a compromised server could just
+hand back its own key.
+
+Generate the signing keypair once per deployment, not once per team
+member (see "Setup" below):
+
+```
+node manager/server/scripts/generate-update-signing-key.js
+```
+
+### Staged rollout targeting
+
+A build's `target_type`/`target_id` reuses policies' exact targeting
+shape. On upload, the server resolves which endpoints that scope
+currently covers and seeds one `pending` row per endpoint in
+`agent_update_status` -- this is what powers rollout-progress reporting
+(`GET /api/agent-builds/:id/rollout-status`, counts by status) once the
+agent side exists to actually report status.
+
+### Update check (agent-facing)
+
+`GET /api/agents/update-check?current_version=X.Y.Z` returns the newest
+build that targets the calling endpoint (fleet-wide, its specific device
+id, or its group) and is newer than the version it reports, with a
+5-minute signed download URL. Returns `{ "update_available": false }` if
+nothing qualifies. Read-only -- it never writes to `agent_update_status`;
+that only happens once an agent actually reports progress via the status
+endpoint below, so a poll that never proceeds to install leaves no
+dangling row behind.
+
+### Update status reporting (agent-facing)
+
+`POST /api/agents/updates/:buildId/status` with `{ status,
+error_message? }`, `status` one of `downloading` / `verifying` /
+`installed` / `failed` / `rolled_back`. Upserts rather than requiring the
+row to already exist, unlike the sibling `POST /commands/:id/ack`
+pattern from section 10 -- an endpoint that joined a targeted group after
+the build was uploaded won't have a seeded row yet, so its first status
+report is what creates one.
+
+### Agent-side install (`UpdateWorker.cs`)
+
+Implemented approach: **hybrid**. `UpdateWorker` polls
+`GET /api/agents/update-check` on `Agent:UpdateCheckIntervalSeconds`
+(default daily, 300s floor). What's real: the download, the SHA-256 hash
+check, and Ed25519 signature verification -- a build that fails either
+check is refused outright, full stop, exactly like a real installer
+would refuse it. The Ed25519 verification (`BouncyCastle.Cryptography` --
+.NET has no built-in Ed25519 support) hand-extracts the raw 32-byte
+public key from its SPKI PEM using the fixed 12-byte DER prefix rather
+than trusting a parser's Ed25519 support, since this is the one piece of
+the whole feature that must not be subtly wrong.
+
+What's simulated: the actual binary swap. A real self-updater would hand
+the verified bytes to a separate updater/relauncher process at this point
+(this running process can't safely replace its own executable) and only
+report `installed` after that process confirms the new binary started
+and passed a post-start health check. `UpdateWorker` doesn't do that --
+it logs what it would do and advances a locally-persisted
+`InstalledVersion` on the agent's identity file (`AgentIdentity`, falls
+back to `UpdateWorker.BuildVersion` -- the agent's actual compiled
+version, kept in the csproj's `<Version>` -- until the first simulated
+update ever runs). Chosen over a fully real self-updater for v1 because
+the security-critical parts -- signing, verification, staged targeting --
+are what the task spec explicitly warned not to implement casually, and
+those are fully real either way; the binary-swap mechanics are a
+separate, lower-stakes concern better demonstrated by a small standalone
+proof-of-concept than bet on in a live demo of a self-replacing Windows
+service. That PoC is not yet built.
+
+**Build-verified and run-tested live**: `dotnet build` succeeds cleanly
+(confirmed on a real Windows machine, `net8.0-windows`,
+`BouncyCastle.Cryptography` restores and compiles with no issues).
+Running it live against the real manager (isolated to just `UpdateWorker`
+in `Program.cs` for the test -- the other five hosted services were
+temporarily commented out so file/browser/enforcement workers didn't run
+during the test) produced exactly the expected sequence against a real
+uploaded build: `Update available: 1.2.0 (current: 1.0.0)` ->
+`Build <id> verified OK (hash + Ed25519 signature both check out)` ->
+`Simulating install of build <id> (v1.2.0)` -> `Simulated install of
+1.2.0 complete`. That `verified OK` line is the one that matters most --
+real compiled code, real downloaded bytes, real SHA-256 recomputation,
+real Ed25519 signature check against the real baked-in public key, and
+it passed. See `VERIFICATION-round3-updates-notifications.md` for the
+full log excerpt.
+
+### Notification system (Part B)
+
+Design decision worth recording: `alerts` (round 2) is realtime-published,
+but gets written from three different places -- two Postgres trigger
+functions plus `offlineSweeper.js`'s raw insert -- not just
+`lib/alerts.js`'s `createAlert()`, which only `policies.js` actually
+calls. Hooking notification delivery into `createAlert()` alone would
+silently miss 2 of the 3 alert-creation paths, including incident-
+triggered alerts. Fix: a single `lib/notifier.js` subscribing to
+`postgres_changes` on `public.alerts` INSERT, dispatching to whichever
+channels `notification_rules` maps that alert's `type` to -- catches
+every alert regardless of which of the three paths created it. Confirmed
+live: server startup logs `[notifier] subscribed to alerts INSERT for
+notification dispatch.` against the real Supabase project, and an alert
+inserted directly via SQL (bypassing `createAlert()` entirely) still
+triggered a real notification -- proving the design goal, not just the
+mechanism.
+
+Channels: desktop (real browser `Notification()` toast, see its own
+subsection below), email (SMTP via `nodemailer`), generic webhook
+(covers Slack/Teams via their own incoming-webhook URLs -- no
+provider-specific integration built). `notification_channels.config` is
+stored as plaintext JSON for v1, since nodemailer needs the SMTP
+password in plaintext and there's no encryption-at-rest helper in this
+codebase yet -- mitigated by restricting read access to admin/super_admin
+only (tighter than every other table in this schema), not by encryption.
+
+**Confirmed live**, via the Settings page's "Send test" button (which
+calls the exact same `sendToChannel` a real alert dispatch uses, not a
+mock) *and* via a real end-to-end trigger (editing a policy -> a real
+email and a real Slack message both arrived within seconds, no manual
+"test" button involved) against two real SMTP providers and a live Slack
+webhook:
+
+- **Mailtrap** (sandbox -- catches mail without delivering it anywhere
+  real, the safe default for repeated testing)
+- **Gmail** (`smtp.gmail.com`, port `587`, TLS on) -- Gmail rejects a
+  normal account password for SMTP; it needs a 16-character **App
+  Password** instead (Google Account -> Security -> 2-Step Verification
+  -> App passwords), not the regular login password. Worth a heads-up to
+  whoever the "to" address belongs to first -- the email lands as a
+  fairly generic system alert with no context.
+- **Slack** (Slack workspace -> a channel -> Add apps -> "Incoming
+  Webhooks" -> copy the URL it gives you straight into the webhook
+  channel's URL field) -- confirmed a real message actually posts into a
+  real Slack channel, not just that webhook.site received the POST.
+
+Two real bugs found via this testing (see
+`VERIFICATION-round3-updates-notifications.md` for the full writeup):
+the webhook payload initially had no top-level `text` field, which Slack
+silently requires to render anything at all; and SMTP credentials
+copy-pasted from a provider's dashboard table can carry an invisible
+trailing space/newline that makes auth fail with a generic "invalid
+credentials" error even though the value looks completely correct --
+both fixed (a `text` field added; SMTP credentials now trimmed before
+use).
+
+### Desktop notifications (`DesktopNotifier.jsx`)
+
+Fires a real browser `Notification()` toast for any newly-arrived alert
+whose type has an enabled desktop rule. Mounted in the persistent header
+(`App.jsx`), alongside `AlertCenter` -- both use the realtime
+`useAlerts()` subscription, but as two independent channels (each caller
+gets its own, per that hook's own established pattern), since firing
+toasts is a distinct concern from the bell UI.
+
+**Admin/super_admin only** -- unlike `AlertCenter` itself, which stays
+visible to every role on purpose (alerts are read_only+), the toast side
+effect is gated behind the same `NOTIFICATIONS_ROLES` boundary as the
+rest of notification config. This was a real gap caught during testing,
+not part of the original design -- it rendered for every role until
+that was noticed and fixed.
+
+**The browser's own notification permission is a real, easy-to-hit
+snag** worth documenting plainly: most browsers default new sites to
+"ask" or even have notifications globally disabled at the OS level, and
+if a browser or OS setting has notifications turned off entirely, no
+in-app "Enable desktop alerts" click can override that -- the browser
+never even shows its own permission prompt. If clicking "Enable desktop
+alerts" doesn't produce a toast, check the browser's own site settings
+(and Windows' own Focus Assist / notification settings) before assuming
+the code is broken. Confirmed working in practice once permission was
+actually granted at the OS level.
+
+Deliberately does not retroactively fire toasts for alerts that arrived
+while permission was still unasked -- granting permission later never
+triggers a surprise burst of "old" notifications, an alert simply
+missed during that window stays missed.
+
+### Setup
+
+1. Generate the signing keypair
+   (`node manager/server/scripts/generate-update-signing-key.js`) --
+   once for the whole team/deployment, not per person. A build signed
+   with one keypair won't verify against a different keypair's public
+   half.
+2. Private key -> `manager/server/.env` as
+   `AGENT_UPDATE_SIGNING_PRIVATE_KEY` (already gitignored). Public key ->
+   `agent/appsettings.json` as `Agent:UpdatePublicKeyPem`, pasted in
+   exactly as printed (including the `BEGIN`/`END` lines) --
+   `UpdateWorker.VerifyBuild` checks it's a standard 44-byte Ed25519 SPKI
+   key and refuses every update if it isn't set or doesn't parse.
+3. In the Supabase dashboard, create a **Storage** bucket named
+   `agent-builds` (private, not public). `POST /api/agent-builds`
+   assumes it already exists and does not create it.
+4. `npm install` in `manager/server` (adds `multer`, used for the
+   multipart build upload).
+5. `dotnet restore` in `agent` (adds `BouncyCastle.Cryptography`, used
+   for Ed25519 verification -- confirmed restoring and building clean).
+6. `npm install` in `manager/frontend` (adds `lucide-react`, used for
+   channel-type icons on the Settings page).
+
+### Verifying it's working
+
+Everything below is confirmed, not aspirational -- see
+`VERIFICATION-round3-updates-notifications.md` for the full writeup,
+including two real bugs found and fixed along the way.
+
+**Automated (`manager/server/test-round3.js`)**: registers a throwaway
+test agent via a real enrollment code, uploads a real build, and walks
+the full sequence `UpdateWorker.cs` follows -- checking for an update,
+downloading it, recomputing the SHA-256 itself rather than trusting the
+response, reporting status through to `installed`, and confirming the
+rollout view reflects it. Run with:
+```
+cd manager/server
+ADMIN_JWT=<a real admin session token, from DevTools> node test-round3.js
+```
+Last confirmed run: **10/10 checks passing** against the real Supabase
+project.
+
+**Manual, via the Manager UI (Update Notification tab)**:
+- Build upload (targeting a specific endpoint, then "all"), duplicate-
+  version rejection, rollout-status bar, and widen-rollout -- all
+  confirmed working via the UI. (The specific "widening never resets an
+  already-`installed` endpoint back to `pending`" behavior is backed by
+  the backend logic's design, per the "PATCH /api/agent-builds/:id"
+  route -- it wasn't separately, explicitly re-verified as its own test
+  case during this pass, worth doing if that guarantee matters for the
+  demo.)
+- Notification channel creation (email + webhook), the "Send test"
+  button (confirmed real sends via Mailtrap, Gmail SMTP, and a live
+  Slack incoming webhook), alert routing, and the real end-to-end
+  trigger path (editing a policy -> a real email and a real Slack
+  message both arrived, no test button involved -- this is the one that
+  actually proves the realtime-subscription design, not just that a
+  channel can send) -- all confirmed working.
+- Desktop notifications: a real browser toast confirmed firing for a
+  live alert, admin/super_admin-only rendering confirmed, and the
+  browser-permission requirement confirmed as a real (not hypothetical)
+  point of friction during testing -- see its own section above.
+
+**Agent-side, real `dotnet build` + `dotnet run`** against the real
+manager: confirmed `Build succeeded`, and a live run produced the exact
+expected `verified OK` -> `Simulating install` -> `Simulated install ...
+complete` sequence against a real uploaded build. See the "Agent-side
+install" section above for the log excerpt.
+
+### Known limitations
+
+- The binary swap itself is simulated, not real, even though verification
+  and the rest of the pipeline are confirmed working -- `UpdateWorker`
+  never actually replaces its own running executable. A standalone
+  proof-of-concept demonstrating a real binary swap + rollback (kept
+  separate from the main service, per "Agent-side install" above) was
+  planned for this round but not built -- deliberately deferred due to
+  time, a scope decision made explicitly rather than a gap found during
+  testing. Worth building before relying on the real-swap mechanics for
+  anything beyond what's already confirmed (verification, staged
+  targeting, rollback *decision* logic -- all real; the file replacement
+  itself is not).
+- SMS delivery is explicitly deferred (needs a paid SMS provider) -- not
+  planned for this milestone at all, not just "not yet implemented."
+- Provider-specific Slack/Teams bot integrations are out of scope --
+  generic webhook only; Slack/Teams work by pointing their own
+  incoming-webhook URL at the generic webhook config (confirmed working
+  against a real Slack webhook).
+- `notification_channels.config` (which can include an SMTP password) is
+  stored as plaintext -- mitigated by admin+-only RLS read access and
+  service-role-only writes, not by encryption. Revisit before any real
+  production use.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime, agent health + remote commands)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime, agent health + remote commands, agent updates, notification channels)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -1313,9 +1634,11 @@ vendor/device ID, incident records for USB/file-copy/clipboard block events
 (those channels don't report violation events to the manager yet -- see
 section 9; print and browser-upload incidents exist as of that milestone),
 sensitive data
-discovery, alert delivery (email/SMS/Slack/Teams -- the in-console alert
-feed itself exists as of section 9), reports, agent auto-update,
-self-protection/tamper resistance, and integrations. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out
+discovery, self-protection/tamper resistance, and integrations.
+Agent auto-update's agent-side installer and the full notification-
+delivery pipeline (email/webhook sending; SMS is deferred beyond this
+milestone entirely, needing a paid provider) are designed but not yet
+implemented -- see "What's built vs. planned" in section 11. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out
 of scope for the user-management milestone specifically: user
 deletion/deactivation (Supabase Auth user deletion has more edge cases --
 follow-up), SSO/OAuth providers, session timeout policies, and audit
