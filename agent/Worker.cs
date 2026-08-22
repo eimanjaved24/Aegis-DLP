@@ -34,16 +34,91 @@ public class Worker : BackgroundService
         _healthCollector = healthCollector;
         _options = options;
     }
+    // Tamper-resistance startup check (spec M): distinguishes a sanctioned
+// restart_agent-triggered restart from an unauthorized "sc stop" that
+// Windows Service Recovery (configured with failureflag 1 -- see
+// install.ps1) silently brought back. See RemoteCommandWorker's
+// ExecuteRestartAgent for where the marker gets written.
+private async Task CheckForUnexpectedRestartAsync(string apiToken, CancellationToken ct)
+{
+    var markerPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "EndpointDLP", "expected-restart.marker");
+
+    if (File.Exists(markerPath))
+    {
+        try { File.Delete(markerPath); } catch { /* best-effort cleanup, not worth failing startup over */ }
+        _logger.LogInformation("Startup follows a remote restart_agent command -- expected, no tamper alert.");
+        return;
+    }
+
+    // A fresh OS boot also looks like "service just started with no
+    // marker" -- that's normal (the whole machine restarted, not just
+    // this service), not tampering. TickCount64 is milliseconds since
+    // the OS itself started; a small value means Windows only just came
+    // up, so treat anything under 3 minutes as "this is a boot, not a
+    // live restart" -- generous enough to cover a slow-booting VM
+    // without false-flagging normal startup as tampering.
+    var osUptime = TimeSpan.FromMilliseconds(Environment.TickCount64);
+    if (osUptime < TimeSpan.FromMinutes(3))
+    {
+        _logger.LogInformation("Startup follows an OS boot (uptime {Uptime}) -- normal, no tamper alert.", osUptime);
+        return;
+    }
+
+    _logger.LogWarning("[TAMPER] Service started with no expected-restart marker, and the OS has been up for {Uptime} -- looks like an unauthorized stop was recovered by Windows Service Recovery. Reporting to manager.", osUptime);
+
+    try
+    {
+        await _api.ReportTamperAttemptAsync(apiToken, ct);
+    }
+    catch (Exception ex)
+    {
+        _logger.LogWarning(ex, "[TAMPER] Failed to report tamper attempt to manager -- will not retry this event (transient, not worth queuing).");
+    }
+}
+
+// Tamper-resistance stop guard (spec M): BackgroundService.StopAsync
+// runs on any stop request, including "sc stop"/"net stop"/Stop-Service.
+// Windows Service Recovery (failureflag 1, see install.ps1) only fires
+// on a non-zero/crash exit -- a clean StopAsync always reports
+// SERVICE_STOPPED with exit 0, which recovery treats as success, not
+// failure, so an unauthorized "sc stop" was never being caught. Refuse
+// the clean path unless an authorized-stop marker is present (written
+// by uninstall.ps1 and by ExecuteRestartAgent's own stop-then-restart
+// path); otherwise force a crash-style exit so recovery kicks in and
+// CheckForUnexpectedRestartAsync reports the tamper attempt on the
+// restart that follows.
+private static string AuthorizedStopMarkerPath => Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    "EndpointDLP", "authorized-stop.marker");
+
+public override async Task StopAsync(CancellationToken cancellationToken)
+{
+    if (File.Exists(AuthorizedStopMarkerPath))
+    {
+        try { File.Delete(AuthorizedStopMarkerPath); } catch { /* best-effort */ }
+        _logger.LogInformation("Authorized stop marker present -- shutting down cleanly.");
+        await base.StopAsync(cancellationToken);
+        return;
+    }
+
+    _logger.LogWarning("[TAMPER] Stop requested with no authorized-stop marker -- refusing clean shutdown so Service Recovery restarts us.");
+    Environment.Exit(1);
+}
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        _logger.LogInformation(
-            "Endpoint DLP Agent starting. Manager URL: {ManagerUrl}",
-            _options.CurrentValue.ManagerBaseUrl);
+{
+    _logger.LogInformation(
+        "Endpoint DLP Agent starting. Manager URL: {ManagerUrl}",
+        _options.CurrentValue.ManagerBaseUrl);
 
-        var identity = await EnsureRegisteredAsync(stoppingToken);
+    var identity = await EnsureRegisteredAsync(stoppingToken);
 
-        var backoff = InitialBackoff;
+    // <-- ADD IT HERE, right after registration succeeds
+    await CheckForUnexpectedRestartAsync(identity.ApiToken, stoppingToken);
+
+    var backoff = InitialBackoff;
 
         while (!stoppingToken.IsCancellationRequested)
         {

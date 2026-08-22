@@ -56,6 +56,11 @@ public class AgentOptions
     public int BrowserUploadFlushIntervalSeconds { get; set; } = 20;
     public int BrowserUploadBatchSize { get; set; } = 200;
 
+    // Self-protection / secure comms (spec P): explicit, deliberate opt-out
+    // for the HTTPS requirement below. Defaults to false -- an operator has
+    // to consciously set this, it's never silently assumed.
+    public bool AllowInsecureHttp { get; set; } = false;
+
     // NO LONGER READ by BrowserUploadDetector -- was DnsQueryMonitor's
     // correlation window before that class was retired in favor of
     // BrowserAddressBarReader (see DnsQueryMonitor.cs's header). Left here

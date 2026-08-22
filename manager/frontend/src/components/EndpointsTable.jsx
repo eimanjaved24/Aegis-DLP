@@ -9,6 +9,7 @@ import { removeEndpoint, fetchEndpointsSyncStatus, issueCommand } from '../lib/a
 import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
+import UninstallTokenModal from './UninstallTokenModal';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
@@ -112,6 +113,7 @@ export default function EndpointsTable() {
   const [actionError, setActionError] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
   const [pendingCommandEndpointId, setPendingCommandEndpointId] = useState(null);
+  const [uninstallTokenEndpoint, setUninstallTokenEndpoint] = useState(null);
 
   useEffect(() => {
     const interval = setInterval(() => setClockTick((t) => t + 1), 5000);
@@ -330,6 +332,13 @@ export default function EndpointsTable() {
                       >
                         Remove
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setUninstallTokenEndpoint(endpoint)}
+                        className="text-amber-700 hover:text-amber-900"
+                      >
+                        Uninstall Token
+                      </button>
                       <div className="relative" data-command-menu>
                         <button
                           type="button"
@@ -374,6 +383,12 @@ export default function EndpointsTable() {
           endpoint={editingEndpoint}
           onClose={() => setEditingEndpoint(null)}
           onSaved={() => {}}
+        />
+      )}
+      {uninstallTokenEndpoint && (
+        <UninstallTokenModal
+          endpoint={uninstallTokenEndpoint}
+          onClose={() => setUninstallTokenEndpoint(null)}
         />
       )}
     </div>

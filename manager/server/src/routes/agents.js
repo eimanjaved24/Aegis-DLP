@@ -660,6 +660,98 @@ router.post('/commands/:id/ack', async (req, res) => {
   return res.status(200).json(data);
 });
 
+// POST /api/agents/uninstall-token/verify
+// Agent-facing, "Authorization: Bearer <token>". Called by uninstall.ps1
+// before it does anything destructive. Marks the token used_at on success
+// -- single-use, matching enrollment_codes' pattern -- so a leaked/reused
+// token can't authorize a second uninstall. Deliberately checks
+// endpoint_id match: a token issued for one machine must not work on a
+// different one, even if somehow presented with a different (still valid)
+// endpoint bearer token.
+router.post('/uninstall-token/verify', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { token } = req.body || {};
+  if (!token || typeof token !== 'string') {
+    return res.status(400).json({ error: 'token is required' });
+  }
+
+  const tokenHash = hashApiToken(token);
+
+  const { data: record, error } = await supabase
+    .from('uninstall_tokens')
+    .select('id, endpoint_id, expires_at, used_at')
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+
+  if (error) {
+    console.error('[uninstall-token] lookup failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!record || record.endpoint_id !== endpoint.id) {
+    return res.status(401).json({ error: 'invalid uninstall token for this endpoint' });
+  }
+  if (record.used_at) {
+    return res.status(409).json({ error: 'uninstall token has already been used' });
+  }
+  if (new Date(record.expires_at) < new Date()) {
+    return res.status(401).json({ error: 'uninstall token has expired' });
+  }
+
+  const { error: updateError } = await supabase
+    .from('uninstall_tokens')
+    .update({ used_at: new Date().toISOString() })
+    .eq('id', record.id);
+
+  if (updateError) {
+    console.error('[uninstall-token] mark-used failed:', updateError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true });
+});
+
+// POST /api/agents/tamper-alert
+// Agent-facing, "Authorization: Bearer <token>". Called by the agent
+// itself when it detects it was restarted without a matching expected-
+// restart marker (see Worker.cs) -- i.e. something stopped the service
+// (an intentional "sc stop", not a crash and not our own restart_agent
+// remote command) and Windows Service Recovery brought it back. Writes
+// straight to alerts, no incidents row (tamper detection isn't a DLP
+// policy violation in the same sense as USB/print/upload -- see
+// incidents.source's fixed check constraint, which this deliberately
+// does not touch).
+router.post('/tamper-alert', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { data: endpointRow, error: endpointError } = await supabase
+    .from('endpoints')
+    .select('hostname, display_name')
+    .eq('id', endpoint.id)
+    .maybeSingle();
+
+  if (endpointError) {
+    console.error('[tamper-alert] endpoint lookup failed:', endpointError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  const label = endpointRow?.display_name || endpointRow?.hostname || endpoint.id;
+  const { error } = await supabase.from('alerts').insert({
+    type: 'tamper_attempt',
+    message: `${label}: agent service restarted without an expected-restart marker -- possible unauthorized stop attempt.`,
+    severity: 'critical',
+  });
+
+  if (error) {
+    console.error('[tamper-alert] insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(201).json({ ok: true });
+});
+
 // Compares two MAJOR.MINOR.PATCH strings (already validated by
 // VERSION_RE server-side at upload -- see routes/agentBuilds.js). Returns
 // >0 if a is newer than b, matching Array.prototype.sort's convention so
@@ -697,13 +789,6 @@ router.get('/update-check', async (req, res) => {
     return res.status(400).json({ error: 'current_version query param is required and must look like MAJOR.MINOR.PATCH' });
   }
 
-  // Every build that could possibly apply to this endpoint: fleet-wide,
-  // targeted at this exact device, or targeted at its group. Filtering
-  // "and newer than current_version" happens below in JS rather than in
-  // this query since Postgres would need the three MAJOR/MINOR/PATCH
-  // parts as separate comparable columns to do it in SQL -- the fleet
-  // size this matters at (dozens of builds, not thousands) makes an
-  // extra migration just for that not worth it yet.
   let query = supabase.from('agent_builds').select('*').or(
     `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id})` +
       (endpoint.group_id ? `,and(target_type.eq.group,target_id.eq.${endpoint.group_id})` : '')
@@ -745,12 +830,6 @@ router.get('/update-check', async (req, res) => {
 // Agent-facing, "Authorization: Bearer <token>". Reports install
 // progress for one build -- 'downloading' / 'verifying' as it works
 // through the pipeline, then 'installed' or 'rolled_back'/'failed'.
-// Unlike POST /commands/:id/ack, this upserts rather than requiring the
-// row to already exist: an endpoint that joined a targeted group (or was
-// created) after the build's admin upload seeded rows for the
-// then-current fleet won't have a row yet, and update-check itself never
-// creates one (see above) -- so the first status report an agent makes
-// for a given build is what brings the row into existence.
 router.post('/updates/:buildId/status', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;

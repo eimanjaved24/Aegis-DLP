@@ -1275,18 +1275,32 @@ From the Endpoints page's Actions menu, admin/super_admin can issue a single-end
 - `collect_logs` -- zips the agent's local log file and reports a summary (path, size, line count) in the command's result. Not uploaded anywhere -- this version has no Storage bucket configured -- so retrieving the zip means pulling it directly off the endpoint by hand.
 - `refresh_policy` -- forces an immediate policy fetch/apply/ack, bypassing the normal poll interval and the resolved-hash-unchanged short-circuit. Reuses the exact same enforcement path the regular poll loop uses.
 - `lock_workstation` -- locks the endpoint's screen (Win32 `LockWorkStation()`).
-- `restart_agent` -- see "Known limitation" below before relying on this.
+- `restart_agent` -- see "How restart_agent survives its own process dying" below for the mechanism.
 - `restart_endpoint` / `shutdown_endpoint` -- reboots/shuts down the whole machine via `shutdown.exe` (5s delay). The console requires an explicit confirmation modal before either fires, given how disruptive they are -- enforced in the frontend only; the backend route (`POST /api/endpoints/:id/commands`) accepts any valid command_type from an admin+ caller regardless.
 
 Mechanism: the console call inserts a pending `remote_commands` row. The agent's `RemoteCommandWorker` polls `GET /api/agents/commands` on its own interval (`Agent:CommandPollIntervalSeconds`, default 30s -- separate from the policy/heartbeat loops, same "one loop's slowness never delays another" principle used throughout this agent), immediately POSTs an `acknowledged` ack to prove receipt before executing, then executes and POSTs a final `completed`/`failed` ack with a human-readable result. A command is only ever reported `completed` after the underlying action genuinely succeeded -- never optimistically -- same discipline as every enforcement channel elsewhere in this repo. Status/result update live on the Endpoints page (Last Command column) via Realtime.
 
-### Known limitation: restart_agent can report "completed" without the service actually coming back
+### How restart_agent survives its own process dying
 
-`ExecuteRestartAgent()` stops and restarts its own Windows Service (`EndpointDLPAgent`) from within its own process. In testing, this reliably stops the service, but the follow-up start does not reliably happen: the process hosting that code is torn down as part of stopping itself, so the code meant to start it again may never run. This reproduced even with SCM failure-recovery configured (`sc.exe failure ... actions= restart/...` and `sc.exe failureflag 1`) -- a clean/intentional service stop doesn't trigger Windows' crash-recovery path the way an actual crash would.
+`ExecuteRestartAgent()`'s first implementation stopped and restarted its own Windows Service (`EndpointDLPAgent`) from within its own process, and reliably failed to come back: the process hosting that code was torn down as part of stopping itself, so the code meant to start it again never ran -- and this held true even with Windows Service Recovery configured, since a clean/intentional stop doesn't trigger the SCM's crash-recovery path.
 
-Net effect: after a `restart_agent` command, manually verify the service came back (`Get-Service EndpointDLPAgent` should show `Running`) rather than trusting a `completed` result alone. If it's `Stopped`, start it manually: `sc.exe start EndpointDLPAgent`.
+The fix: rather than stopping/starting itself, `ExecuteRestartAgent()` launches a **detached helper process** (`cmd.exe`, via `Process.Start()` with `UseShellExecute = true`, which gives it no lifetime dependency on the agent process) that waits a few seconds, then runs `sc stop` and `sc start` against the service by name. Because the helper is a fully independent process, it survives the moment the agent service actually stops -- unlike code running inside the agent's own `Task.Run`, which dies along with it.
 
-Planned fix (not yet implemented): have the agent launch a small detached helper process before stopping itself -- e.g. a short-lived `cmd.exe /c timeout 3 && sc start EndpointDLPAgent` launched via `Process.Start()` with no parent-child lifetime tie -- so the restart survives the original process's death. This needs its own test pass and isn't in this branch.
+```csharp
+var psi = new ProcessStartInfo("cmd.exe")
+{
+    Arguments = $"/c timeout /t 3 /nobreak >nul && sc stop {serviceName} && timeout /t 2 /nobreak >nul && sc start {serviceName}",
+    UseShellExecute = true,
+    CreateNoWindow = true,
+    WindowStyle = ProcessWindowStyle.Hidden,
+};
+```
+
+One honest caveat remains, and is worth keeping in mind rather than treating this as a fully closed loop: the `completed` ack fires on the helper process **launching successfully**, not on the restart having actually finished -- there's still no way for the (about to be stopped) agent process to confirm the outcome of an action that happens after it's gone. In practice this is a much smaller gap than before: launching the helper is a fast, simple, low-failure operation (versus the previous version's entire stop+start sequence needing to succeed inside a process that was already tearing itself down), so a `completed` ack now reliably correlates with the restart actually happening -- confirmed via live VM testing (`Get-Service` showing `Running` with a fresh process start time matching when the command was issued).
+
+### A related fix: agent crashing under the Service Control Manager
+
+While testing the above, a separate, unrelated crash was found and fixed: `Program.cs` unconditionally called `Console.OutputEncoding = System.Text.Encoding.UTF8` on startup. Under the Service Control Manager there's no console handle at all, so this threw `IOException: The handle is invalid` and crashed the process before the host could even start -- which SCM reports as error 1053 ("service did not respond to the start or control request in a timely fashion"), since the process never got far enough to signal it had started. This affected every command type, not just `restart_agent` -- any fresh service install would have hit it. Fixed by guarding the call with the same `WindowsServiceHelpers.IsWindowsService()` check already used elsewhere in `Program.cs` for content-root resolution.
 
 ### Verifying it's working
 
@@ -1294,10 +1308,165 @@ Planned fix (not yet implemented): have the agent launch a small detached helper
 2. From the Endpoints page, click Actions on that row and fire `collect_logs`. Confirm the Last Command column shows pending -> acknowledged -> completed within a few seconds (agent poll interval, default 30s, plus execution time), and that hovering shows a result with a real zip path/size/line count.
 3. Repeat for `refresh_policy` and `lock_workstation` (the latter will lock your screen -- expected).
 4. On a disposable VM only: test `restart_endpoint` and `shutdown_endpoint`, confirming the confirmation modal fires first, and that the endpoint correctly shows Offline afterward (for shutdown) or comes back Online (for restart).
-5. Test `restart_agent`, then independently confirm via `Get-Service EndpointDLPAgent` on the endpoint whether it's actually Running -- do not rely on the console status alone, per the known limitation above.
+5. Test `restart_agent`; confirm `Get-Service EndpointDLPAgent` shows `Running` with a fresh process start time -- the fix has been verified to work reliably, but this is still worth confirming directly rather than trusting the console status blindly, same discipline as every other command here.
 6. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
 
-## 11. Automatic agent updates and notification system
+## 11. Self-protection (tamper resistance) and secure communications
+
+Two related hardenings from `feature/self-protection` (migration
+`0019_self_protection.sql`): making the agent resist casual/unauthorized
+removal, and auditing that agent-to-manager communication is actually
+secure rather than just claimed to be.
+
+### Threat model and what this does NOT guarantee
+
+This is deliberately scoped to the realistic threat: a non-admin user, or
+a compromised low-privilege process, trying to disable or remove the DLP
+agent to evade monitoring. It is **not** kernel-mode tamper protection.
+A local Administrator can always eventually defeat every control below --
+stop the service after first restoring failure-action config, delete the
+ACL'd data directory after retaking ownership, or simply uninstall
+Windows itself. Closing that gap needs a kernel-mode driver or an
+EDR-style protected-process mechanism, both explicitly out of scope for
+this milestone. Every mechanism here raises the bar against a casual or
+unprivileged attempt; none of it is a promise against a determined local
+admin, and the console/README should never be read as claiming otherwise.
+
+### Service failure-action recovery
+
+`install.ps1` configures Windows Service Recovery on `EndpointDLPAgent`
+with `sc.exe failure ... actions= restart/5000` and, critically,
+`sc.exe failureflag $ServiceName 1`. By default Windows recovery actions
+only fire on a genuine crash; `failureflag 1` broadens that to fire on
+*any* stop, including an intentional `sc stop`/`Stop-Service` -- the
+actual attack this defends against.
+
+That flag alone isn't sufficient, though: a .NET Worker Service's normal
+`StopAsync` reports a clean `SERVICE_STOPPED` with exit code 0 on any
+stop request, which the SCM treats as a successful stop, not a failure --
+so `failureflag 1` never actually triggered on a plain `Stop-Service` in
+testing. The fix is in `Worker.cs`: `StopAsync` is overridden to check
+for an `authorized-stop.marker` file in `%ProgramData%\EndpointDLP`. If
+present, it's deleted and the shutdown proceeds normally. If absent, the
+stop is refused via `Environment.Exit(1)` -- a crash-style exit that the
+SCM does treat as a failure, so Service Recovery actually restarts the
+service. Two callers are expected to stop the service on purpose, and
+both write the marker first: `uninstall.ps1` (after verifying its
+uninstall token) and `RemoteCommandWorker.ExecuteRestartAgent`'s detached
+helper (before its own `sc stop`).
+
+### ACL lockdown on %ProgramData%\EndpointDLP
+
+`install.ps1` strips inherited permissions on the agent's data directory
+(config/token/policy cache/logs) and grants full control only to SYSTEM
+and local Administrators; everyone else gets read+execute, so logs stay
+inspectable but nothing is writable or deletable by a non-admin user.
+This protects against, for example, a non-admin deleting `policy.json`
+to force the agent to lose its cached enforcement state, or reading
+`config.json` to steal the endpoint's API token.
+
+### Uninstall-token mechanism (uninstall_tokens)
+
+`uninstall.ps1` now requires a per-endpoint, single-use, 1-hour-expiry
+token generated by an admin from the console's Endpoints page --
+modeled on CrowdStrike Falcon's maintenance-token pattern: cloud-
+verified against the manager rather than a static offline secret
+embedded in the script, which would just be a value to extract and
+replay. `POST /api/endpoints/:id/uninstall-token` (admin/super_admin
+only) generates the token, stores only its hash, and returns the
+plaintext exactly once. `POST /api/agents/uninstall-token/verify`
+authenticates as the calling endpoint (via its own existing agent API
+token) and confirms the presented token was issued for that specific
+machine, not just that it's valid text.
+
+Going beyond the reference pattern: an alert fires on token
+**generation**, not only on use. CrowdStrike's own flow is silent until
+someone checks the console, meaning a single compromised or careless
+admin account could quietly generate and use a token unnoticed. Here,
+every other admin sees "an uninstall token was generated for
+`<endpoint>`" in the Alert Center in near real time, before the uninstall
+even runs.
+
+Once verified, `uninstall.ps1` explicitly disables failure-action
+recovery (`sc.exe failure ... reset= 0 actions=` and `failureflag 0`)
+and writes the authorized-stop marker before stopping the service --
+otherwise the very protection above would fight the authorized removal
+it was never meant to block. It also unconditionally unblocks USB mass
+storage before touching the service, so an uninstalled agent never
+leaves a machine with USB storage disabled and nothing managing it.
+
+### Tamper-attempt alerting
+
+`Worker.cs`'s `CheckForUnexpectedRestartAsync` runs at every startup and
+distinguishes three cases using an `expected-restart.marker` file (written
+by `ExecuteRestartAgent` before its helper stops the service) plus OS
+uptime:
+
+- **Marker present** -- a sanctioned `restart_agent` remote command.
+  Expected, no alert.
+- **No marker, OS uptime under 3 minutes** -- the whole machine just
+  rebooted, not just this service. Expected, no alert.
+- **No marker, OS uptime over 3 minutes** -- the service came back with
+  no sanctioned reason and the OS didn't just boot. This is exactly what
+  happens when Service Recovery brings the service back after an
+  unauthorized stop was refused by the `StopAsync` guard above. Reported
+  to the manager via `POST /api/agents/tamper-alert`, which writes
+  directly to `alerts` (severity `critical`) -- not to `incidents`, since
+  tamper detection isn't a DLP policy violation in the same sense as
+  USB/print/upload events.
+
+### Secure communications audit
+
+Conducted against the agent's actual HTTP client code and the manager's
+routes, not assumed:
+
+- **HTTPS enforcement**: real, not just a warning. `Program.cs` checks
+  the actual configured `ManagerUrl` scheme at startup and throws unless
+  it's HTTPS, loopback (localhost, for local dev), or the operator has
+  explicitly passed `--Agent:AllowInsecureHttp=true` (surfaced as
+  `-AllowInsecureHttp` in `install.ps1`, with an explicit on-screen
+  warning that the bearer token will travel in cleartext). This is a
+  deliberate lab/testing escape hatch, never intended for production
+  use against an HTTP manager.
+- **Certificate validation**: untouched, default .NET validation.
+  Grepped the full codebase for `ServerCertificateValidationCallback`,
+  `ServicePointManager`, and common bypass patterns
+  (`TrustAllCerts`/`InsecureSkipVerify`) -- none found. The agent's
+  `HttpClient` is registered via plain
+  `builder.Services.AddHttpClient<ManagerApiClient>()` with no custom
+  `HttpMessageHandler` attached, so no cert-pinning-removal or bypass
+  exists anywhere in the request pipeline. This also means there's no
+  certificate pinning either -- standard validation only, worth stating
+  plainly rather than implying something stronger than it is.
+- **Plaintext token logging**: none found. Grepped for every log call
+  referencing a token; the only match is a 401-rejection notice in
+  `Worker.cs` ("Manager rejected our API token (401). Re-registering."),
+  which reports the *event*, never the token value itself.
+
+### Verifying it's working
+
+1. Install the agent on a test VM and confirm `sc.exe qfailureflag
+   EndpointDLPAgent` reports `TRUE`.
+2. With the service `Running`, run `Stop-Service -Name EndpointDLPAgent`
+   directly (simulating an unauthorized stop, no token involved).
+   Confirm the service returns to `Running` on its own within ~10
+   seconds, and that a `tamper_attempt` alert (severity critical)
+   appears in the console's Alert Center.
+3. Generate an uninstall token from the Endpoints page. Confirm an
+   `uninstall_token_generated` alert (severity warning) appears
+   immediately, before the token is ever used.
+4. Run `uninstall.ps1` with that token. Confirm it verifies, the service
+   is actually removed (`Get-Service` errors, service no longer in
+   `sc.exe query`), USB storage remains/becomes unblocked, and **no**
+   `tamper_attempt` alert fires for this stop (it was authorized).
+5. Reinstall, then trigger `restart_agent` from the console. Confirm the
+   service restarts cleanly and, again, **no** `tamper_attempt` alert
+   fires.
+6. Confirm `%ProgramData%\EndpointDLP` is inaccessible for write/delete
+   from a non-admin account (`icacls` should show only SYSTEM and
+   Administrators with full control).
+
+## 12. Automatic agent updates and notification system
 
 Two independent additions, spec sections Q (agent auto-update) and O
 (notifications), migrations `0016_agent_updates.sql` and
@@ -1349,10 +1518,10 @@ hand back its own key.
 
 Generate the signing keypair once per deployment, not once per team
 member (see "Setup" below):
-
 ```
 node manager/server/scripts/generate-update-signing-key.js
 ```
+
 
 ### Staged rollout targeting
 
@@ -1622,6 +1791,7 @@ manager/
 agent/        .NET 8 Worker Service, talks only to the Express API
 ```
 
+
 ## Out of scope for this milestone
 
 Enforcement for any channel other than USB mass storage, USB file-copy by
@@ -1633,12 +1803,13 @@ blocking, is covered by the milestone below), device allowlisting by
 vendor/device ID, incident records for USB/file-copy/clipboard block events
 (those channels don't report violation events to the manager yet -- see
 section 9; print and browser-upload incidents exist as of that milestone),
-sensitive data
-discovery, self-protection/tamper resistance, and integrations.
-Agent auto-update's agent-side installer and the full notification-
-delivery pipeline (email/webhook sending; SMS is deferred beyond this
-milestone entirely, needing a paid provider) are designed but not yet
-implemented -- see "What's built vs. planned" in section 11. A reliable restart_agent implementation (see "Known limitation" in section 10) is also a follow-up, not complete in this version. Also explicitly out
+sensitive data discovery and reports. Self-protection/tamper resistance is
+implemented as of section 11; agent auto-update and the notification-
+delivery pipeline are implemented as of section 12, with the real binary-
+swap mechanics and SMS delivery explicitly deferred -- see section 12's
+"Known limitations." A reliable restart_agent implementation (see "Known
+limitation" in section 10) is also a follow-up, not complete in this
+version. Also explicitly out
 of scope for the user-management milestone specifically: user
 deletion/deactivation (Supabase Auth user deletion has more edge cases --
 follow-up), SSO/OAuth providers, session timeout policies, and audit

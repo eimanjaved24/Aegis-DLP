@@ -155,5 +155,82 @@ router.post('/endpoints/:id/commands', requireRole(['admin', 'super_admin']), as
 
   return res.status(201).json(data);
 });
+const crypto = require('crypto');
+const { hashApiToken } = require('../lib/token'); // reuse the existing sha256 helper, same hashing as agent API tokens
+
+// POST /api/endpoints/:id/uninstall-token
+// admin/super_admin only. Generates a single-use, 1-hour token an admin
+// hands to whoever is running uninstall.ps1 on that specific endpoint --
+// modeled on CrowdStrike Falcon's maintenance-token pattern (cloud-
+// verified, single-use, per-host, generated on demand rather than a
+// static shared password). The plaintext token is returned exactly once,
+// here, and never again -- only its hash is stored, same discipline as
+// endpoint API tokens (see routes/agents.js register).
+//
+// Writes an alert immediately on generation (not just when the token is
+// used) -- so every other admin sees "an uninstall was authorized for
+// <endpoint>" in near real time, before the uninstall even happens. This
+// is deliberately stronger than the reference implementation this is
+// modeled on: CrowdStrike's own token flow is silent until someone
+// checks the console, which means a single compromised or careless admin
+// account could quietly generate and use a token with no one else aware
+// until after the fact. Surfacing generation itself closes that gap.
+router.post('/endpoints/:id/uninstall-token', requireRole(['admin', 'super_admin']), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) {
+    return res.status(400).json({ error: 'invalid endpoint id' });
+  }
+
+  const { data: endpoint, error: endpointError } = await supabase
+    .from('endpoints')
+    .select('id, hostname, display_name')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (endpointError) {
+    console.error('[endpoints] uninstall-token target lookup failed:', endpointError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!endpoint) {
+    return res.status(404).json({ error: 'endpoint not found' });
+  }
+
+  const token = crypto.randomBytes(24).toString('base64url');
+  const tokenHash = hashApiToken(token);
+
+  const { data, error } = await supabase
+    .from('uninstall_tokens')
+    .insert({
+      endpoint_id: id,
+      token_hash: tokenHash,
+      requested_by: req.user.id,
+    })
+    .select('id, expires_at')
+    .single();
+
+  if (error) {
+    console.error('[endpoints] uninstall-token create failed:', error.message);
+    return res.status(500).json({ error: 'failed to create uninstall token' });
+  }
+
+  // Best-effort, same reasoning as endpoint_health upsert failures
+  // elsewhere in this codebase -- the token itself is the thing that
+  // must succeed; a failed alert write shouldn't block issuing it, just
+  // get logged so it's not silently missed.
+  const label = endpoint.display_name || endpoint.hostname;
+  const { error: alertError } = await supabase.from('alerts').insert({
+    type: 'uninstall_token_generated',
+    message: `Uninstall token generated for ${label} by ${req.user.email || req.user.id}. Expires ${data.expires_at}.`,
+    severity: 'warning',
+  });
+  if (alertError) {
+    console.error('[endpoints] uninstall-token alert write failed:', alertError.message);
+  }
+
+  return res.status(201).json({
+    token, // plaintext -- shown once, never retrievable again
+    expires_at: data.expires_at,
+  });
+});
 
 module.exports = router;

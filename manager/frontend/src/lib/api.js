@@ -203,6 +203,15 @@ export function fetchReport(type, filters = {}) {
   }
   return request(`/api/reports/${type}?${params.toString()}`);
 }
+// Self-protection (spec M) -- generates a single-use, 1-hour uninstall
+// token scoped to one endpoint (see routes/endpoints.js POST
+// /:id/uninstall-token). Plaintext token is returned exactly once here;
+// the caller must copy/hand it off immediately, same as enrollment codes.
+export function generateUninstallToken(endpointId) {
+  return request(`/api/endpoints/${endpointId}/uninstall-token`, {
+    method: 'POST',
+  });
+}
 
 // Downloads a report export (CSV/PDF/XLSX) and saves it via the browser.
 // Can't reuse request() above -- a successful response here is a raw
@@ -230,7 +239,7 @@ export async function downloadReportExport(type, format, filters = {}) {
   const disposition = res.headers.get('Content-Disposition') || '';
   const match = disposition.match(/filename="?([^"]+)"?/);
   const filename = match ? match[1] : `${type}-report.${format}`;
-
+  
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
