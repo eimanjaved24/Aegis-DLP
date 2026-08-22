@@ -14,6 +14,11 @@
     <RootNamespace>EndpointDlp.Agent</RootNamespace>
     <AssemblyName>EndpointDlp.Agent</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- This agent's real, compiled version — see UpdateWorker.BuildVersion,
+         which mirrors this by hand (no CI version-bumping in this project
+         yet; bump both together at each real release). Format matches the
+         server's VERSION_RE (routes/agentBuilds.js): MAJOR.MINOR.PATCH only. -->
+    <Version>1.0.0</Version>
     <!-- UseWPF pulls in UIAutomationClient/UIAutomationTypes, which is where
          System.Windows.Automation lives, needed by
          Services/FileDialogWatcher.cs and Services/BrowserAddressBarReader.cs
@@ -37,6 +42,18 @@
     <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
     <PackageReference Include="System.Management" Version="8.0.0" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+    <!-- .NET's built-in System.Security.Cryptography has no Ed25519 support
+         as of net8.0 (ECDsa covers P-256/P-384/P-521, not the Edwards
+         curve Ed25519 uses) — needed to verify agent-update signatures
+         against the server's Ed25519 key (see lib/updateSigning.js,
+         UpdateWorker.VerifyBuild). Chose the official BouncyCastle.Cryptography
+         package over NSec.Cryptography specifically because it's pure
+         managed C# with no native libsodium binary to bundle per-platform
+         for `dotnet publish` — simpler deployment for a single Windows
+         Worker Service. VERSION NOT VERIFIED: this sandbox has no access
+         to nuget.org (see the static verification report), confirm this
+         is still current stable before your first real build. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
     <!-- Consumes the built-in Microsoft-Windows-DNS-Client ETW provider in
          Services/DnsQueryMonitor.cs. NOTE: DnsQueryMonitor is RETIRED (see
          that file's header),BrowserUploadDetector no longer uses it,

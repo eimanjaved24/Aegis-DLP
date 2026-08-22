@@ -6,6 +6,23 @@ public class AgentOptions
 
     public int CommandPollIntervalSeconds { get; set; } = 30;
 
+    // Separate from every other poll loop -- default daily, per the round3
+    // spec's "periodic update-check (e.g. daily, separate from
+    // policy/heartbeat polling)". Clamped to a 300s floor in
+    // UpdateWorker.ExecuteAsync so a misconfigured low value can't turn
+    // this into a de-facto continuous poll.
+    public int UpdateCheckIntervalSeconds { get; set; } = 86400;
+
+    // The Ed25519 public key (SPKI PEM, "-----BEGIN PUBLIC KEY-----...")
+    // this agent trusts for verifying update signatures -- see
+    // UpdateWorker.VerifyBuild. Baked in via config rather than fetched
+    // from the manager at runtime: an agent that asked the server which
+    // key to trust would have no real trust boundary, since a compromised
+    // server could just hand back its own key. Empty by default; until
+    // this is set, UpdateWorker refuses every update rather than skipping
+    // verification.
+    public string UpdatePublicKeyPem { get; set; } = "";
+
     public int HeartbeatIntervalSeconds { get; set; } = 30;
 
     // Separate from the heartbeat interval on purpose -- a slow/failing

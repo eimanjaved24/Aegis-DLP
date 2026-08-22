@@ -78,6 +78,7 @@ builder.Services.AddSingleton<PolicyWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 builder.Services.AddHostedService<FileActivityWatcher>();
 builder.Services.AddHostedService<BrowserUploadDetector>();
+builder.Services.AddHostedService<UpdateWorker>();
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

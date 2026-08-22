@@ -146,4 +146,44 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
         using var response = await _http.SendAsync(message, ct);
         response.EnsureSuccessStatusCode();
     }
+
+    public async Task<UpdateCheckResponse> CheckForUpdateAsync(string apiToken, string currentVersion, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"{BaseUrl}/api/agents/update-check?current_version={Uri.EscapeDataString(currentVersion)}");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<UpdateCheckResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty update-check response.");
+    }
+
+    // The download_url is a Supabase Storage signed URL, not a manager
+    // endpoint -- absolute, already carries its own short-lived auth in
+    // the query string, and needs no Bearer header. Safe to send through
+    // this same HttpClient since it's never given a BaseAddress (every
+    // other method here builds its own full "{BaseUrl}/..." URL for the
+    // same reason).
+    public async Task<byte[]> DownloadBuildAsync(string downloadUrl, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(downloadUrl, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task ReportUpdateStatusAsync(string apiToken, string buildId, UpdateStatusRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/updates/{buildId}/status")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+    }
 }
+

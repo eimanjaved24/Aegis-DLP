@@ -13,7 +13,9 @@ import FileActivityPage from './components/FileActivityPage';
 import BrowserActivityPage from './components/BrowserActivityPage';
 import IncidentsPage from './components/IncidentsPage';
 import AlertCenter from './components/AlertCenter';
+import DesktopNotifier from './components/DesktopNotifier';
 import ReportsPage from './components/ReportsPage';
+import NotificationsPage from './components/NotificationsPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 // The Incidents page reads through GET/PATCH /api/incidents, which are
@@ -24,6 +26,13 @@ const INCIDENTS_ROLES = new Set(['admin', 'super_admin']);
 // admin/auditor/super_admin (see routes/reports.js REPORT_ROLES) -- keep
 // this set in sync with that.
 const REPORTS_ROLES = new Set(['admin', 'auditor', 'super_admin']);
+// Gates routes/notificationSettings.js (all but desktop-types),
+// routes/agentBuilds.js (both admin+ only), and DesktopNotifier's
+// rendering below (desktop toasts are an admin/super_admin-only
+// concern, same boundary as everything else notification-related --
+// AlertCenter itself stays visible to every role on purpose, only the
+// toast side effect is restricted). Keep in sync with those.
+const NOTIFICATIONS_ROLES = new Set(['admin', 'super_admin']);
 
 function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
@@ -62,6 +71,7 @@ function AppShell() {
     { id: 'browser-activity', label: 'Browser Activity' },
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
+    ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
     ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
     { id: 'security', label: 'Security' },
@@ -86,6 +96,7 @@ function AppShell() {
               </button>
             ))}
             <AlertCenter />
+            {NOTIFICATIONS_ROLES.has(role) && <DesktopNotifier />}
             <button
               type="button"
               onClick={signOut}
@@ -102,6 +113,7 @@ function AppShell() {
         {tab === 'browser-activity' && <BrowserActivityPage />}
         {tab === 'incidents' && <IncidentsPage />}
         {tab === 'reports' && <ReportsPage />}
+        {tab === 'notifications' && <NotificationsPage />}
         {tab === 'login-history' && <LoginHistoryPage />}
         {tab === 'users' && <UsersPage />}
         {tab === 'security' && <MfaSettingsPage />}
