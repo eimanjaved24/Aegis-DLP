@@ -17,7 +17,10 @@ const browserUploadEventsRouter = require('./routes/browserUploadEvents');
 const incidentsRouter = require('./routes/incidents');
 const alertsRouter = require('./routes/alerts');
 const reportsRouter = require('./routes/reports');
+const agentBuildsRouter = require('./routes/agentBuilds');
+const notificationSettingsRouter = require('./routes/notificationSettings');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
+const { startNotifier } = require('./lib/notifier');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -55,6 +58,8 @@ app.use('/api', browserUploadEventsRouter);
 app.use('/api', incidentsRouter);
 app.use('/api', alertsRouter);
 app.use('/api', reportsRouter);
+app.use('/api', agentBuildsRouter);
+app.use('/api', notificationSettingsRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });
@@ -69,4 +74,5 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`Endpoint DLP manager API listening on port ${PORT}`);
   startOfflineSweeper();
+  startNotifier();
 });

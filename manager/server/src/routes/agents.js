@@ -660,4 +660,135 @@ router.post('/commands/:id/ack', async (req, res) => {
   return res.status(200).json(data);
 });
 
+// Compares two MAJOR.MINOR.PATCH strings (already validated by
+// VERSION_RE server-side at upload -- see routes/agentBuilds.js). Returns
+// >0 if a is newer than b, matching Array.prototype.sort's convention so
+// it doubles as a sort comparator below. Plain numeric part-by-part
+// comparison rather than a semver library, since the version format this
+// schema accepts is deliberately locked down to exactly three numeric
+// parts (see agentBuilds.js's VERSION_RE) -- no pre-release/build-
+// metadata suffixes to worry about.
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+const VALID_UPDATE_STATUSES = new Set(['downloading', 'verifying', 'installed', 'failed', 'rolled_back']);
+const UPDATE_DOWNLOAD_URL_TTL_SECONDS = 300;
+
+// GET /api/agents/update-check?current_version=1.1.0
+// Agent-facing, "Authorization: Bearer <token>". Read-only, same
+// "doesn't mark anything" discipline as GET /commands above -- this just
+// answers "what's the newest build that targets me and beats my current
+// version", it doesn't touch agent_update_status. That table only gets
+// written by POST /updates/:buildId/status below, so an agent that polls
+// here but never proceeds to actually update leaves no dangling
+// in-progress row behind.
+router.get('/update-check', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const currentVersion = String(req.query.current_version || '').trim();
+  if (!/^\d+\.\d+\.\d+$/.test(currentVersion)) {
+    return res.status(400).json({ error: 'current_version query param is required and must look like MAJOR.MINOR.PATCH' });
+  }
+
+  // Every build that could possibly apply to this endpoint: fleet-wide,
+  // targeted at this exact device, or targeted at its group. Filtering
+  // "and newer than current_version" happens below in JS rather than in
+  // this query since Postgres would need the three MAJOR/MINOR/PATCH
+  // parts as separate comparable columns to do it in SQL -- the fleet
+  // size this matters at (dozens of builds, not thousands) makes an
+  // extra migration just for that not worth it yet.
+  let query = supabase.from('agent_builds').select('*').or(
+    `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id})` +
+      (endpoint.group_id ? `,and(target_type.eq.group,target_id.eq.${endpoint.group_id})` : '')
+  );
+
+  const { data: candidates, error } = await query;
+  if (error) {
+    console.error('[update-check] candidate fetch failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  const newer = (candidates || []).filter((b) => compareVersions(b.version, currentVersion) > 0);
+  if (newer.length === 0) {
+    return res.status(200).json({ update_available: false });
+  }
+
+  newer.sort((x, y) => compareVersions(x.version, y.version));
+  const build = newer[newer.length - 1];
+
+  const { data: signed, error: signError } = await supabase.storage
+    .from(build.storage_bucket)
+    .createSignedUrl(build.storage_path, UPDATE_DOWNLOAD_URL_TTL_SECONDS);
+  if (signError) {
+    console.error('[update-check] failed to sign download url:', signError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({
+    update_available: true,
+    build_id: build.id,
+    version: build.version,
+    sha256_hash: build.sha256_hash,
+    signature: build.signature,
+    download_url: signed.signedUrl,
+  });
+});
+
+// POST /api/agents/updates/:buildId/status
+// Agent-facing, "Authorization: Bearer <token>". Reports install
+// progress for one build -- 'downloading' / 'verifying' as it works
+// through the pipeline, then 'installed' or 'rolled_back'/'failed'.
+// Unlike POST /commands/:id/ack, this upserts rather than requiring the
+// row to already exist: an endpoint that joined a targeted group (or was
+// created) after the build's admin upload seeded rows for the
+// then-current fleet won't have a row yet, and update-check itself never
+// creates one (see above) -- so the first status report an agent makes
+// for a given build is what brings the row into existence.
+router.post('/updates/:buildId/status', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { buildId } = req.params;
+  if (!UUID_RE.test(buildId)) {
+    return res.status(400).json({ error: 'invalid build id' });
+  }
+
+  const { status, error_message: errorMessage } = req.body || {};
+  if (!status || !VALID_UPDATE_STATUSES.has(status)) {
+    return res.status(400).json({ error: `status must be one of: ${[...VALID_UPDATE_STATUSES].join(', ')}` });
+  }
+  if (errorMessage !== undefined && errorMessage !== null && typeof errorMessage !== 'string') {
+    return res.status(400).json({ error: 'error_message must be a string or null' });
+  }
+
+  const { data, error } = await supabase
+    .from('agent_update_status')
+    .upsert(
+      {
+        build_id: buildId,
+        endpoint_id: endpoint.id,
+        status,
+        error_message: errorMessage ?? null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'build_id,endpoint_id' }
+    )
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    console.error('[updates] status upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json(data);
+});
+
 module.exports = router;

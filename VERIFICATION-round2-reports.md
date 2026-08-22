@@ -18,6 +18,7 @@ run through Vite. Nothing below claims otherwise. What *could* be
 verified without network access was verified for real, not assumed --
 see the breakdown.
 
+
 ## Summary
 
 | Area | Status |
