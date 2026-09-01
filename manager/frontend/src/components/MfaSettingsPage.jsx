@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
 import { useAuth } from '../hooks/useAuth';
+import { friendlyAuthError } from '../lib/authErrors';
 
 // Used two ways: as a normal settings page (mandatory=false, reachable from
 // nav, can navigate away any time) and as a blocking gate App.jsx renders
@@ -32,7 +33,7 @@ export default function MfaSettingsPage({ mandatory = false, onDone }) {
     setError(null);
     const { data, error: enrollError } = await supabase.auth.mfa.enroll({ factorType: 'totp' });
     if (enrollError) {
-      setError(enrollError.message);
+      setError(friendlyAuthError(enrollError));
       return;
     }
     setEnrolling({ factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret });
@@ -54,7 +55,7 @@ export default function MfaSettingsPage({ mandatory = false, onDone }) {
       await refresh();
       if (mandatory && onDone) onDone();
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -67,7 +68,7 @@ export default function MfaSettingsPage({ mandatory = false, onDone }) {
       factorId: enrolledFactor.id,
     });
     if (unenrollError) {
-      setError(unenrollError.message);
+      setError(friendlyAuthError(unenrollError));
       return;
     }
     await loadFactors();

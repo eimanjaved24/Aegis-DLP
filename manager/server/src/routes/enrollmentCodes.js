@@ -2,6 +2,7 @@ const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { generateEnrollmentCode } = require('../lib/token');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -24,6 +25,17 @@ router.post('/enrollment-codes', async (req, res) => {
       .single();
 
     if (!error) {
+      // The generated code itself is the target (enrollment_codes has no
+      // returned row id) -- a single-use, 24h-expiry secret only ever
+      // shown to the admin who generated it, so recording it in the
+      // audit trail is useful and safe for admin/auditor reviewers.
+      await logAuditAction(req, {
+        action: 'enrollment_code.generate',
+        targetType: 'enrollment_code',
+        targetId: data.code,
+        newValue: data,
+      });
+
       return res.status(201).json(data);
     }
     if (error.code !== '23505') {

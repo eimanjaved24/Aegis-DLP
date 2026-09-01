@@ -772,6 +772,33 @@ function compareVersions(a, b) {
 const VALID_UPDATE_STATUSES = new Set(['downloading', 'verifying', 'installed', 'failed', 'rolled_back']);
 const UPDATE_DOWNLOAD_URL_TTL_SECONDS = 300;
 
+// Builds the PostgREST .or() filter for the update-check candidate query.
+// endpoint.id and endpoint.group_id come from the endpoints table and are
+// expected to be UUIDs, but .or() takes a raw filter string that the
+// Supabase client passes to PostgREST with no value escaping -- so any
+// PostgREST-special characters (,) !&|*.:) in an interpolated id could break
+// out of its `target_id.eq.<value>` clause and alter the query. We therefore
+// validate every id against UUID_RE before interpolating: a valid UUID is
+// hex digits and hyphens only, none of which are filter-special, so embedding
+// a validated UUID is safe. Returns the filter string, or null if any present
+// id fails validation (the route treats that as a 500 -- a non-UUID primary
+// key is a data-integrity error, not something to silently broaden around).
+function buildUpdateCheckFilter(endpoint) {
+  if (!endpoint || !UUID_RE.test(endpoint.id)) {
+    return null;
+  }
+  if (endpoint.group_id) {
+    if (!UUID_RE.test(endpoint.group_id)) {
+      return null;
+    }
+    return (
+      `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id}),` +
+      `and(target_type.eq.group,target_id.eq.${endpoint.group_id})`
+    );
+  }
+  return `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id})`;
+}
+
 // GET /api/agents/update-check?current_version=1.1.0
 // Agent-facing, "Authorization: Bearer <token>". Read-only, same
 // "doesn't mark anything" discipline as GET /commands above -- this just
@@ -789,10 +816,13 @@ router.get('/update-check', async (req, res) => {
     return res.status(400).json({ error: 'current_version query param is required and must look like MAJOR.MINOR.PATCH' });
   }
 
-  let query = supabase.from('agent_builds').select('*').or(
-    `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id})` +
-      (endpoint.group_id ? `,and(target_type.eq.group,target_id.eq.${endpoint.group_id})` : '')
-  );
+  const filter = buildUpdateCheckFilter(endpoint);
+  if (!filter) {
+    console.error('[update-check] endpoint id/group_id failed UUID validation -- refusing to build filter.');
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  let query = supabase.from('agent_builds').select('*').or(filter);
 
   const { data: candidates, error } = await query;
   if (error) {
@@ -870,4 +900,4 @@ router.post('/updates/:buildId/status', async (req, res) => {
   return res.status(200).json(data);
 });
 
-module.exports = router;
+module.exports = { router, buildUpdateCheckFilter };

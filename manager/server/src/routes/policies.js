@@ -3,6 +3,7 @@ const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
 const { createAlert } = require('../lib/alerts');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -199,6 +200,13 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     severity: 'info',
   });
 
+  await logAuditAction(req, {
+    action: 'policy.create',
+    targetType: 'policy',
+    targetId: data.id,
+    newValue: data,
+  });
+
   return res.status(201).json(data);
 });
 
@@ -243,6 +251,11 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     update.excluded_group_id = excludedGroupId || null;
   }
 
+  // Snapshot the pre-update row so the audit trail can diff it against
+  // the new state (policies are the most complex object here -- the full
+  // old/new row snapshots are what make the console's diff view useful).
+  const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
+
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();
 
   if (error) {
@@ -259,6 +272,14 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     severity: 'info',
   });
 
+  await logAuditAction(req, {
+    action: 'policy.update',
+    targetType: 'policy',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
+
   return res.json(data);
 });
 
@@ -270,6 +291,10 @@ router.delete('/policies/:id', requireRole(['admin', 'super_admin']), async (req
     return res.status(400).json({ error: 'invalid policy id' });
   }
 
+  // Snapshot the row being removed so the audit trail shows the full
+  // policy that was deleted (newValue is null for deletes).
+  const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
+
   const { data, error } = await supabase.from('policies').delete().eq('id', id).select('id').maybeSingle();
 
   if (error) {
@@ -279,6 +304,13 @@ router.delete('/policies/:id', requireRole(['admin', 'super_admin']), async (req
   if (!data) {
     return res.status(404).json({ error: 'policy not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'policy.delete',
+    targetType: 'policy',
+    targetId: id,
+    oldValue: before || null,
+  });
 
   return res.status(204).end();
 });

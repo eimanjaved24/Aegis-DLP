@@ -1,6 +1,7 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -30,6 +31,13 @@ router.post('/groups', async (req, res) => {
     return res.status(500).json({ error: 'failed to create group' });
   }
 
+  await logAuditAction(req, {
+    action: 'group.create',
+    targetType: 'group',
+    targetId: data.id,
+    newValue: data,
+  });
+
   return res.status(201).json(data);
 });
 
@@ -44,6 +52,9 @@ router.patch('/groups/:id', async (req, res) => {
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'name is required' });
   }
+
+  // Snapshot the pre-rename row so the audit trail can show the old name.
+  const { data: before } = await supabase.from('endpoint_groups').select('id, name').eq('id', id).maybeSingle();
 
   const { data, error } = await supabase
     .from('endpoint_groups')
@@ -63,6 +74,14 @@ router.patch('/groups/:id', async (req, res) => {
     return res.status(404).json({ error: 'group not found' });
   }
 
+  await logAuditAction(req, {
+    action: 'group.rename',
+    targetType: 'group',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
+
   return res.json(data);
 });
 
@@ -74,6 +93,10 @@ router.delete('/groups/:id', async (req, res) => {
   if (!UUID_RE.test(id)) {
     return res.status(400).json({ error: 'invalid group id' });
   }
+
+  // Snapshot the row being removed so the audit trail shows the group's
+  // name (newValue is null for deletes).
+  const { data: before } = await supabase.from('endpoint_groups').select('id, name').eq('id', id).maybeSingle();
 
   const { data, error } = await supabase
     .from('endpoint_groups')
@@ -89,6 +112,13 @@ router.delete('/groups/:id', async (req, res) => {
   if (!data) {
     return res.status(404).json({ error: 'group not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'group.remove',
+    targetType: 'group',
+    targetId: id,
+    oldValue: before || null,
+  });
 
   return res.status(204).end();
 });

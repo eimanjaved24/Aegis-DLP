@@ -14,15 +14,17 @@ drives, and USB drives for file create/delete/rename/modify/move activity
 and reports it to the console -- visibility/detection only, nothing it sees
 is blocked), **file-copy blocking by extension** (`block_file_copy`) plus
 **policy exceptions** ("block everyone except IT"), and now **printing
-control** (`block_printing`). Read both of these carefully:
+control** (`block_printing`), incident management + alert center, and
+now **admin audit logging** (every admin console write -- who, when, what
+changed, old/new values, IP -- see "Audit logs" below). Read both of these
+carefully:
 `block_file_copy` and `block_printing` are **reactive detect-and-
 delete/pause, not real-time prevention** -- see "block_file_copy: file copy
 blocking by extension" and "Printing control" below before assuming
 otherwise. Every other enforcement channel (clipboard, browser upload
 blocking, network shares, etc.), sensitive data discovery (reading/
 classifying file *contents*, distinct from the file *metadata* this and the
-file-activity milestone log), incident management, alerts, and reports all
-come in later milestones.
+file-activity milestone log), and reports all come in later milestones.
 
 ## Architecture
 
@@ -59,7 +61,10 @@ Key tables: `endpoints`/`endpoint_groups` (readable by any authenticated
 role), `endpoint_secrets`/`enrollment_codes` (service-role only, never
 exposed to anon/authenticated), `profiles` (app-level role per user, one row
 per signup), `login_history` (written by the server only, readable by
-`admin`/`auditor`/`super_admin`), `policies`/`policy_acknowledgments`
+`admin`/`auditor`/`super_admin`), `audit_logs` (written by the server only
+when an admin console write happens, readable by
+`admin`/`auditor`/`super_admin` -- see "Audit logs" below),
+`policies`/`policy_acknowledgments`
 (readable by any authenticated role; `policies` writes are admin/super_admin
 only via Express, `policy_acknowledgments` writes only ever come from the
 agent's own token-authenticated ack call), `file_events` (readable by any
@@ -73,8 +78,10 @@ ever come from the agent's own token-authenticated batch upload call -- see
 
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
-   `manager/supabase/migrations/` **in order** (`0001_init.sql` through `0017_notifications.sql` as of this milestone -- each one builds on the
-   last, so skipping ahead will fail).
+   `manager/supabase/migrations/` **in order** (`0001_init.sql` through
+   `0017_notifications.sql` as of this milestone; the audit-log and
+   notification migrations are included in that sequence, and each one builds
+   on the last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
 3. In **Project Settings -> API**, note down:
@@ -167,6 +174,12 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   their verified JWT, not the request body).
 - `GET /api/auth/login-history` -- paginated login history. `admin`,
   `auditor`, `super_admin` only.
+- `GET /api/audit-logs` -- paginated (`page`/`pageSize`) audit trail of
+  admin console writes, filterable by actor (partial email match), action,
+  and date range on `created_at`. Each entry carries `old_value`/`new_value`
+  jsonb snapshots for the diff view. `admin`, `auditor`, `super_admin`
+  only -- see "Audit logs" below. Every write route below records its
+  action here automatically.
 - `GET /api/users` -- list all users with their role. `super_admin` only.
 - `PATCH /api/users/:id/role` -- change a user's role. `super_admin` only;
   you can't change your own role (avoids a lone super_admin locking
@@ -255,12 +268,12 @@ else via the role dropdown -- no more manual SQL needed.
 
 ### Roles and permissions
 
-| Role | Read endpoints/groups | Write endpoints/groups, generate enrollment codes | View login history | Manage user roles | MFA required |
-|---|---|---|---|---|---|
-| `read_only` | Yes | No | No | No | No |
-| `auditor` | Yes | No | Yes | No | No |
-| `admin` | Yes | Yes | Yes | No | **Yes** |
-| `super_admin` | Yes | Yes | Yes | Yes | **Yes** |
+| Role | Read endpoints/groups | Write endpoints/groups, generate enrollment codes | View login history | View audit log | Manage user roles | MFA required |
+|---|---|---|---|---|---|---|
+| `read_only` | Yes | No | No | No | No | No |
+| `auditor` | Yes | No | Yes | Yes | No | No |
+| `admin` | Yes | Yes | Yes | Yes | No | **Yes** |
+| `super_admin` | Yes | Yes | Yes | Yes | Yes | **Yes** |
 
 (The **File Activity** page follows the same "any authenticated role can
 read" rule as `Read endpoints/groups` above -- not broken out as its own
@@ -1490,11 +1503,11 @@ see "Known limitations."
 
 | Piece | Status |
 |---|---|
-| `agent_builds` / `agent_update_status` schema, staged targeting (all/device/group), widen-rollout | Done -- tested live via UI and `test-round3.js` |
+| `agent_builds` / `agent_update_status` schema, staged targeting (all/device/group), widen-rollout | Done -- tested live via UI and `scripts/test-round3.js` |
 | Ed25519 build signing at upload (`lib/updateSigning.js`) | Done -- signing/verification round-trip tested in isolation, and confirmed again live via a real agent's `verified OK` log line |
 | `POST /api/agent-builds` (admin upload), `PATCH /api/agent-builds/:id` (widen) | Done -- tested live via UI |
-| `GET /api/agents/update-check`, `POST /api/agents/updates/:buildId/status` | Done -- tested live via `test-round3.js` (10/10) and a real running agent |
-| Agent-side `UpdateWorker.cs` (poll / verify / install / rollback) | Done -- `dotnet build` succeeds, `dotnet run` confirmed live: real download, real hash check, real Ed25519 verification against a real build, simulated install completes |
+| `GET /api/agents/update-check`, `POST /api/agents/updates/:buildId/status` | Done -- tested live via `scripts/test-round3.js` (10/10) and a real running agent |
+| Agent-side `UpdateWorker.cs` (poll / verify / install) | Done -- `dotnet build` succeeds, `dotnet run` confirmed live: real download, real hash check, real Ed25519 verification against a real build, simulated install completes |
 | `notification_channels` / `notification_rules` schema | Done |
 | Notification Settings page, actual send logic (`lib/notifier.js`) | Done -- real email (SMTP, both Mailtrap and Gmail) and real webhook sends (a live Slack incoming webhook) confirmed via the UI's "Send test" button and via a real end-to-end alert trigger |
 | Desktop notification (`DesktopNotifier.jsx`, browser `Notification()` toast) | Done -- confirmed working live; admin/super_admin only, same boundary as the rest of notification config |
@@ -1717,7 +1730,7 @@ Everything below is confirmed, not aspirational -- see
 `VERIFICATION-round3-updates-notifications.md` for the full writeup,
 including two real bugs found and fixed along the way.
 
-**Automated (`manager/server/test-round3.js`)**: registers a throwaway
+**Automated (`manager/server/scripts/test-round3.js`)**: registers a throwaway
 test agent via a real enrollment code, uploads a real build, and walks
 the full sequence `UpdateWorker.cs` follows -- checking for an update,
 downloading it, recomputing the SHA-256 itself rather than trusting the
@@ -1725,7 +1738,7 @@ response, reporting status through to `installed`, and confirming the
 rollout view reflects it. Run with:
 ```
 cd manager/server
-ADMIN_JWT=<a real admin session token, from DevTools> node test-round3.js
+ADMIN_JWT=<a real admin session token, from DevTools> node scripts/test-round3.js
 ```
 Last confirmed run: **10/10 checks passing** against the real Supabase
 project.
@@ -1761,15 +1774,12 @@ install" section above for the log excerpt.
 
 - The binary swap itself is simulated, not real, even though verification
   and the rest of the pipeline are confirmed working -- `UpdateWorker`
-  never actually replaces its own running executable. A standalone
-  proof-of-concept demonstrating a real binary swap + rollback (kept
-  separate from the main service, per "Agent-side install" above) was
-  planned for this round but not built -- deliberately deferred due to
-  time, a scope decision made explicitly rather than a gap found during
-  testing. Worth building before relying on the real-swap mechanics for
-  anything beyond what's already confirmed (verification, staged
-  targeting, rollback *decision* logic -- all real; the file replacement
-  itself is not).
+  never actually replaces its own running executable, only advances a
+  locally-persisted "installed version" record. Rollback is not
+  implemented -- `rolled_back` is a reserved status value not yet
+  triggered by any code path. A genuine rollback would require a real
+  binary-swap/updater/restart architecture with post-install health
+  checking, which is not yet built.
 - SMS delivery is explicitly deferred (needs a paid SMS provider) -- not
   planned for this milestone at all, not just "not yet implemented."
 - Provider-specific Slack/Teams bot integrations are out of scope --
@@ -1780,12 +1790,104 @@ install" section above for the log excerpt.
   stored as plaintext -- mitigated by admin+-only RLS read access and
   service-role-only writes, not by encryption. Revisit before any real
   production use.
+## Audit logs
+
+Every meaningful **human admin action** in the console is recorded: who
+did it (from the verified bearer token, never the request body), when,
+what action, what it targeted, a before/after value snapshot, and the
+caller's IP. This is about people using the console -- agent-side actions
+(policy application, enforcement events) are deliberately not recorded
+here; those are already covered by the incident/event system (section 9).
+
+### What's recorded, and where
+
+- **Table**: `audit_logs` (migration `0015_audit_logs.sql`): `actor_id`
+  (FK to `profiles`, `ON DELETE SET NULL`), `actor_email`
+  (denormalized, so the trail survives even if a user is later removed),
+  `action` (`endpoint.rename`/`endpoint.remove`,
+  `group.create`/`group.rename`/`group.remove`,
+  `policy.create`/`policy.update`/`policy.delete`,
+  `user.role_change`, `enrollment_code.generate`,
+  `incident.update`, `alert.acknowledge`), `target_type`/`target_id`,
+  `old_value`/`new_value` (full jsonb row snapshots -- null for
+  creates/deletes respectively), `ip_address`, `created_at`.
+- **Helper**: `manager/server/src/lib/auditLog.js` -- one function,
+  `logAuditAction(req, {...})`, called at the end of every successful
+  admin write. Never throws: a failed audit insert is logged and the
+  caller's write still succeeds (same discipline as `createAlert` in
+  `lib/alerts.js`). Call sites snapshot the affected row before the write
+  and pass it alongside the post-write row, so the diff is real before/
+  after state, not reconstructed from the request.
+
+### What's logged, per route
+
+Every admin-facing write route from the prior milestones records its
+action (see "Manager API" below for `GET /api/audit-logs` itself):
+
+| Route | Action | old/new captured |
+|---|---|---|
+| `PATCH /api/endpoints/:id` | `endpoint.rename` | full endpoint row before/after (covers rename and/or regroup) |
+| `DELETE /api/endpoints/:id` | `endpoint.remove` | endpoint row (new = null) |
+| `POST /api/groups` | `group.create` | created group row |
+| `PATCH /api/groups/:id` | `group.rename` | group row before/after |
+| `DELETE /api/groups/:id` | `group.remove` | group row (new = null) |
+| `POST /api/policies` | `policy.create` | created policy row (full object, extensions included) |
+| `PATCH /api/policies/:id` | `policy.update` | full policy row before/after |
+| `DELETE /api/policies/:id` | `policy.delete` | policy row (new = null) |
+| `POST /api/enrollment-codes` | `enrollment_code.generate` | the generated code + expiry |
+| `PATCH /api/users/:id/role` | `user.role_change` | profile row before/after (old -> new role) |
+| `PATCH /api/incidents/:id` | `incident.update` | incident row before/after (status/note/resolved_by) |
+| `POST /api/alerts/:id/ack` | `alert.acknowledge` | alert row before/after |
+
+### Access model
+
+- **Read**: `admin`/`auditor`/`super_admin` only -- the same role gate as
+  login history, enforced both at the RLS layer (migration 0015's
+  read policy, MFA-aware via `session_meets_role_requirements()`) and on
+  the API route (`requireRole` in `routes/auditLogs.js`).
+- **Write**: service-role (Express) only -- no anon/authenticated
+  insert/update/delete policies, exactly like `login_history`. An actor
+  can only ever record their own actions (identity comes from their
+  verified JWT).
+
+### Manager API
+
+- `GET /api/audit-logs?page&pageSize&actor&action&from&to` -- paginated
+  (max 200/page), newest-first. `actor` is a case-insensitive partial
+  match on `actor_email`; `action` must be one of the valid actions
+  above; `from`/`to` bound `created_at`. **Admin/auditor/super_admin
+  only.**
+
+### Console
+
+- **Audit Log** page (tab visible to `admin`/`auditor`/`super_admin`, the
+  same gating as Login History): filterable/paginated table (time, actor,
+  action, target, IP). Click a row to expand the old/new diff -- a
+  field-by-field "before / after" table for updates, the full new values
+  for creates, and the full old values for deletes (JSON values render
+  pretty-printed).
+
+### Limitations / follow-ups
+
+- Reads are not logged -- this records *changes*, not views (an auditor
+  wanting to know who *looked* at an incident would need a separate
+  access-logging feature).
+- `audit_logs` has no retention/pruning yet (same caveat as the
+  high-volume event tables).
+- The before/after snapshots are captured by the route right around the
+  write, not in a database trigger -- two concurrent edits to the same
+  row could in theory interleave, which is acceptable for an audit trail
+  but worth knowing.
+- The generated enrollment code is stored in the audit row's
+  `new_value` (and `target_id`) -- single-use and 24h-expiry, and only
+  visible to admin/auditor/super_admin, but it is the one secret that
+  appears in the trail.
 
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, realtime, agent health + remote commands, agent updates, notification channels)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -1829,10 +1931,14 @@ exceptions. Also explicitly out of scope for the browser upload detection
 milestone specifically: actually blocking uploads (see "Why this exists,
 and why it doesn't block" above), browser extension development, deep
 packet inspection, any cloud-storage-provider API integration, and email
-attachment scanning (a separate future milestone). Also explicitly out of
-scope for the printing-control milestone specifically: watermarking
+attachment scanning (a separate future milestone).Also explicitly out of scope for the printing-control milestone specifically: watermarking
 printed documents, capturing the actual document content, printer
 allowlisting by name/vendor ID, network printer discovery beyond what's
 needed to log which printer was used, and a port-monitor/print-processor
 filter driver for true pre-spool prevention (see "Printing control" above
-for why). All come later.
+for why). Also explicitly out of scope for the audit-logs milestone
+specifically: agent-side actions (policy application, enforcement events
+-- already covered by the incident/event system, see section 9),
+read/access logging (only writes are recorded), and automated
+retention/pruning of `audit_logs` (see "Audit logs" above). All come
+later.

@@ -1,6 +1,7 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -42,6 +43,14 @@ router.patch('/users/:id/role', async (req, res) => {
     return res.status(400).json({ error: "you can't change your own role" });
   }
 
+  // Snapshot the target's pre-change role so the audit trail shows the
+  // old -> new role pair.
+  const { data: before } = await supabase
+    .from('profiles')
+    .select('id, email, role, created_at')
+    .eq('id', id)
+    .maybeSingle();
+
   const { data, error } = await supabase
     .from('profiles')
     .update({ role })
@@ -56,6 +65,14 @@ router.patch('/users/:id/role', async (req, res) => {
   if (!data) {
     return res.status(404).json({ error: 'user not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'user.role_change',
+    targetType: 'user',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
 
   return res.json(data);
 });

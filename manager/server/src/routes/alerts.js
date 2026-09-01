@@ -1,6 +1,7 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -45,6 +46,10 @@ router.post('/alerts/:id/ack', requireRole(['admin', 'super_admin']), async (req
     return res.status(400).json({ error: 'invalid alert id' });
   }
 
+  // Snapshot the pre-ack row so the audit trail records when an
+  // already-acknowledged alert was re-acked too.
+  const { data: before } = await supabase.from('alerts').select('*').eq('id', id).maybeSingle();
+
   const { data, error } = await supabase
     .from('alerts')
     .update({ acknowledged_at: new Date().toISOString(), acknowledged_by: req.user.id })
@@ -59,6 +64,14 @@ router.post('/alerts/:id/ack', requireRole(['admin', 'super_admin']), async (req
   if (!data) {
     return res.status(404).json({ error: 'alert not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'alert.acknowledge',
+    targetType: 'alert',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
 
   return res.json(data);
 });

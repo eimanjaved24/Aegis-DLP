@@ -357,3 +357,18 @@ export function widenBuildTarget(buildId, targetType, targetId) {
     body: JSON.stringify({ target_type: targetType, target_id: targetId || null }),
   });
 }
+
+// Audit log -- admin/auditor/super_admin only (see routes/auditLogs.js,
+// same role gate as login history). Same server-side filtering/pagination
+// shape as fetchIncidents: actor (partial email), action, from/to date
+// range, page/pageSize. Each row carries old_value/new_value jsonb
+// snapshots for the diff view.
+export function fetchAuditLogs(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/audit-logs?${params.toString()}`);
+}

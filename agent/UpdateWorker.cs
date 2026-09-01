@@ -26,9 +26,13 @@ namespace EndpointDlp.Agent;
 // post-start health check. This worker doesn't do that -- it logs what it
 // would do and advances a locally-persisted "installed version" record
 // instead. Every status this worker reports to the manager
-// (downloading/verifying/installed/failed/rolled_back) is genuinely
-// accurate for what DID happen at that stage; only the install step
-// itself is simulated, not the verification or the reporting.
+// (downloading/verifying/installed/failed) is genuinely accurate
+// for what DID happen at that stage; only the install step itself
+// is simulated, not the verification or the reporting. The
+// `rolled_back` status is reserved by the API but is not currently
+// reported by this worker -- there is no real binary swap or post-
+// install health check to roll back from (see README Known
+// limitations).
 public class UpdateWorker : BackgroundService
 {
     // This agent's actual compiled version (kept in sync with the

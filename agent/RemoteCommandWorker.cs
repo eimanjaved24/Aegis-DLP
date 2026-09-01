@@ -258,9 +258,21 @@ private (bool, string) ExecuteRestartAgent()
         try
         {
             var ok = LockWorkStation();
-            return ok
-                ? (true, "Workstation locked.")
-                : (false, $"LockWorkStation() returned failure (Win32 error {Marshal.GetLastWin32Error()}).");
+            if (!ok)
+            {
+                return (false, $"LockWorkStation() returned failure (Win32 error {Marshal.GetLastWin32Error()}).");
+            }
+            // LockWorkStation() can return TRUE while still setting a non-zero
+            // last Win32 error (e.g. ERROR_ACCESS_DENIED 5) -- particularly when
+            // called from a Session-0 service, where the lock is refused. A TRUE
+            // return with an error code means the lock did NOT actually happen, so
+            // report failure with the real Win32 error rather than reporting success.
+            var lastError = Marshal.GetLastWin32Error();
+            if (lastError != 0)
+            {
+                return (false, $"LockWorkStation() returned success but set Win32 error {lastError} -- treating as failure.");
+            }
+            return (true, "Workstation locked.");
         }
         catch (Exception ex)
         {

@@ -5,7 +5,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 
-const agentsRouter = require('./routes/agents');
+const { router: agentsRouter } = require('./routes/agents');
 const endpointsRouter = require('./routes/endpoints');
 const enrollmentCodesRouter = require('./routes/enrollmentCodes');
 const groupsRouter = require('./routes/groups');
@@ -19,6 +19,7 @@ const alertsRouter = require('./routes/alerts');
 const reportsRouter = require('./routes/reports');
 const agentBuildsRouter = require('./routes/agentBuilds');
 const notificationSettingsRouter = require('./routes/notificationSettings');
+const auditLogsRouter = require('./routes/auditLogs');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 
@@ -60,6 +61,7 @@ app.use('/api', alertsRouter);
 app.use('/api', reportsRouter);
 app.use('/api', agentBuildsRouter);
 app.use('/api', notificationSettingsRouter);
+app.use('/api', auditLogsRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

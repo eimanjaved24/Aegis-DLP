@@ -1,5 +1,5 @@
 // test-round3.js
-// Run with: node test-round3.js
+// Run with: node scripts/test-round3.js
 // (from manager/server, with the real server already running via `npm run dev`
 // in another terminal, against your real Supabase project)
 //
@@ -19,7 +19,7 @@
 // Requires an admin/super_admin JWT (see instructions in chat for how to
 // grab one from your browser's DevTools). Pass it as an env var so it
 // never ends up pasted into this file:
-//   ADMIN_JWT=eyJ... node test-round3.js
+//   ADMIN_JWT=eyJ... node scripts/test-round3.js
 
 const crypto = require('crypto');
 
@@ -53,7 +53,7 @@ function check(label, condition, detail) {
 
 async function main() {
   if (!ADMIN_JWT) {
-    console.error('Set ADMIN_JWT first, e.g.:\n  ADMIN_JWT=eyJ... node test-round3.js');
+    console.error('Set ADMIN_JWT first, e.g.:\n  ADMIN_JWT=eyJ... node scripts/test-round3.js');
     process.exit(1);
   }
 

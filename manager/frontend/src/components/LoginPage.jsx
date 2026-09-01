@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { supabase } from '../supabaseClient';
 import { recordLogin } from '../lib/api';
+import { friendlyAuthError } from '../lib/authErrors';
 import MfaChallengeGate from './MfaChallengeGate';
 
 // Internal steps: 'credentials' (sign in or sign up) -> 'mfa-challenge'
@@ -63,7 +64,7 @@ export default function LoginPage() {
       await completeLogin();
       setSubmitting(false);
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
       setSubmitting(false);
     }
   }
@@ -82,7 +83,7 @@ export default function LoginPage() {
       setNotice('If that email has an account, a password reset link has been sent.');
       setMode('signin');
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
     } finally {
       setSubmitting(false);
     }

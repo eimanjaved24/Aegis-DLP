@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { friendlyAuthError } from '../lib/authErrors';
 
 // Self-contained TOTP challenge: lists factors, opens a challenge, and
 // verifies the entered code. Used both by LoginPage (right after password
@@ -33,7 +34,7 @@ export default function MfaChallengeGate({ onVerified, title = 'Enter your authe
         setFactorId(totpFactor.id);
         setChallengeId(challenge.id);
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!cancelled) setError(friendlyAuthError(err));
       } finally {
         if (!cancelled) setInitializing(false);
       }
@@ -54,7 +55,7 @@ export default function MfaChallengeGate({ onVerified, title = 'Enter your authe
       if (verifyError) throw verifyError;
       onVerified?.();
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
     } finally {
       setSubmitting(false);
     }

@@ -1,6 +1,7 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
@@ -110,6 +111,11 @@ router.patch('/incidents/:id', requireRole(['admin', 'super_admin']), async (req
     update.resolution_note = resolutionNote.trim() || null;
   }
 
+  // Snapshot the pre-update row so the audit trail shows status/note
+  // changes (resolved_by is stamped by this route, so the diff shows who
+  // resolved it too).
+  const { data: before } = await supabase.from('incidents').select('*').eq('id', id).maybeSingle();
+
   const { data, error } = await supabase.from('incidents').update(update).eq('id', id).select().maybeSingle();
 
   if (error) {
@@ -119,6 +125,14 @@ router.patch('/incidents/:id', requireRole(['admin', 'super_admin']), async (req
   if (!data) {
     return res.status(404).json({ error: 'incident not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'incident.update',
+    targetType: 'incident',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
 
   return res.json(data);
 });

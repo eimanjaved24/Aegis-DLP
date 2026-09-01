@@ -1,10 +1,17 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Columns worth snapshotting for the audit trail -- the mutable,
+// admin-facing fields plus enough identifying context (hostname etc.) to
+// make an old/new diff readable without joining other tables. Never
+// includes api_token_hash (it lives in a separate table anyway).
+const AUDIT_SELECT = 'id, hostname, display_name, group_id, os_version, agent_version, device_guid, ip_address, logged_in_user, status, first_registered_at, last_seen_at';
 
 router.use(requireAuth);
 
@@ -55,6 +62,9 @@ router.patch('/endpoints/:id', requireRole(['admin', 'super_admin']), async (req
     return res.status(400).json({ error: 'display_name and/or group_id required' });
   }
 
+  // Snapshot the pre-update row so the audit trail can show what changed.
+  const { data: before } = await supabase.from('endpoints').select(AUDIT_SELECT).eq('id', id).maybeSingle();
+
   const { data, error } = await supabase
     .from('endpoints')
     .update(update)
@@ -70,6 +80,14 @@ router.patch('/endpoints/:id', requireRole(['admin', 'super_admin']), async (req
     return res.status(404).json({ error: 'endpoint not found' });
   }
 
+  await logAuditAction(req, {
+    action: 'endpoint.rename',
+    targetType: 'endpoint',
+    targetId: id,
+    oldValue: before || null,
+    newValue: data,
+  });
+
   return res.json(data);
 });
 
@@ -83,6 +101,10 @@ router.delete('/endpoints/:id', requireRole(['admin', 'super_admin']), async (re
   if (!UUID_RE.test(id)) {
     return res.status(400).json({ error: 'invalid endpoint id' });
   }
+
+  // Snapshot the row being removed so the audit trail shows what was
+  // deleted (newValue is null for deletes).
+  const { data: before } = await supabase.from('endpoints').select(AUDIT_SELECT).eq('id', id).maybeSingle();
 
   const { data, error } = await supabase
     .from('endpoints')
@@ -98,6 +120,13 @@ router.delete('/endpoints/:id', requireRole(['admin', 'super_admin']), async (re
   if (!data) {
     return res.status(404).json({ error: 'endpoint not found' });
   }
+
+  await logAuditAction(req, {
+    action: 'endpoint.remove',
+    targetType: 'endpoint',
+    targetId: id,
+    oldValue: before || null,
+  });
 
   return res.status(204).end();
 });

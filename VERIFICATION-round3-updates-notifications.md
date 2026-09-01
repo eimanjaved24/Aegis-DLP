@@ -22,9 +22,9 @@ Both `0016_agent_updates.sql` and `0017_notifications.sql` run against the real 
 |---|---|
 | `POST /api/agent-builds` | Confirmed `201` with real `sha256_hash`/`signature` in the response, file confirmed landing in Supabase Storage (`agent-builds` bucket) |
 | `PATCH /api/agent-builds/:id` (widen rollout) | Confirmed via UI: target label updates, "Widen" button correctly disappears once target is `all` |
-| `GET /api/agent-builds`, `GET /api/agent-builds/:id/rollout-status` | Confirmed via UI (Update Notification tab) and via `test-round3.js` |
-| `GET /api/agents/update-check` | Confirmed live from a real running `UpdateWorker.cs` instance, and via `test-round3.js` -- including the multi-candidate case (see Issue #1 below) |
-| `POST /api/agents/updates/:buildId/status` | Confirmed all five status values write correctly (`test-round3.js` exercises `downloading`/`verifying`/`installed`) |
+| `GET /api/agent-builds`, `GET /api/agent-builds/:id/rollout-status` | Confirmed via UI (Update Notification tab) and via `scripts/test-round3.js` |
+| `GET /api/agents/update-check` | Confirmed live from a real running `UpdateWorker.cs` instance, and via `scripts/test-round3.js` -- including the multi-candidate case (see Issue #1 below) |
+| `POST /api/agents/updates/:buildId/status` | Confirmed all five status values write correctly (`scripts/test-round3.js` exercises `downloading`/`verifying`/`installed`) |
 | `POST/GET/PATCH/DELETE /api/notification-channels`, `.../test` | Confirmed via UI: create (email + webhook), the real "Send test" button, delete |
 | `POST/GET/PATCH/DELETE /api/notification-rules`, `GET .../desktop-types` | Confirmed via UI (routing chips) and, once the frontend consumed it, via a real desktop toast actually firing |
 
@@ -43,7 +43,7 @@ Both `0016_agent_updates.sql` and `0017_notifications.sql` run against the real 
   This confirms real compiled .NET code downloaded a real file, recomputed its SHA-256, and verified a real Ed25519 signature against the real baked-in public key -- not a mocked or assumed pass.
 - **Isolation during testing:** the agent test run had the other five hosted services (`RemoteCommandWorker`, `Worker`, `PolicyWorker`, `FileActivityWatcher`, `BrowserUploadDetector`) temporarily commented out in `Program.cs`, so this test exercised only the update pipeline -- no file/browser monitoring or policy enforcement ran during this test.
 
-## 4. Automated end-to-end test (`test-round3.js`)
+## 4. Automated end-to-end test (`scripts/test-round3.js`)
 
 **Status: 10/10 checks passing**, against the real Supabase project, on the run that mattered (an earlier run crashed on a real bug -- see Issue #1).
 
@@ -88,15 +88,15 @@ TypeError: a.split is not a function
     at compareVersions (routes/agents.js:672:16)
 ```
 
-**Why it wasn't caught earlier:** `sort()` never invokes its comparator for arrays of length 0 or 1. Every test before this one had exactly one qualifying build in scope. The bug only surfaced once several rounds of testing (multiple `test-round3.js` runs plus manual UI uploads, all targeting "all") left more than one build simultaneously newer than an old baseline version -- the first realistic multi-candidate scenario.
+**Why it wasn't caught earlier:** `sort()` never invokes its comparator for arrays of length 0 or 1. Every test before this one had exactly one qualifying build in scope. The bug only surfaced once several rounds of testing (multiple `scripts/test-round3.js` runs plus manual UI uploads, all targeting "all") left more than one build simultaneously newer than an old baseline version -- the first realistic multi-candidate scenario.
 
 **Fix:**
 ```javascript
 newer.sort((x, y) => compareVersions(x.version, y.version));
 ```
-Re-verified in isolation with three candidate builds (`1.0.5`, `1.2.0`, `1.0.9`) -- confirmed sorts correctly and picks `1.2.0` as the highest. Re-ran `test-round3.js` afterward: no crash, and the endpoint correctly returned the actual highest-versioned build in scope (which, correctly, was not always the script's own freshly-uploaded build -- see Issue #2).
+Re-verified in isolation with three candidate builds (`1.0.5`, `1.2.0`, `1.0.9`) -- confirmed sorts correctly and picks `1.2.0` as the highest. Re-ran `scripts/test-round3.js` afterward: no crash, and the endpoint correctly returned the actual highest-versioned build in scope (which, correctly, was not always the script's own freshly-uploaded build -- see Issue #2).
 
-### Issue #2 -- `test-round3.js`'s own assertions assumed a pristine environment (test bug, not a product bug)
+### Issue #2 -- `scripts/test-round3.js`'s own assertions assumed a pristine environment (test bug, not a product bug)
 
 **Severity: False failures in the test script. No product code was wrong.**
 

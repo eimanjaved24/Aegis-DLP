@@ -16,8 +16,13 @@ import AlertCenter from './components/AlertCenter';
 import DesktopNotifier from './components/DesktopNotifier';
 import ReportsPage from './components/ReportsPage';
 import NotificationsPage from './components/NotificationsPage';
+import AuditLogsPage from './components/AuditLogsPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
+// Audit log reads through GET /api/audit-logs, gated exactly like login
+// history (admin/auditor/super_admin -- see routes/auditLogs.js), so the
+// tab uses the same role set.
+const AUDIT_LOG_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 // The Incidents page reads through GET/PATCH /api/incidents, which are
 // admin+ routes (see routes/incidents.js) -- so the tab is admin-only.
 // The Alert Center bell is visible to every role (alerts are read_only+).
@@ -73,6 +78,7 @@ function AppShell() {
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
+    ...(AUDIT_LOG_ROLES.has(role) ? [{ id: 'audit-log', label: 'Audit Log' }] : []),
     ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
     { id: 'security', label: 'Security' },
   ];
@@ -115,6 +121,7 @@ function AppShell() {
         {tab === 'reports' && <ReportsPage />}
         {tab === 'notifications' && <NotificationsPage />}
         {tab === 'login-history' && <LoginHistoryPage />}
+        {tab === 'audit-log' && <AuditLogsPage />}
         {tab === 'users' && <UsersPage />}
         {tab === 'security' && <MfaSettingsPage />}
       </div>
