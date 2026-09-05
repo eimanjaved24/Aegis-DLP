@@ -4,6 +4,19 @@ using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Services;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
+// Internal-only re-invocation of this same executable, launched by
+// InteractiveSessionLauncher onto the active interactive session's own
+// desktop, purely to call LockWorkStation() from a process that actually
+// has one (the real six-worker agent, running as LocalSystem, never does
+// -- see that class's header for why). Checked before anything else in
+// this file -- console-encoding setup, the HTTPS check, host/service
+// construction -- runs, so a process launched this way never becomes the
+// full agent and never opens a manager connection of its own.
+if (InteractiveSessionLauncher.IsHelperInvocation(args))
+{
+    return InteractiveSessionLauncher.RunHelperAndReturnExitCode();
+}
+
 var builderSettings = new HostApplicationBuilderSettings
 {
     Args = args,
@@ -89,3 +102,4 @@ builder.Logging.AddProvider(new FileLoggerProvider(logFilePath));
 
 var host = builder.Build();
 host.Run();
+return 0;

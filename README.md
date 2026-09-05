@@ -1287,7 +1287,7 @@ From the Endpoints page's Actions menu, admin/super_admin can issue a single-end
 - `force_scan` -- placeholder in this version; the agent acknowledges and reports success without performing an actual scan (sensitive-data discovery, and therefore a real scan implementation, is a future milestone).
 - `collect_logs` -- zips the agent's local log file and reports a summary (path, size, line count) in the command's result. Not uploaded anywhere -- this version has no Storage bucket configured -- so retrieving the zip means pulling it directly off the endpoint by hand.
 - `refresh_policy` -- forces an immediate policy fetch/apply/ack, bypassing the normal poll interval and the resolved-hash-unchanged short-circuit. Reuses the exact same enforcement path the regular poll loop uses.
-- `lock_workstation` -- locks the endpoint's screen (Win32 `LockWorkStation()`).
+- `lock_workstation` -- locks the endpoint's currently active interactive session. See "How lock_workstation reaches the interactive session" below -- this is not a plain `LockWorkStation()` call, and requires someone to actually be logged in at the console.
 - `restart_agent` -- see "How restart_agent survives its own process dying" below for the mechanism.
 - `restart_endpoint` / `shutdown_endpoint` -- reboots/shuts down the whole machine via `shutdown.exe` (5s delay). The console requires an explicit confirmation modal before either fires, given how disruptive they are -- enforced in the frontend only; the backend route (`POST /api/endpoints/:id/commands`) accepts any valid command_type from an admin+ caller regardless.
 
@@ -1315,14 +1315,32 @@ One honest caveat remains, and is worth keeping in mind rather than treating thi
 
 While testing the above, a separate, unrelated crash was found and fixed: `Program.cs` unconditionally called `Console.OutputEncoding = System.Text.Encoding.UTF8` on startup. Under the Service Control Manager there's no console handle at all, so this threw `IOException: The handle is invalid` and crashed the process before the host could even start -- which SCM reports as error 1053 ("service did not respond to the start or control request in a timely fashion"), since the process never got far enough to signal it had started. This affected every command type, not just `restart_agent` -- any fresh service install would have hit it. Fixed by guarding the call with the same `WindowsServiceHelpers.IsWindowsService()` check already used elsewhere in `Program.cs` for content-root resolution.
 
+### How lock_workstation reaches the interactive session
+
+**The problem.** The agent runs as a Windows Service under the LocalSystem account (`install.ps1`'s `New-Service` with no `-Credential`), which Windows permanently confines to **Session 0** -- every version since Vista isolates services from any interactive user's desktop for security reasons. A plain `user32.dll!LockWorkStation()` call from this process operates on whatever desktop *this process* is attached to, which in Session 0 is a non-interactive, invisible one. Calling it directly was confirmed, live, on a real installed LocalSystem service, to always fail with `ERROR_ACCESS_DENIED` (Win32 error 5) -- correctly *reported* as a failure by the agent (never a false success), but never able to actually lock anything, because the capability itself didn't exist from that process. This is not fixable by adjusting error handling; it needed a different process to do the actual locking.
+
+**The fix (`InteractiveSessionLauncher.cs`).** The service still never leaves Session 0. Instead, `lock_workstation` now:
+
+1. Finds the active console session via `WTSGetActiveConsoleSessionId()`. If it returns `0xFFFFFFFF` -- nobody logged in at the console (e.g. sitting at the Windows logon/lock screen with no session behind it) -- the command fails immediately with a clear reason. Nothing is launched; there is nothing to lock.
+2. Enables exactly three privileges on the service's own process token -- `SeTcbPrivilege` (required by `WTSQueryUserToken`), `SeAssignPrimaryTokenPrivilege` and `SeIncreaseQuotaPrivilege` (required by `CreateProcessAsUser` for a token representing a different user) -- and disables them again immediately after this operation completes. LocalSystem already silently holds all three; nothing new is granted to anyone, and the enabled window is only as long as this one operation takes.
+3. Calls `WTSQueryUserToken` to obtain the **existing** logon token Windows already maintains for that session -- no password or credential is ever read, stored, or handled by the agent.
+4. `DuplicateTokenEx`s that into a primary token, builds that user's environment block (`CreateEnvironmentBlock`), and calls `CreateProcessAsUser` with `lpDesktop = "winsta0\\default"` to launch **this same agent executable** -- never a separate binary -- onto the interactive desktop, passing exactly one fixed, internal-only argument (`InteractiveSessionLauncher.HelperArgument`) that can never be influenced by the remote command or any other external input.
+5. `Program.cs` recognizes that argument before any normal host/service startup runs, calls `LockWorkStation()` from inside that momentary child process (which now genuinely has an interactive desktop to lock), and exits immediately with a deterministic code: `0` for genuine success, or the real Win32 error otherwise.
+6. The service waits for that helper process (bounded timeout, 10s) and reads its exit code back directly -- `completed` is only ever reported if the helper's exit code says the lock genuinely happened. A timeout, a non-zero exit code, or any failure at any step in between (session lookup, privilege enable, token duplication, environment creation, process creation) is reported as `failed` with the specific real reason, never papered over.
+
+No permanent helper process, service, scheduled task, or registry entry is created -- the child process exists only for the single call and exits immediately. Every native handle (both tokens, the environment block, the process/thread handles) is wrapped in a `SafeHandle`-derived type and released deterministically, including on every failure path.
+
+**Expected behavior at the Windows logon screen.** If no one is logged in interactively (freshly booted machine sitting at the logon screen, or the console session has been logged off), `lock_workstation` correctly reports `failed` with `"No interactive user session is currently active at the console..."` -- this is expected, honest behavior, not a bug. There is no interactive desktop to lock in that state.
+
 ### Verifying it's working
 
 1. Install the agent on a test VM/machine and confirm it registers and shows Online.
 2. From the Endpoints page, click Actions on that row and fire `collect_logs`. Confirm the Last Command column shows pending -> acknowledged -> completed within a few seconds (agent poll interval, default 30s, plus execution time), and that hovering shows a result with a real zip path/size/line count.
-3. Repeat for `refresh_policy` and `lock_workstation` (the latter will lock your screen -- expected).
-4. On a disposable VM only: test `restart_endpoint` and `shutdown_endpoint`, confirming the confirmation modal fires first, and that the endpoint correctly shows Offline afterward (for shutdown) or comes back Online (for restart).
-5. Test `restart_agent`; confirm `Get-Service EndpointDLPAgent` shows `Running` with a fresh process start time -- the fix has been verified to work reliably, but this is still worth confirming directly rather than trusting the console status blindly, same discipline as every other command here.
-6. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
+3. Repeat for `refresh_policy`.
+4. `lock_workstation` -- **success path**: with a real user logged in interactively at the console, fire the command and confirm the screen actually locks (the Windows lock screen/`LogonUI.exe` appears) within a couple of seconds, and that the Last Command result reads a genuine success message, not just "acknowledged". **Failure path**: at the Windows logon screen (no one signed in), fire the same command and confirm it reports `failed` with the "no interactive user session" reason -- not a crash, not a false `completed`.
+5. On a disposable VM only: test `restart_endpoint` and `shutdown_endpoint`, confirming the confirmation modal fires first, and that the endpoint correctly shows Offline afterward (for shutdown) or comes back Online (for restart).
+6. Test `restart_agent`; confirm `Get-Service EndpointDLPAgent` shows `Running` with a fresh process start time -- the fix has been verified to work reliably, but this is still worth confirming directly rather than trusting the console status blindly, same discipline as every other command here.
+7. Confirm the Health column populates (CPU/RAM/disk/uptime) within one heartbeat interval (default 30s) of the agent starting, and updates live without a page refresh.
 
 ## 11. Self-protection (tamper resistance) and secure communications
 

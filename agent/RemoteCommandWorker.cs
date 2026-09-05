@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.ServiceProcess;
 using EndpointDlp.Agent.Models;
@@ -132,7 +131,7 @@ public class RemoteCommandWorker : BackgroundService
                 "refresh_policy" => await ExecuteRefreshPolicyAsync(ct),
                 "collect_logs" => ExecuteCollectLogs(),
                 "restart_agent" => ExecuteRestartAgent(),
-                "lock_workstation" => ExecuteLockWorkstation(),
+                "lock_workstation" => await ExecuteLockWorkstationAsync(ct),
                 "restart_endpoint" => ExecuteRestartEndpoint(),
                 "shutdown_endpoint" => ExecuteShutdownEndpoint(),
                 "force_scan" => ExecuteForceScanStub(),
@@ -253,26 +252,21 @@ private (bool, string) ExecuteRestartAgent()
     }
 }
 
-    private (bool, string) ExecuteLockWorkstation()
+    // ExecuteLockWorkstation used to call user32.dll!LockWorkStation()
+    // directly from this process -- but this process is the LocalSystem
+    // service itself, permanently confined to Session 0 by Windows' own
+    // service isolation, with no access to any interactive window
+    // station. That call was previously confirmed (real installed
+    // service, real console session) to always fail with
+    // ERROR_ACCESS_DENIED (5) -- correctly reported as a failure, never a
+    // false success, but never able to actually lock anything either.
+    // See InteractiveSessionLauncher for the real fix: cross into the
+    // active interactive session's own desktop for just this one call.
+    private async Task<(bool, string)> ExecuteLockWorkstationAsync(CancellationToken ct)
     {
         try
         {
-            var ok = LockWorkStation();
-            if (!ok)
-            {
-                return (false, $"LockWorkStation() returned failure (Win32 error {Marshal.GetLastWin32Error()}).");
-            }
-            // LockWorkStation() can return TRUE while still setting a non-zero
-            // last Win32 error (e.g. ERROR_ACCESS_DENIED 5) -- particularly when
-            // called from a Session-0 service, where the lock is refused. A TRUE
-            // return with an error code means the lock did NOT actually happen, so
-            // report failure with the real Win32 error rather than reporting success.
-            var lastError = Marshal.GetLastWin32Error();
-            if (lastError != 0)
-            {
-                return (false, $"LockWorkStation() returned success but set Win32 error {lastError} -- treating as failure.");
-            }
-            return (true, "Workstation locked.");
+            return await InteractiveSessionLauncher.LockActiveInteractiveSessionAsync(ct);
         }
         catch (Exception ex)
         {
@@ -331,6 +325,4 @@ private (bool, string) ExecuteRestartAgent()
         return (true, "Acknowledged -- force_scan is a placeholder in this version; no scan was actually performed.");
     }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool LockWorkStation();
 }

@@ -3,6 +3,7 @@ const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
@@ -71,7 +72,7 @@ async function authenticateAgent(req, res) {
 // Called once by an agent on first startup (or if it lost its local
 // config/token). Upserts the endpoint by device_guid and issues a fresh
 // API token -- the only time the plaintext token is ever returned.
-router.post('/register', async (req, res) => {
+router.post('/register', registerLimiter, async (req, res) => {
   const { hostname, os_version, agent_version, device_guid, logged_in_user, enrollment_code } =
     req.body || {};
 
@@ -668,7 +669,7 @@ router.post('/commands/:id/ack', async (req, res) => {
 // endpoint_id match: a token issued for one machine must not work on a
 // different one, even if somehow presented with a different (still valid)
 // endpoint bearer token.
-router.post('/uninstall-token/verify', async (req, res) => {
+router.post('/uninstall-token/verify', uninstallVerifyLimiter, async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 
@@ -722,7 +723,7 @@ router.post('/uninstall-token/verify', async (req, res) => {
 // policy violation in the same sense as USB/print/upload -- see
 // incidents.source's fixed check constraint, which this deliberately
 // does not touch).
-router.post('/tamper-alert', async (req, res) => {
+router.post('/tamper-alert', tamperAlertLimiter, async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 
