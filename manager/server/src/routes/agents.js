@@ -23,6 +23,12 @@ const VALID_BROWSER_UPLOAD_CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']
 // size default).
 const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 
+const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat']);
+// Same backstop reasoning as the other per-batch caps above -- the agent
+// is expected to flush well under this (see PhishingUrlDetector's batch
+// size default).
+const MAX_PHISHING_URL_EVENTS_PER_BATCH = 1000;
+
 // Shared by every agent-facing route below the register call: resolves
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
@@ -585,6 +591,127 @@ router.post('/browser-upload-events', async (req, res) => {
 
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
+
+// Validates one item of the `events` array against the
+// phishing_url_events check constraints (migration 0021). Returns an
+// error string, or null if valid. Every item here already represents a
+// positive match -- see PhishingUrlDetector.cs -- so unlike
+// validateBrowserUploadEventItem there is no confidence tier to check;
+// match_type plus its corresponding required/exclusive field
+// (blocklist_source xor matched_brand) is what the DB check constraint
+// actually enforces, mirrored here so a bad batch fails with a clear
+// per-field message instead of a raw Postgres constraint-violation error.
+function validatePhishingUrlEventItem(item, index) {
+  if (!item || typeof item !== 'object') {
+    return `events[${index}] must be an object`;
+  }
+  const {
+    url,
+    host,
+    browser_process_name: browserProcessName,
+    browser_process_id: browserProcessId,
+    match_type: matchType,
+    blocklist_source: blocklistSource,
+    matched_brand: matchedBrand,
+    notes,
+    occurred_at: occurredAt,
+  } = item;
+
+  if (!url || typeof url !== 'string') {
+    return `events[${index}].url is required`;
+  }
+  if (!host || typeof host !== 'string') {
+    return `events[${index}].host is required`;
+  }
+  if (!browserProcessName || typeof browserProcessName !== 'string') {
+    return `events[${index}].browser_process_name is required`;
+  }
+  if (!Number.isInteger(browserProcessId) || browserProcessId < 0) {
+    return `events[${index}].browser_process_id must be a non-negative integer`;
+  }
+  if (!matchType || !VALID_PHISHING_URL_MATCH_TYPES.has(matchType)) {
+    return `events[${index}].match_type must be one of: ${[...VALID_PHISHING_URL_MATCH_TYPES].join(', ')}`;
+  }
+  if (matchType === 'blocklist') {
+    if (!blocklistSource || typeof blocklistSource !== 'string') {
+      return `events[${index}].blocklist_source is required when match_type is "blocklist"`;
+    }
+    if (matchedBrand !== undefined && matchedBrand !== null) {
+      return `events[${index}].matched_brand must not be set when match_type is "blocklist"`;
+    }
+  } else {
+    if (!matchedBrand || typeof matchedBrand !== 'string') {
+      return `events[${index}].matched_brand is required when match_type is "typosquat"`;
+    }
+    if (blocklistSource !== undefined && blocklistSource !== null) {
+      return `events[${index}].blocklist_source must not be set when match_type is "typosquat"`;
+    }
+  }
+  if (!notes || typeof notes !== 'string') {
+    return `events[${index}].notes is required -- every detection must explain why it was flagged`;
+  }
+  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
+    return `events[${index}].occurred_at must be a valid timestamp`;
+  }
+
+  return null;
+}
+
+// POST /api/agents/phishing-url-events
+// Requires "Authorization: Bearer <token>". Batch ingest for URL phishing
+// detection (see agent/Services/PhishingUrlDetector.cs) -- the agent
+// buffers locally (PhishingUrlEventQueue) and flushes periodically, same
+// shape as print-events/browser-upload-events above. Detection/logging
+// only: this route never blocks or rejects a request based on what the
+// events describe. Every accepted row triggers incidentize_phishing_url_
+// event (migration 0021) unconditionally -- see that migration's header
+// for why this source has no confidence-tier filter the way browser_
+// upload does.
+router.post('/phishing-url-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_PHISHING_URL_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_PHISHING_URL_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validatePhishingUrlEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => ({
+    endpoint_id: endpoint.id,
+    url: item.url,
+    host: item.host,
+    browser_process_name: item.browser_process_name,
+    browser_process_id: item.browser_process_id,
+    match_type: item.match_type,
+    blocklist_source: item.blocklist_source || null,
+    matched_brand: item.matched_brand || null,
+    notes: item.notes,
+    occurred_at: item.occurred_at,
+  }));
+
+  const { error } = await supabase.from('phishing_url_events').insert(rows);
+
+  if (error) {
+    console.error('[phishing-url-events] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
 const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
 
 // GET /api/agents/commands

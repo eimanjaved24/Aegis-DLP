@@ -1883,11 +1883,134 @@ action (see "Manager API" below for `GET /api/audit-logs` itself):
   visible to admin/auditor/super_admin, but it is the one secret that
   appears in the trail.
 
+## 13. URL phishing detection (heuristic + blocklist, detection-only)
+
+Policy-gated (`detect_phishing_url`), same "explicitly enabled per
+policy/device group, never on by default" principle as every other
+enforcement/detection channel in this repo. When the policy is off,
+`PhishingUrlDetector` does nothing at all on its tick -- no
+foreground-window lookup, no address-bar read, no network call -- not
+just "reads happen but nothing gets reported".
+
+**Scope this round: URL detection only.** Email phishing detection is
+explicitly out of scope and deferred -- **there is no real mail-client
+hook on this agent today (no Outlook/IMAP read access), and won't be
+until a separate EmailDLP module exists.** An earlier, unmerged branch
+(`split/phishing-detection`) built an interim email extractor on top of
+OCR'd screen text; that data source is out of scope for this round and
+was not reused -- see "What was investigated but not reused" below.
+
+### Detection targets, and exactly what data each one actually uses
+
+- **Known-bad URL patterns** -- checked against a real, live, continuously-
+  updated blocklist: [abuse.ch's URLhaus `text_online` feed](https://urlhaus.abuse.ch/downloads/text_online/)
+  (`PhishingBlocklistFeed`), refreshed on a timer (default every 6h,
+  `Agent:PhishingBlocklistRefreshIntervalSeconds`), never baked into the
+  repo as a static snapshot. Host-level matching, not exact-URL matching
+  -- see that class's remarks for the tradeoff this implies.
+- **Typosquatted domains** -- a small, explicitly documented heuristic
+  (`TyposquatHeuristic`): edit-distance-1-or-2 from a hand-picked list of
+  well-known brand domains (catches `paypa1.com`, `gogle.com`), plus a
+  second rule for brand-name-plus-suspicious-keyword domains edit
+  distance can't catch (`paypal-login.com`). Both rules, their known
+  false-positive/false-negative tradeoffs, and the exact brand/keyword
+  lists are documented in that class's own comments -- this is a
+  heuristic, not a hardened detection guarantee, and it will both miss
+  real typosquats of brands not on the list and occasionally flag an
+  unrelated legitimate domain that happens to be edit-distance-1 from a
+  big brand name.
+- **Data source for both of the above:** the browser's current address
+  bar, read via the same `BrowserAddressBarReader`/`BrowserProcessMonitor`
+  infrastructure `BrowserUploadDetector` already uses (see section 8) --
+  sampled on a timer (`Agent:PhishingUrlPollIntervalSeconds`, default
+  10s) against whatever browser window is currently in the foreground,
+  not triggered by a file-dialog event this time.
+- **"Mismatched display-text vs actual link" -- NOT implemented, and not
+  simulated.** This was one of the originally-discussed detection
+  targets. Reading the address bar only ever reveals the URL actually
+  navigated to; it has no visibility into an arbitrary page's anchor
+  tags (a link whose visible text says one thing and whose `href` points
+  somewhere else). That would require real page-DOM access this agent
+  does not have -- a browser-extension-based approach, not a UI-
+  Automation one. Explicitly deferred, not quietly dropped.
+- **Email attachment/sender patterns -- NOT implemented, explicitly
+  deferred.** See the scope note above.
+
+### What was investigated but not reused
+
+An earlier, unmerged branch (`split/phishing-detection`, itself a split
+of a much older combined commit) had a fuller-looking implementation:
+its own OCR-sourced URL/email extractors, a trained scikit-learn
+classifier pair (`ml-models/phishing`, `ml-models/email-phishing`) served
+by a standalone Python `phishing-service`, and its own `detections`
+table (pre-dating this repo's real `incidents`/`alerts` schema from
+section 9). None of it was ported in:
+
+- Its URL/email extraction both depended on OCR'd screen text, which is
+  out of scope for this round (and the email side has no replacement
+  data source yet regardless -- see above).
+- Its persistence layer targeted a schema that predates and doesn't
+  connect to the real Round 2 incident pipeline this round writes into
+  instead.
+- Its ML classifier is real, non-trivial work (real PhishTank/Tranco-
+  sourced training data, a documented data-leakage fix), but is a static
+  point-in-time snapshot with no wired-in refresh, requires standing up a
+  third runtime (a Python microservice) this project doesn't otherwise
+  have, and its trained model file alone is 76MB -- a real repo-hygiene
+  cost. This round's blocklist approach (URLhaus, refreshed live) and
+  heuristic approach (a small documented rule set) were chosen instead,
+  per this milestone's explicit scope.
+- Its policy-gating pattern (a policy flips an injected singleton boolean
+  flag, a worker reads it) *was* reused conceptually -- see
+  `PhishingDetectionState`/`PolicyWorker.cs` -- hand-written fresh against
+  this agent's current six-hosted-service `Program.cs`, not diffed from
+  that branch (whose `Program.cs`/`PolicyWorker.cs` predate several
+  milestones this repo now has).
+
+### Schema and incident reporting
+
+`phishing_url_events` (migration `0021_phishing_url_detection.sql`) is a
+new raw event table, same shape/spirit as `print_events`/
+`browser_upload_events`: the agent reports what it observed, and an
+`AFTER INSERT` trigger converts every row into an `incidents` row
+(`source = 'phishing_url'`, `action_taken = 'logged'` -- detection only,
+never blocks) plus an `alerts` row, same mechanism section 9 already
+established. Unlike `browser_upload_events` (which logs every detection
+regardless of confidence tier, and its trigger filters by tier), every
+row in `phishing_url_events` already represents a positive match --
+`PhishingUrlDetector` only ever enqueues once the blocklist or heuristic
+has already flagged the host -- so this migration's conversion trigger
+is unconditional, with no confidence-tier filter.
+
+### Verifying it's working
+
+1. Create a `detect_phishing_url` policy (Policies page), initially
+   **disabled**, targeting a test endpoint/group.
+2. Confirm the agent logs `[POLICY] detect_phishing_url = False.` and
+   that browsing to a known-bad URL produces no detection and no
+   incident -- the policy being off must mean zero effect, not just
+   zero reporting.
+3. Enable the policy, confirm the agent logs
+   `[POLICY] detect_phishing_url = True.` on its next policy poll.
+4. Navigate a monitored browser (Chrome/Edge/Firefox) to a URL whose host
+   is currently listed on the real URLhaus feed (or a domain matching
+   `TyposquatHeuristic`'s rules, e.g. a throwaway test page at
+   `paypa1-example.test` if you control DNS for it) and confirm: the
+   agent logs `[PHISHING] Suspicious URL detected (...)`, an incident
+   appears on the Incidents page with source "Phishing URL", and a
+   corresponding alert appears in the Alert Center.
+5. Navigate to a genuinely clean, high-traffic legitimate domain (e.g.
+   one from the real Tranco top-domains list, `https://tranco-list.eu/`)
+   and confirm no detection/incident is produced.
+6. Confirm re-visiting the same flagged host within
+   `ReDetectionCooldown` (30 minutes) does not produce a second incident
+   -- client-side dedup, not a database constraint.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -1940,5 +2063,14 @@ for why). Also explicitly out of scope for the audit-logs milestone
 specifically: agent-side actions (policy application, enforcement events
 -- already covered by the incident/event system, see section 9),
 read/access logging (only writes are recorded), and automated
-retention/pruning of `audit_logs` (see "Audit logs" above). All come
-later.
+retention/pruning of `audit_logs` (see "Audit logs" above). Also
+explicitly out of scope for the phishing-detection milestone
+specifically (see section 13): **email phishing detection entirely**
+(no real mail-client integration exists on this agent yet -- deferred,
+not simulated with an interim OCR-based extractor), "mismatched
+display-text vs actual link" detection (no page-DOM visibility exists to
+support it), blocking/quarantining a flagged navigation (detection/
+logging only, same as browser upload detection), and the ML-classifier
+approach an earlier unmerged branch explored (see section 13's "What was
+investigated but not reused" -- a deliberate scope decision, not a gap).
+All come later.

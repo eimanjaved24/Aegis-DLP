@@ -8,6 +8,7 @@ const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_printing', label: 'Block printing' },
+  { value: 'detect_phishing_url', label: 'Detect phishing URLs (browser)' },
 ];
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express

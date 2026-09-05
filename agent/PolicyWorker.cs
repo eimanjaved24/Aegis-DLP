@@ -27,6 +27,7 @@ public class PolicyWorker : BackgroundService
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly IPrintEnforcer _printEnforcer;
+    private readonly PhishingDetectionState _phishingDetectionState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -37,6 +38,7 @@ public class PolicyWorker : BackgroundService
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
         IPrintEnforcer printEnforcer,
+        PhishingDetectionState phishingDetectionState,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -46,6 +48,7 @@ public class PolicyWorker : BackgroundService
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
         _printEnforcer = printEnforcer;
+        _phishingDetectionState = phishingDetectionState;
         _options = options;
     }
 
@@ -251,9 +254,19 @@ public class PolicyWorker : BackgroundService
                 printResult.Detail);
         }
 
+        // No OS-level action here, so nothing to fail -- this just flips
+        // the in-memory flag PhishingUrlDetector reads at the top of every
+        // tick before doing any browser polling at all. Detection/logging
+        // only, same discipline as browser upload detection: this is never
+        // an enforcement channel like the three above it.
+        var phishingItem = policy.Policies.Find(p => p.Type == "detect_phishing_url");
+        var shouldDetectPhishing = phishingItem?.Enabled ?? false;
+        _phishingDetectionState.Enabled = shouldDetectPhishing;
+        _logger.LogInformation("[POLICY] detect_phishing_url = {ShouldDetect}.", shouldDetectPhishing);
+
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing" && item.Type != "detect_phishing_url")
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

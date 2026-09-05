@@ -10,6 +10,7 @@ export const SOURCE_LABELS = {
   clipboard: 'Clipboard',
   printing: 'Printing',
   browser_upload: 'Browser upload',
+  phishing_url: 'Phishing URL',
 };
 
 export const STATUS_LABELS = {
