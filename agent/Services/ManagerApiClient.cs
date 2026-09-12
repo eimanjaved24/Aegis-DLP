@@ -185,5 +185,23 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
         using var response = await _http.SendAsync(message, ct);
         response.EnsureSuccessStatusCode();
     }
+    // --- Add this method to ManagerApiClient.cs, alongside
+// UploadFileEventsAsync / UploadBrowserUploadEventsAsync. Nothing else in
+// that file changes. ---
+
+    public async Task<PiiScanEventBatchResponse> UploadPiiScanEventsAsync(string apiToken, PiiScanEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/pii-scan-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<PiiScanEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty pii-scan-events response.");
+    }
 }
 

@@ -1,5 +1,8 @@
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
 using Microsoft.Extensions.Options;
@@ -13,6 +16,16 @@ namespace EndpointDlp.Agent.Services;
 // and any currently-attached USB drive, via one FileSystemWatcher per
 // location. Always active, not policy-gated: this is visibility, the same
 // as heartbeat/inventory, not an enforcement channel like IUsbEnforcer.
+//
+// PII / SENSITIVE-DATA DISCOVERY (added this round): unlike file-activity
+// visibility above, discovery content scanning IS strictly policy-gated --
+// see TryScanForPii. A create/modify event is always recorded as a plain
+// file event regardless of policy (unchanged behavior); whether its
+// CONTENT ever gets read at all is a separate, later decision gated on an
+// active, enabled pii_discovery policy. No policy enabling discovery for
+// this device/group -> the file is never opened for scanning, full stop --
+// this is checked before any file I/O beyond the size/extension checks
+// FileSystemWatcher's event already gave us for free.
 //
 // Two things FileSystemWatcher itself cannot do, which shapes the design
 // below and is called out in the root README:
@@ -31,6 +44,8 @@ public class FileActivityWatcher : BackgroundService
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly FileEventQueue _queue;
+    private readonly PolicyStore _policyStore;
+    private readonly PiiScanEventQueue _piiScanQueue;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     // Desktop/Downloads/Documents/network-drive watchers, rebuilt whenever
@@ -45,18 +60,56 @@ public class FileActivityWatcher : BackgroundService
 
     private string? _currentUser;
     private DateTime _lastFlush = DateTime.MinValue;
+    private DateTime _lastPiiScanFlush = DateTime.MinValue;
+
+    // Compiled discovery config, cached against the resolved_hash it was
+    // built from -- avoids recompiling custom regex rules on every single
+    // scanned file. Rebuilt only when PolicyStore's cached policy actually
+    // changes. Deliberately NOT the reason a stale/no-policy state is
+    // considered "enabled" -- the null check in TryScanForPii always
+    // consults PolicyStore.Load() fresh for the enabled/present check
+    // itself; this cache only avoids re-compiling regexes, it is never
+    // the source of truth for whether scanning is allowed.
+    private string? _cachedForHash;
+    private PiiDiscoveryDetector.DetectorConfig? _cachedDetectorConfig;
+    private string? _cachedPolicyId;
+
+    // De-dupe cache for the PII scan hook -- FOUND DURING LIVE
+    // VERIFICATION (VM testing), not anticipated in the original design:
+    // FileSystemWatcher routinely raises MULTIPLE Changed notifications
+    // for a single logical write, because this watcher subscribes to
+    // both NotifyFilters.LastWrite and NotifyFilters.Size (see
+    // TryAddWatcher) and Windows/NTFS can flush those as separate
+    // underlying events even for one save. Without this cache, a single
+    // file save was observed producing 2x (Notepad save) to ~dozens of
+    // duplicate scans (a large multi-write PowerShell script), each one
+    // faithfully reported as a separate incident/alert -- correct data,
+    // wrongly multiplied. Keyed by file path; the value is a hash of the
+    // exact content last scanned for that path and when. A scan is
+    // skipped only when BOTH the path and the content hash match a very
+    // recent prior scan -- genuinely different content (even scanned
+    // moments later) is never suppressed, only literal re-notifications
+    // of content that hasn't changed.
+    private readonly object _piiDedupeLock = new();
+    private readonly Dictionary<string, (string ContentHash, DateTime ScannedAt)> _recentPiiScans = new();
+    private static readonly TimeSpan PiiScanDedupeWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PiiDedupeCacheEntryLifetime = TimeSpan.FromMinutes(5);
 
     public FileActivityWatcher(
         ILogger<FileActivityWatcher> logger,
         ManagerApiClient api,
         ConfigStore configStore,
         FileEventQueue queue,
+        PolicyStore policyStore,
+        PiiScanEventQueue piiScanQueue,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
         _api = api;
         _configStore = configStore;
         _queue = queue;
+        _policyStore = policyStore;
+        _piiScanQueue = piiScanQueue;
         _options = options;
     }
 
@@ -70,7 +123,9 @@ public class FileActivityWatcher : BackgroundService
             {
                 ReconcileUserScopedWatchers();
                 ReconcileUsbWatchers();
+                CleanupPiiDedupeCache();
                 await MaybeFlushAsync(stoppingToken);
+                await MaybeFlushPiiScanAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -227,6 +282,36 @@ public class FileActivityWatcher : BackgroundService
         }
     }
 
+    // Cheap, non-cryptographic-purpose hash -- this only ever needs to
+    // answer "is this the exact same content I just scanned", not
+    // withstand adversarial collision, so SHA256 (already available,
+    // no extra package) is simply the most convenient correct tool, not
+    // a security choice.
+    private static string ComputeContentHash(string text)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(bytes);
+    }
+
+    // Bounds _recentPiiScans' memory growth for a long-running agent that
+    // touches many distinct files over time -- entries are only ever
+    // useful within PiiScanDedupeWindow (5s) of being written, so
+    // anything older than a much more generous 5-minute retention is
+    // pure dead weight. Called once per ExecuteAsync tick, same cadence
+    // as the watcher-reconciliation calls it sits alongside.
+    private void CleanupPiiDedupeCache()
+    {
+        var cutoff = DateTime.UtcNow - PiiDedupeCacheEntryLifetime;
+        lock (_piiDedupeLock)
+        {
+            var stale = _recentPiiScans.Where(kv => kv.Value.ScannedAt < cutoff).Select(kv => kv.Key).ToList();
+            foreach (var key in stale)
+            {
+                _recentPiiScans.Remove(key);
+            }
+        }
+    }
+
     private void OnFsEvent(FileSystemEventArgs e, string eventType, string locationType)
     {
         try
@@ -251,6 +336,17 @@ public class FileActivityWatcher : BackgroundService
                 DateTimeOffset.UtcNow.ToString("O"));
 
             _queue.Enqueue(item);
+
+            // PII discovery: only ever considered for create/modify --
+            // deletes have nothing left to read, and rename/move is a
+            // stated gap (see OnRenamed's doc comment). This call is
+            // where policy-gating actually begins; nothing above this line
+            // read the file's content, only its name/size/existence, same
+            // as ordinary file-activity visibility.
+            if (eventType is "create" or "modify")
+            {
+                TryScanForPii(e.FullPath, locationType);
+            }
         }
         catch (Exception ex)
         {
@@ -281,10 +377,264 @@ public class FileActivityWatcher : BackgroundService
                 DateTimeOffset.UtcNow.ToString("O"));
 
             _queue.Enqueue(item);
+
+            // Deliberately NOT scanned: a rename/move doesn't change file
+            // content, and scanning every renamed file (e.g. a whole
+            // folder renamed, which fires one Renamed event per file
+            // under it) would be a lot of re-reads for content that was
+            // almost always already scanned at create/modify time. Stated
+            // gap: a file that arrives via a same-root move from an
+            // unwatched location, or is renamed INTO a scanned extension
+            // from an unscanned one (e.g. "notes.tmp" -> "notes.csv")
+            // without ever firing Created/Changed again, is not caught
+            // this round. Documented here rather than silently handled.
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to record a rename/move file event for {Path}.", e.FullPath);
+        }
+    }
+
+    // --- PII / sensitive-data discovery scan hook -----------------------
+    //
+    // Every check in this method that can run WITHOUT opening the file is
+    // deliberately ordered before the one line that does (File.ReadAllText
+    // near the bottom). Policy-off, wrong location type, wrong extension,
+    // and over-size-cap are all resolved from PolicyStore's cached policy
+    // and the filesystem's own metadata (FileInfo.Length) -- none of that
+    // is "the file's content". This ordering is what "confirm at the
+    // source, not just that reporting is suppressed" (this round's
+    // verification standard) actually means in code: the read call itself
+    // must not execute, not merely have its output discarded afterward.
+    private void TryScanForPii(string path, string locationType)
+    {
+        try
+        {
+            var policy = _policyStore.Load();
+            if (policy is null)
+            {
+                return; // no policy ever fetched -- never scan
+            }
+
+            var piiPolicy = policy.Policies.FirstOrDefault(p => p.Type == "pii_discovery" && p.Enabled);
+            if (piiPolicy?.DiscoveryConfig is not { } config)
+            {
+                return; // no active, enabled pii_discovery policy for this device/group -- never scan
+            }
+
+            if (!config.LocationTypes.Contains(locationType))
+            {
+                return; // policy doesn't scope discovery to this location
+            }
+
+            var extension = NormalizeExtension(path);
+            var opts = _options.CurrentValue;
+            if (extension is null || !opts.PiiScanAllowedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            {
+                _logger.LogInformation(
+                    "[PII] Skipped {Path}: extension {Extension} is not in the scanned set ({Allowed}).",
+                    path, extension ?? "(none)", string.Join(", ", opts.PiiScanAllowedExtensions));
+                return;
+            }
+
+            long size;
+            try
+            {
+                size = new FileInfo(path).Length;
+            }
+            catch (Exception)
+            {
+                // File vanished/inaccessible between the event firing and
+                // this check -- same "common and expected" reasoning as
+                // TryGetFileSize below. Nothing to scan.
+                return;
+            }
+
+            if (size > opts.PiiScanMaxFileSizeBytes)
+            {
+                _logger.LogInformation(
+                    "[PII] Skipped {Path}: size {Size} bytes exceeds the {Cap} byte cap.",
+                    path, size, opts.PiiScanMaxFileSizeBytes);
+                return;
+            }
+
+            // Every gate above this line is metadata-only. This is the
+            // one and only place file content is read for discovery, and
+            // it only executes once every gate above has passed.
+            string text;
+            try
+            {
+                text = File.ReadAllText(path);
+            }
+            catch (Exception ex)
+            {
+                // Locked/transient -- common for a file mid-write when
+                // "modify" fires. Not scanned this pass; a subsequent
+                // modify event (if any) gets another chance.
+                _logger.LogDebug(ex, "[PII] Could not read {Path} for scanning (likely still open by the writer).", path);
+                return;
+            }
+
+            // De-dupe check (see field doc comment above) -- must happen
+            // AFTER the read (we need the actual content to hash) but
+            // BEFORE running the detector, so a confirmed duplicate skips
+            // the (admittedly cheap) Scan() call too, not just the
+            // reporting step.
+            var contentHash = ComputeContentHash(text);
+            lock (_piiDedupeLock)
+            {
+                if (_recentPiiScans.TryGetValue(path, out var last)
+                    && last.ContentHash == contentHash
+                    && DateTime.UtcNow - last.ScannedAt < PiiScanDedupeWindow)
+                {
+                    _logger.LogDebug(
+                        "[PII] Skipped re-scan of {Path}: identical content was already scanned {Ms}ms ago -- " +
+                        "likely a duplicate FileSystemWatcher notification for the same write, not a real change.",
+                        path, (DateTime.UtcNow - last.ScannedAt).TotalMilliseconds);
+                    return;
+                }
+
+                _recentPiiScans[path] = (contentHash, DateTime.UtcNow);
+            }
+
+            var detectorConfig = GetOrBuildDetectorConfig(policy.ResolvedHash, piiPolicy.Id, config);
+            var matches = PiiDiscoveryDetector.Scan(text, detectorConfig);
+
+            foreach (var match in matches)
+            {
+                var item = new PiiScanEventItem(
+                    match.DetectionType,
+                    match.RuleName,
+                    match.MaskedValue,
+                    match.Confidence,
+                    match.RiskScore,
+                    match.HasChecksum,
+                    match.ChecksumValid,
+                    path,
+                    Path.GetFileName(path),
+                    extension,
+                    locationType,
+                    piiPolicy.Id,
+                    DateTimeOffset.UtcNow.ToString("O"));
+
+                _piiScanQueue.Enqueue(item);
+            }
+
+            if (matches.Count > 0)
+            {
+                _logger.LogInformation("[PII] {Count} detection(s) found in {Path}.", matches.Count, path);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[PII] Discovery scan failed for {Path}.", path);
+        }
+    }
+
+    // Compiles custom regex rules once per resolved-policy-hash change
+    // rather than once per scanned file -- PolicyPollIntervalSeconds is
+    // typically much longer than FileActivityPollIntervalSeconds, so this
+    // avoids redundant Regex compilation on every single qualifying file
+    // write. A rule with an invalid/unparseable pattern (shouldn't happen
+    // given routes/policies.js's server-side compile-check, but a stale
+    // cached policy.json from before that validation existed is a real
+    // possibility) is logged and skipped rather than aborting the whole
+    // scan.
+    private PiiDiscoveryDetector.DetectorConfig GetOrBuildDetectorConfig(
+        string resolvedHash, string policyId, DiscoveryConfig config)
+    {
+        if (_cachedForHash == resolvedHash && _cachedPolicyId == policyId && _cachedDetectorConfig is not null)
+        {
+            return _cachedDetectorConfig;
+        }
+
+        var customRegexRules = new List<PiiDiscoveryDetector.CustomRegexRule>();
+        foreach (var rule in config.CustomRegexRules)
+        {
+            try
+            {
+                var compiled = new Regex(rule.Pattern, RegexOptions.Compiled, TimeSpan.FromMilliseconds(500));
+                customRegexRules.Add(new PiiDiscoveryDetector.CustomRegexRule(rule.Name, compiled));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[PII] Custom regex rule '{Name}' failed to compile -- skipping it for this scan.", rule.Name);
+            }
+        }
+
+        var customKeywordRules = config.CustomKeywordRules
+            .Select(r => new PiiDiscoveryDetector.CustomKeywordRule(r.Name, r.Keywords))
+            .ToList();
+
+        var detectorConfig = new PiiDiscoveryDetector.DetectorConfig(
+            CardNumber: config.Detectors.Contains("card_number"),
+            Iban: config.Detectors.Contains("iban"),
+            NationalId: config.Detectors.Contains("national_id"),
+            Phone: config.Detectors.Contains("phone"),
+            PassportNumber: config.Detectors.Contains("passport_number"),
+            CustomRegexRules: customRegexRules,
+            CustomKeywordRules: customKeywordRules);
+
+        _cachedForHash = resolvedHash;
+        _cachedPolicyId = policyId;
+        _cachedDetectorConfig = detectorConfig;
+        return detectorConfig;
+    }
+
+    private async Task MaybeFlushPiiScanAsync(CancellationToken ct)
+    {
+        var queued = _piiScanQueue.Count();
+        if (queued == 0)
+        {
+            return;
+        }
+
+        var opts = _options.CurrentValue;
+        var flushInterval = TimeSpan.FromSeconds(Math.Max(5, opts.PiiScanFlushIntervalSeconds));
+        var batchSize = Math.Max(1, opts.PiiScanBatchSize);
+        var thresholdHit = queued >= batchSize;
+        var intervalElapsed = DateTime.UtcNow - _lastPiiScanFlush >= flushInterval;
+
+        if (!thresholdHit && !intervalElapsed)
+        {
+            return;
+        }
+
+        var identity = _configStore.Load();
+        if (identity is null)
+        {
+            _logger.LogDebug("Not registered with the manager yet -- {Count} PII scan event(s) remain queued locally.", queued);
+            return;
+        }
+
+        var batch = _piiScanQueue.PeekBatch(batchSize);
+        if (batch.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = await _api.UploadPiiScanEventsAsync(identity.ApiToken, new PiiScanEventBatchRequest(batch), ct);
+            _piiScanQueue.RemoveFlushed(batch.Count);
+            _lastPiiScanFlush = DateTime.UtcNow;
+            _logger.LogInformation(
+                "Flushed {Sent} PII scan event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",
+                batch.Count,
+                response.Inserted,
+                _piiScanQueue.Count());
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _lastPiiScanFlush = DateTime.UtcNow;
+            _logger.LogWarning(
+                ex,
+                "Failed to flush queued PII scan events to the manager -- still buffered locally ({Remaining} events), will retry next cycle.",
+                _piiScanQueue.Count());
         }
     }
 

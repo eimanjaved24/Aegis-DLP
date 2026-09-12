@@ -66,6 +66,7 @@ builder.Services.AddHttpClient<ManagerApiClient>();
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
+builder.Services.AddSingleton<PiiScanEventQueue>();
 builder.Services.AddSingleton<BrowserUploadEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();

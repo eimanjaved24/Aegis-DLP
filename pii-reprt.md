@@ -1,0 +1,166 @@
+# PII / Sensitive Data Discovery — Step 3 Verification Report
+
+## Build status
+
+- Agent (`dotnet build`): clean, 0 warnings, 0 errors.
+- Agent unit tests (`dotnet test`, `EndpointDlp.Agent.Tests`): 18/18 passing.
+- Manager server (`node -c`, `npm start`): starts cleanly, serving on port 4000.
+- Manager frontend (`vite build`): builds cleanly (pre-existing chunk-size
+  warning, unrelated to this feature — one new component file, no new
+  dependencies).
+- Migration `0022_pii_discovery.sql`: applied successfully after one
+  correction (see "Bugs found and fixed" below).
+
+## Policy-gating: explicit confirmation
+
+Verified live, not just by code review:
+
+- With no `pii_discovery` policy present, a file containing seeded card/IBAN
+  data produced **zero** `[PII]` log activity and **zero** `pii_scan_events`
+  rows (Phase 1).
+- After creating and enabling a `pii_discovery` policy, the same class of
+  file was correctly scanned (Phase 3).
+- After disabling the policy again, a fresh seeded file produced **zero**
+  activity again (Phase 9) — confirming the gate tracks live policy state
+  in both directions, not just at first read.
+- The ordering in `FileActivityWatcher.TryScanForPii` was designed so the
+  policy/location/extension/size checks all run before the one line that
+  reads file content (`File.ReadAllText`) — verified in Phase 6/7 logs,
+  where skip decisions were logged before any read occurred.
+
+## Live end-to-end run
+
+A seeded test file containing synthetic card, IBAN, CNIC, phone, and
+passport values, plus one custom-regex match and one custom-keyword match,
+produced:
+
+- 7 correct detections in the agent log
+- 7 rows in `pii_scan_events`, each with a correctly masked value (e.g.
+  `4111 **** **** 1111`, never the raw number)
+- 7 corresponding rows in `incidents` (source `pii_discovery`,
+  `action_taken = logged`), created automatically by the migration's
+  trigger — no separate incident-writing code needed
+- 7 corresponding rows in `alerts`, visible in the manager frontend's
+  Alert Center, with severity correctly split (`warning` for
+  checksum-validated detections — card/IBAN, `info` for shape-only/custom
+  ones)
+
+## File-type / size-limit enforcement
+
+- A `.docx` file was skipped and logged (`extension docx is not in the
+  scanned set (txt, csv, log, json)`) before any read — zero
+  `pii_scan_events` rows produced.
+- A file exceeding 5MB was skipped and logged at every size checked,
+  confirming the cap is enforced from file metadata alone, never from a
+  partial read — zero `pii_scan_events` rows produced.
+
+## Negative-result checks
+
+- A file with realistic prose and no PII patterns produced zero detections
+  (Phase 5).
+- A file with checksum-valid-but-obviously-fake values (Visa test number,
+  synthetic CNIC) placed near suppressive context words ("test", "sample",
+  "dummy", "example") was correctly suppressed — zero detections (Phase 4).
+- A file placed in a location the policy didn't enable scanning for was
+  correctly skipped by the location-scope gate before the extension/size
+  checks even ran (Phase 8).
+
+## Bugs found and fixed during this round
+
+1. **Migration constraint gap.** The first version of
+   `0022_pii_discovery.sql` rewrote `policies_type_check` without
+   including `block_printing`, an existing type from a prior round that
+   wasn't visible in the migration files reviewed at design time.
+   Caught immediately by the database rejecting the migration
+   (`check constraint ... violated by some row`) before any damage;
+   fixed by querying the live constraint definition and correcting the
+   type list.
+
+2. **Dead code path in the phone-number regex.** Copied from
+   `split/pii-detection`'s original pattern, `PhonePattern` used a single
+   leading `\b` in front of an alternation between `0` (a word character)
+   and `+92` (starting with a non-word character). Because `\b` requires
+   a word/non-word transition, the `+92` branch could only ever match if
+   immediately preceded by a letter or digit — never true in any real
+   usage (preceded by whitespace, punctuation, or string start). Found by
+   a unit test (`Phone_InternationalFormat_IsDetected`), not by manual
+   review — the bug was latent in the source branch and would have shipped
+   silently otherwise. Fixed with per-branch boundary logic: `\b0` for the
+   digit-led branch (unchanged behavior), `(?<!\d)\+92` for the plus-led
+   branch (negative lookbehind for a digit, correctly permissive after
+   whitespace/punctuation/string-start).
+
+3. **Duplicate PII scan triggering (found during live VM testing, not
+   anticipated in the original design).** `FileSystemWatcher` routinely
+   raises multiple `Changed` notifications for a single logical file
+   write, because the watcher subscribes to both `NotifyFilters.LastWrite`
+   and `NotifyFilters.Size`, and Windows/NTFS can flush those as separate
+   events even for one save. Observed in testing as a single Notepad save
+   producing 2 identical detection passes (14 incidents/alerts instead of
+   7), and a multi-write PowerShell script producing many more. Fixed by
+   adding a short-window (5 second), content-hash-based de-dupe cache in
+   `FileActivityWatcher`: after reading a file's content (no extra read
+   cost, since the content is already in hand for scanning), its hash is
+   compared against the last hash scanned for that same path; a match
+   within the window skips re-scanning and re-reporting entirely.
+   Genuinely different content is never suppressed, even if scanned
+   moments later. Re-verified live after the fix: the same seeded file
+   now produces exactly 7 detections, 7 incidents, 7 alerts — no
+   duplicates.
+
+## Not live-verified, and why
+
+- **Multi-endpoint / group-vs-device targeting precedence specifically for
+  `pii_discovery`.** The precedence/exclusion resolver
+  (`policyResolver.js`) is shared, unmodified code already covered by its
+  own existing test suite (`policyResolver.test.js`), and `pii_discovery`
+  participates in it identically to every other policy type — but no live
+  two-endpoint test was run to confirm this end-to-end for this specific
+  type. Risk is low given the resolver has zero `pii_discovery`-specific
+  logic, but it wasn't clicked through.
+
+## Known, stated gaps (by design — deferred, not incomplete work)
+
+- **Rename/move events are never scanned**, only create/modify. A file
+  renamed into a scanned extension (e.g. `.tmp` → `.csv`) without a
+  subsequent write is not caught this round. Documented in
+  `FileActivityWatcher.OnRenamed`'s comment.
+- **Only `.txt`, `.csv`, `.log`, `.json` are scanned.** No binary,
+  Office document, or PDF text extraction this round — an explicit,
+  stated scope boundary per the approved plan, not a partial
+  implementation.
+- **Only `on_change` (event-driven) scanning is implemented.** No
+  on-demand or scheduled scan of files that already existed before a
+  policy was enabled. The wire format (`DiscoveryConfig.Trigger`) already
+  supports adding this later without another schema/API change.
+- **ML.NET confidence scoring is deferred**, per the approved scope for
+  this round. Detection is checksum validation (Luhn, IBAN mod-97) plus
+  negative-keyword-context suppression only — fully deterministic and
+  testable against known vectors, at the cost of the extra precision an
+  ML stage could add for ambiguous shape-only matches (CNIC, phone,
+  passport).
+- **Network-drive and USB location scanning** depend entirely on
+  `FileActivityWatcher`'s pre-existing drive-detection timing and
+  limitations (e.g. a drive mapped after monitoring starts isn't picked
+  up until the console user session changes) — unchanged, inherited
+  behavior, not something this feature altered or re-verified
+  independently.
+
+## Scope discipline
+
+- No changes were made to phishing detection, file classification,
+  forensic evidence, clipboard monitoring, screen OCR, or any Round 1–3
+  feature.
+- No manager/server or manager/frontend changes were made beyond what
+  this feature required (policy CRUD validation, the new agent-facing
+  ingest route, and the policy form's new conditional section).
+- The existing `incidents`/`alerts` schema was reused exactly as scoped —
+  no parallel detections table was created.
+
+## Branch status
+
+All work described above is on `feature/pii-file-discovery`, branched
+from current `main` (not from `split/pii-detection`, which was used only
+as a salvage/reference source per Step 1's findings). Ready to push;
+per the original instructions, this branch should not be merged except
+by the reviewer.
