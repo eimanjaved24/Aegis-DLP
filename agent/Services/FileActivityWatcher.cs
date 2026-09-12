@@ -25,7 +25,11 @@ namespace EndpointDlp.Agent.Services;
 // active, enabled pii_discovery policy. No policy enabling discovery for
 // this device/group -> the file is never opened for scanning, full stop --
 // this is checked before any file I/O beyond the size/extension checks
-// FileSystemWatcher's event already gave us for free.
+// FileSystemWatcher's event already gave us for free. Triggered off
+// create/modify events, and off rename/move specifically when it moves a
+// file INTO the scanned extension set from outside it (see OnRenamed) --
+// not off every rename/move, to avoid re-scanning content already
+// evaluated at its original create/modify event.
 //
 // Two things FileSystemWatcher itself cannot do, which shapes the design
 // below and is called out in the root README:
@@ -378,16 +382,38 @@ public class FileActivityWatcher : BackgroundService
 
             _queue.Enqueue(item);
 
-            // Deliberately NOT scanned: a rename/move doesn't change file
-            // content, and scanning every renamed file (e.g. a whole
-            // folder renamed, which fires one Renamed event per file
-            // under it) would be a lot of re-reads for content that was
-            // almost always already scanned at create/modify time. Stated
-            // gap: a file that arrives via a same-root move from an
-            // unwatched location, or is renamed INTO a scanned extension
-            // from an unscanned one (e.g. "notes.tmp" -> "notes.csv")
-            // without ever firing Created/Changed again, is not caught
-            // this round. Documented here rather than silently handled.
+            // PII discovery on rename/move: NOT a blanket re-scan of every
+            // renamed file (that would re-read content that was almost
+            // always already scanned at create/modify time, reintroducing
+            // the same kind of duplicate-reporting noise the dedupe cache
+            // above exists to prevent). Instead, this targets exactly the
+            // gap a create/modify-only hook leaves open: a file renamed
+            // INTO the scanned extension set from something that wasn't in
+            // it (e.g. "notes.tmp" -> "notes.csv", or an extensionless
+            // "data" -> "data.csv") never fires another Created/Changed
+            // event, so without this it would simply never be scanned at
+            // all. Reuses TryScanForPii as-is -- same policy/location/
+            // size/dedupe gating applies identically, this just adds a
+            // second call site into the same gated pipeline.
+            //
+            // Still NOT scanned, deliberately: a rename/move where the
+            // extension was already in the scanned set both before and
+            // after (e.g. "report.txt" -> "report_final.txt") -- that
+            // content was already evaluated at its prior create/modify
+            // event, and re-scanning on every subsequent rename would be
+            // pure noise for no new information.
+            var oldExtension = NormalizeExtension(e.OldFullPath);
+            var newExtension = NormalizeExtension(e.FullPath);
+            var opts = _options.CurrentValue;
+            var newExtensionIsScanned = newExtension is not null
+                && opts.PiiScanAllowedExtensions.Contains(newExtension, StringComparer.OrdinalIgnoreCase);
+            var oldExtensionWasScanned = oldExtension is not null
+                && opts.PiiScanAllowedExtensions.Contains(oldExtension, StringComparer.OrdinalIgnoreCase);
+
+            if (newExtensionIsScanned && !oldExtensionWasScanned)
+            {
+                TryScanForPii(e.FullPath, locationType);
+            }
         }
         catch (Exception ex)
         {
