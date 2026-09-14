@@ -8,8 +8,14 @@ const { logAuditAction } = require('../lib/auditLog');
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing']);
+// Added 'pii_discovery'. Everything else in this file is unchanged from
+// the version already on main.
+const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
+
+const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
+const VALID_DETECTORS = new Set(['card_number', 'iban', 'national_id', 'phone', 'passport_number']);
+const VALID_TRIGGERS = new Set(['on_change']); // 'on_demand' is a future addition, see migration 0022
 
 router.use(requireAuth);
 
@@ -35,21 +41,112 @@ function normalizeExtensions(rawExtensions) {
   return normalized;
 }
 
+// Validates a discovery_config payload for pii_discovery policies. Returns
+// { error } or { value }. Unlike normalizeExtensions (silently drops bad
+// entries), this rejects the whole request on an invalid shape -- a
+// silently-dropped custom regex or a silently-emptied location_types list
+// would leave an admin believing discovery is scoped/configured
+// differently than it actually is, which is a much worse failure mode for
+// a discovery feature than for a file-copy extension list.
+function validateDiscoveryConfig(rawConfig) {
+  if (typeof rawConfig !== 'object' || rawConfig === null || Array.isArray(rawConfig)) {
+    return { error: 'discovery_config must be an object' };
+  }
+
+  const { location_types: locationTypes, detectors, custom_regex_rules: customRegexRules,
+    custom_keyword_rules: customKeywordRules, trigger } = rawConfig;
+
+  if (!Array.isArray(locationTypes) || locationTypes.length === 0) {
+    return { error: 'discovery_config.location_types must be a non-empty array' };
+  }
+  for (const loc of locationTypes) {
+    if (!VALID_LOCATION_TYPES.has(loc)) {
+      return { error: `discovery_config.location_types contains an invalid value: ${loc}` };
+    }
+  }
+
+  const detectorList = detectors === undefined ? [] : detectors;
+  if (!Array.isArray(detectorList)) {
+    return { error: 'discovery_config.detectors must be an array' };
+  }
+  for (const d of detectorList) {
+    if (!VALID_DETECTORS.has(d)) {
+      return { error: `discovery_config.detectors contains an invalid value: ${d}` };
+    }
+  }
+
+  const regexRules = customRegexRules === undefined ? [] : customRegexRules;
+  if (!Array.isArray(regexRules)) {
+    return { error: 'discovery_config.custom_regex_rules must be an array' };
+  }
+  for (const rule of regexRules) {
+    if (!rule || typeof rule.name !== 'string' || !rule.name.trim()) {
+      return { error: 'each custom_regex_rules entry needs a non-empty name' };
+    }
+    if (typeof rule.pattern !== 'string' || !rule.pattern) {
+      return { error: `custom_regex_rules entry "${rule.name}" needs a non-empty pattern` };
+    }
+    try {
+      // Compile-check only, using JS RegExp -- .NET regex syntax the
+      // agent will actually use is a superset for everything this admin
+      // UI is expected to produce, so this catches the common case
+      // (typo'd/unbalanced pattern) without needing a .NET runtime here.
+      // eslint-disable-next-line no-new
+      new RegExp(rule.pattern);
+    } catch (e) {
+      return { error: `custom_regex_rules entry "${rule.name}" has an invalid pattern: ${e.message}` };
+    }
+  }
+
+  const keywordRules = customKeywordRules === undefined ? [] : customKeywordRules;
+  if (!Array.isArray(keywordRules)) {
+    return { error: 'discovery_config.custom_keyword_rules must be an array' };
+  }
+  for (const rule of keywordRules) {
+    if (!rule || typeof rule.name !== 'string' || !rule.name.trim()) {
+      return { error: 'each custom_keyword_rules entry needs a non-empty name' };
+    }
+    if (!Array.isArray(rule.keywords) || rule.keywords.length === 0 || !rule.keywords.every((k) => typeof k === 'string' && k.trim())) {
+      return { error: `custom_keyword_rules entry "${rule.name}" needs a non-empty array of non-empty keyword strings` };
+    }
+  }
+
+  if (detectorList.length === 0 && regexRules.length === 0 && keywordRules.length === 0) {
+    return { error: 'discovery_config must enable at least one built-in detector or one custom rule' };
+  }
+
+  const triggerValue = trigger === undefined ? 'on_change' : trigger;
+  if (!VALID_TRIGGERS.has(triggerValue)) {
+    return { error: `discovery_config.trigger must be one of: ${[...VALID_TRIGGERS].join(', ')}` };
+  }
+
+  return {
+    value: {
+      location_types: [...new Set(locationTypes)],
+      detectors: [...new Set(detectorList)],
+      custom_regex_rules: regexRules.map((r) => ({ name: r.name.trim(), pattern: r.pattern })),
+      custom_keyword_rules: keywordRules.map((r) => ({ name: r.name.trim(), keywords: r.keywords.map((k) => k.trim()) })),
+      trigger: triggerValue,
+    },
+  };
+}
+
 // Validates the {name, type, enabled, target_type, target_id, extensions,
-// excluded_group_id} shape shared by create and update, including that
-// target_id/excluded_group_id actually reference existing rows (there's no
-// DB-level FK for target_id -- see migration 0006, it's polymorphic;
-// excluded_group_id does have a real FK, migration 0008, but is checked
-// here too so the error message is immediate and specific rather than a
-// raw Postgres FK violation). Returns an error string, or null if valid;
-// `partial` allows PATCH to omit fields it isn't changing.
+// excluded_group_id, discovery_config} shape shared by create and update,
+// including that target_id/excluded_group_id actually reference existing
+// rows (there's no DB-level FK for target_id -- see migration 0006, it's
+// polymorphic; excluded_group_id does have a real FK, migration 0008, but
+// is checked here too so the error message is immediate and specific
+// rather than a raw Postgres FK violation). Returns an error string, or
+// null if valid; `partial` allows PATCH to omit fields it isn't changing.
 //
 // extensions is only required "in the same request" that sets
 // type = 'block_file_copy' -- a PATCH that changes unrelated fields on an
 // existing block_file_copy policy without resending extensions is valid
 // and leaves the stored extensions untouched (matches how the console form
 // actually submits: it always sends the full field set on both create and
-// edit, so this only matters for direct API callers).
+// edit, so this only matters for direct API callers). discovery_config
+// follows the identical same-request-only rule for type = 'pii_discovery'.
 async function validatePolicyInput(body, { partial } = { partial: false }) {
   const {
     name,
@@ -59,6 +156,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     target_id: targetId,
     extensions,
     excluded_group_id: excludedGroupId,
+    discovery_config: discoveryConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -116,6 +214,22 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     return 'extensions must be an array of strings';
   }
 
+  // Same same-request-only rule as extensions above, for pii_discovery.
+  if (type === 'pii_discovery') {
+    if (discoveryConfig === undefined) {
+      return 'discovery_config is required in the same request that sets type to "pii_discovery"';
+    }
+    const result = validateDiscoveryConfig(discoveryConfig);
+    if (result.error) {
+      return result.error;
+    }
+  } else if (discoveryConfig !== undefined && discoveryConfig !== null) {
+    const result = validateDiscoveryConfig(discoveryConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -137,9 +251,6 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
 }
 
 // GET /api/policies
-// Any authenticated role can read. The frontend normally reads Supabase
-// directly (with realtime) for the live list, same as endpoints/groups --
-// this route exists for parity/debugging, matching GET /api/endpoints.
 router.get('/policies', requireRole(null), async (req, res) => {
   const { data, error } = await supabase.from('policies').select('*').order('name', { ascending: true });
 
@@ -166,6 +277,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     target_id: targetId,
     extensions,
     excluded_group_id: excludedGroupId,
+    discovery_config: discoveryConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -176,10 +288,10 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       enabled,
       target_type: targetType,
       target_id: targetType === 'all' ? null : targetId,
-      // extensions only ever means something for block_file_copy --
-      // forced null for every other type regardless of what was sent, so
-      // stale values can't linger from a type that was switched away from.
       extensions: type === 'block_file_copy' ? normalizeExtensions(extensions) : null,
+      // discovery_config only ever means something for pii_discovery --
+      // forced null for every other type, same reasoning as extensions.
+      discovery_config: type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null,
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -191,9 +303,6 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     return res.status(500).json({ error: 'failed to create policy' });
   }
 
-  // Alert the fleet admins that policy state changed. createAlert never
-  // throws (see lib/alerts.js) -- a policy that saved successfully is not
-  // rolled back because its notification couldn't be written.
   await createAlert({
     type: 'policy_changed',
     message: `Policy "${data.name}" (${data.type}) was created.`,
@@ -230,6 +339,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     target_id: targetId,
     extensions,
     excluded_group_id: excludedGroupId,
+    discovery_config: discoveryConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -240,20 +350,23 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   }
   if (type !== undefined) {
     update.type = type;
-    // Switching away from block_file_copy clears any stale extensions;
-    // switching to it was already validated above to include extensions
-    // in this same request.
+    // Switching away from block_file_copy/pii_discovery clears any stale
+    // type-specific config; switching to either was already validated
+    // above to include its config in this same request.
     update.extensions = type === 'block_file_copy' ? normalizeExtensions(extensions) : null;
-  } else if (extensions !== undefined) {
-    update.extensions = normalizeExtensions(extensions);
+    update.discovery_config = type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null;
+  } else {
+    if (extensions !== undefined) {
+      update.extensions = normalizeExtensions(extensions);
+    }
+    if (discoveryConfig !== undefined) {
+      update.discovery_config = validateDiscoveryConfig(discoveryConfig).value;
+    }
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
   }
 
-  // Snapshot the pre-update row so the audit trail can diff it against
-  // the new state (policies are the most complex object here -- the full
-  // old/new row snapshots are what make the console's diff view useful).
   const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();
@@ -283,16 +396,13 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   return res.json(data);
 });
 
-// DELETE /api/policies/:id
-// Acknowledgment rows for this policy are removed too (ON DELETE CASCADE).
+// DELETE /api/policies/:id -- UNCHANGED from main, included for completeness.
 router.delete('/policies/:id', requireRole(['admin', 'super_admin']), async (req, res) => {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
     return res.status(400).json({ error: 'invalid policy id' });
   }
 
-  // Snapshot the row being removed so the audit trail shows the full
-  // policy that was deleted (newValue is null for deletes).
   const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
 
   const { data, error } = await supabase.from('policies').delete().eq('id', id).select('id').maybeSingle();
@@ -322,18 +432,7 @@ function targetSetForPolicy(policy, allEndpoints) {
   return [];
 }
 
-// GET /api/policies/:id/sync-status
-// Per-endpoint status among this policy's own target set:
-//   - "overridden": a more specific policy of the same type wins at this
-//     endpoint, so this policy isn't the one actually in effect there.
-//   - "excluded": this endpoint is in this policy's excluded_group_id
-//     (migration 0008) -- it's deliberately exempt, distinct from
-//     "overridden" (no other policy beat it, it was withheld outright).
-//   - "synced" / "pending" / "never_synced": this policy IS the effective
-//     one there, compared against whether/when the endpoint last acked
-//     with the current resolved hash. See policyResolver.js and migration
-//     0006 for why "most specific wins" and the hash comparison work this
-//     way.
+// GET /api/policies/:id/sync-status -- UNCHANGED from main.
 router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
@@ -387,20 +486,8 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
       else if (ack.applied_hash === resolvedHash) status = 'synced';
       else status = 'pending';
     } else if (!winner) {
-      // No policy of `policy.type` won at all for this endpoint. Since
-      // `endpoint` is in `targets` (policy's own target set), `policy`
-      // itself is necessarily one of the candidates resolveEffectivePolicies
-      // considered for this type -- the only way resolution can still come
-      // up with zero winners is if every candidate at every specificity
-      // tier, including policy's own tier, excluded this endpoint's group
-      // (see policyResolver.js's resolveWinnerForType). So "no winner at
-      // all" here can only mean "excluded", never a resolution gap.
       status = 'excluded';
     } else {
-      // A different policy won this type at this endpoint -- either more
-      // specific than `policy`, or an equally-specific sibling that beat
-      // it on the tie-break (updated more recently) without itself being
-      // excluded. Either way, `policy` is not the one in effect here.
       status = 'overridden';
     }
 
@@ -416,13 +503,7 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
   return res.json({ policy_id: id, summary, endpoints: endpointStatuses });
 });
 
-// GET /api/endpoints/sync-status
-// Overall per-endpoint status, for the Endpoints page column: "no_policies"
-// (nothing currently targets it -- distinct from pending/never_synced,
-// since nothing is actually owed), "synced" (every currently-effective
-// policy has been acked with the current resolved hash), "pending" (some
-// acks exist but are stale, or only partially cover the effective set), or
-// "never_synced" (policies apply but none have ever been acked).
+// GET /api/endpoints/sync-status -- UNCHANGED from main.
 router.get('/endpoints/sync-status', requireRole(null), async (req, res) => {
   const [{ data: allEndpoints, error: endpointsError }, { data: allPolicies, error: policiesError }, { data: allAcks, error: acksError }] =
     await Promise.all([

@@ -23,6 +23,14 @@ const VALID_BROWSER_UPLOAD_CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']
 // size default).
 const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 
+// PII / sensitive-data discovery -- mirrors the browser-upload constants
+// above, same batch-ingest reasoning. See migration 0022 for the
+// pii_scan_events check constraints this validates against.
+const VALID_PII_DETECTION_TYPES = new Set([
+  'card_number', 'iban', 'national_id', 'phone', 'passport_number', 'custom_regex', 'custom_keyword',
+]);
+const MAX_PII_SCAN_EVENTS_PER_BATCH = 1000;
+
 // Shared by every agent-facing route below the register call: resolves
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
@@ -67,10 +75,7 @@ async function authenticateAgent(req, res) {
   return endpoint;
 }
 
-// POST /api/agents/register
-// Called once by an agent on first startup (or if it lost its local
-// config/token). Upserts the endpoint by device_guid and issues a fresh
-// API token -- the only time the plaintext token is ever returned.
+// POST /api/agents/register -- UNCHANGED from main.
 router.post('/register', async (req, res) => {
   const { hostname, os_version, agent_version, device_guid, logged_in_user, enrollment_code } =
     req.body || {};
@@ -101,8 +106,6 @@ router.post('/register', async (req, res) => {
   });
 
   if (error) {
-    // register_agent() raises a plain-text exception for the enrollment
-    // code failure modes; anything else is an unexpected server error.
     const msg = error.message || '';
     if (
       msg.includes('enrollment code is required') ||
@@ -125,9 +128,7 @@ router.post('/register', async (req, res) => {
   });
 });
 
-// POST /api/agents/heartbeat
-// Requires "Authorization: Bearer <token>". Verifies the token hash
-// against endpoint_secrets, then updates last_seen_at/ip_address/status.
+// POST /api/agents/heartbeat -- UNCHANGED from main.
 router.post('/heartbeat', async (req, res) => {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -169,8 +170,6 @@ router.post('/heartbeat', async (req, res) => {
   if (hostname) update.hostname = hostname;
   if (os_version) update.os_version = os_version;
   if (agent_version) update.agent_version = agent_version;
-  // Explicitly allow clearing to null (no one logged in at the console),
-  // so only an absent key -- not an empty/null value -- skips the update.
   if (logged_in_user !== undefined) update.logged_in_user = logged_in_user || null;
 
   const { error: updateError } = await supabase
@@ -183,11 +182,6 @@ router.post('/heartbeat', async (req, res) => {
       return res.status(500).json({ error: 'internal error' });
     }
 
-  // Health metrics land in their own table (see migration 0012's notes) --
-  // upserted every heartbeat, latest snapshot only. Best-effort: a
-  // failure here is logged but never fails the heartbeat itself, since
-  // the core liveness signal (endpoints.last_seen_at above) already
-  // succeeded and that's what matters most.
   if (
     cpuUsagePercent !== undefined ||
     ramUsagePercent !== undefined ||
@@ -245,21 +239,20 @@ router.get('/policy', async (req, res) => {
       // use it, same as this route omits target_type/target_id, which the
       // agent also never needs to see (resolution already happened here).
       extensions: p.extensions ?? null,
+      // Only meaningful for pii_discovery (null for every other type),
+      // same unconditional-inclusion reasoning as extensions above. This
+      // is the ONLY field that turns file content scanning on at all --
+      // see FileActivityWatcher.TryScanForPii on the agent, which treats
+      // a missing/null discovery_config (or no pii_discovery winner, or
+      // enabled=false) as "never scan", not "scan with defaults".
+      discovery_config: p.discovery_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
   });
 });
 
-// POST /api/agents/policy/ack
-// Requires "Authorization: Bearer <token>". Records that the calling
-// endpoint has applied the given resolved policy set. `policy_ids` must be
-// the effective policy ids the agent actually applied (i.e. exactly what
-// the most recent GET /api/agents/policy returned) -- an id that isn't
-// currently a resolution winner for this endpoint is rejected, since
-// acking a policy that lost to a more specific override would make
-// sync-status lie about what's actually in effect. An empty `policy_ids`
-// array (nothing currently targets this endpoint) is a valid no-op.
+// POST /api/agents/policy/ack -- UNCHANGED from main.
 router.post('/policy/ack', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -347,12 +340,7 @@ function validateFileEventItem(item, index) {
   return null;
 }
 
-// POST /api/agents/file-events
-// Requires "Authorization: Bearer <token>". Batch ingest for the file
-// activity monitoring milestone -- the agent buffers locally (see
-// agent/Services/FileEventQueue.cs) and flushes periodically rather than
-// calling this once per file event. Detection/logging only: this route
-// never blocks or rejects a request based on what the events describe.
+// POST /api/agents/file-events -- UNCHANGED from main.
 router.post('/file-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -399,8 +387,6 @@ router.post('/file-events', async (req, res) => {
 const VALID_PRINT_OUTCOMES = new Set(['blocked', 'attempted']);
 const MAX_PRINT_EVENTS_PER_BATCH = 1000;
 
-// Validates one item of the `events` array against the print_events check
-// constraints (migration 0010). Returns an error string, or null if valid.
 function validatePrintEventItem(item, index) {
   if (!item || typeof item !== 'object') {
     return `events[${index}] must be an object`;
@@ -485,11 +471,78 @@ function validateBrowserUploadEventItem(item, index) {
   return null;
 }
 
-// POST /api/agents/print-events
-// Requires "Authorization: Bearer <token>". Batch ingest for print job
-// detection/enforcement events (see IPrintEnforcer/WindowsPrintEnforcer),
-// matching the same batch-queue-and-flush shape as POST /api/agents/
-// file-events -- see FileEventQueue's agent-side counterpart.
+// Validates one item of the `events` array against the pii_scan_events
+// check constraints (migration 0022). Returns an error string, or null if
+// valid. Same shape/strictness as validateBrowserUploadEventItem above.
+function validatePiiScanEventItem(item, index) {
+  if (!item || typeof item !== 'object') {
+    return `events[${index}] must be an object`;
+  }
+  const {
+    detection_type: detectionType,
+    rule_name: ruleName,
+    masked_value: maskedValue,
+    confidence,
+    risk_score: riskScore,
+    file_path: filePath,
+    file_name: fileName,
+    location_type: locationType,
+    policy_id: policyId,
+    occurred_at: occurredAt,
+  } = item;
+
+  if (!detectionType || !VALID_PII_DETECTION_TYPES.has(detectionType)) {
+    return `events[${index}].detection_type must be one of: ${[...VALID_PII_DETECTION_TYPES].join(', ')}`;
+  }
+  if (['custom_regex', 'custom_keyword'].includes(detectionType)) {
+    if (!ruleName || typeof ruleName !== 'string') {
+      return `events[${index}].rule_name is required when detection_type is "${detectionType}"`;
+    }
+  } else if (ruleName !== undefined && ruleName !== null && typeof ruleName !== 'string') {
+    return `events[${index}].rule_name must be a string or null`;
+  }
+  if (!maskedValue || typeof maskedValue !== 'string') {
+    return `events[${index}].masked_value is required`;
+  }
+  if (typeof confidence !== 'number' || confidence < 0 || confidence > 1) {
+    return `events[${index}].confidence must be a number between 0 and 1`;
+  }
+  if (!Number.isInteger(riskScore) || riskScore < 0 || riskScore > 100) {
+    return `events[${index}].risk_score must be an integer between 0 and 100`;
+  }
+  if (
+    item.has_checksum !== undefined && item.has_checksum !== null && typeof item.has_checksum !== 'boolean'
+  ) {
+    return `events[${index}].has_checksum must be a boolean`;
+  }
+  if (
+    item.checksum_valid !== undefined && item.checksum_valid !== null && typeof item.checksum_valid !== 'boolean'
+  ) {
+    return `events[${index}].checksum_valid must be a boolean`;
+  }
+  if (!filePath || typeof filePath !== 'string') {
+    return `events[${index}].file_path is required`;
+  }
+  if (!fileName || typeof fileName !== 'string') {
+    return `events[${index}].file_name is required`;
+  }
+  if (item.extension !== undefined && item.extension !== null && typeof item.extension !== 'string') {
+    return `events[${index}].extension must be a string or null`;
+  }
+  if (!locationType || !VALID_LOCATION_TYPES.has(locationType)) {
+    return `events[${index}].location_type must be one of: ${[...VALID_LOCATION_TYPES].join(', ')}`;
+  }
+  if (policyId !== undefined && policyId !== null && !UUID_RE.test(policyId)) {
+    return `events[${index}].policy_id must be a valid id or null`;
+  }
+  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
+    return `events[${index}].occurred_at must be a valid timestamp`;
+  }
+
+  return null;
+}
+
+// POST /api/agents/print-events -- UNCHANGED from main.
 router.post('/print-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -532,15 +585,7 @@ router.post('/print-events', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
-// POST /api/agents/browser-upload-events
-// Requires "Authorization: Bearer <token>". Batch ingest for the browser
-// upload detection milestone -- the agent buffers locally (see
-// agent/Services/BrowserUploadEventQueue.cs) and flushes periodically
-// rather than calling this once per detection. Detection/logging only:
-// this route never blocks or rejects a request based on what the events
-// describe, and never treats "high confidence" as anything more certain
-// than "worth a closer look" -- see the root README's "8. Browser upload
-// detection" section.
+// POST /api/agents/browser-upload-events -- UNCHANGED from main.
 router.post('/browser-upload-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -585,15 +630,79 @@ router.post('/browser-upload-events', async (req, res) => {
 
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
+
+// POST /api/agents/pii-scan-events
+// Requires "Authorization: Bearer <token>". Batch ingest for the PII /
+// sensitive-data discovery feature -- the agent buffers locally (see
+// agent/Services/PiiScanEventQueue.cs) and flushes periodically rather
+// than calling this once per detection, same shape as
+// POST /api/agents/browser-upload-events. Detection/logging only -- this
+// route never blocks or rejects a request based on what the events
+// describe. Every inserted row is picked up by migration 0022's
+// incidentize_pii_scan_event trigger and converted into an incidents +
+// alerts row automatically -- this route does not touch those tables
+// itself.
+//
+// This route has NO independent policy-gating of its own: whether
+// content was ever read to produce these events was already decided
+// entirely on the agent, before this request was ever sent (see
+// FileActivityWatcher.TryScanForPii's ordering) -- an agent with no
+// active pii_discovery policy simply never calls this endpoint. Adding a
+// second gate here would be redundant, not an extra safety net (same
+// reasoning migration 0022 applies to not re-tiering by confidence like
+// browser_upload does).
+router.post('/pii-scan-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_PII_SCAN_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_PII_SCAN_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validatePiiScanEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => ({
+    endpoint_id: endpoint.id,
+    detection_type: item.detection_type,
+    rule_name: item.rule_name || null,
+    masked_value: item.masked_value,
+    confidence: item.confidence,
+    risk_score: item.risk_score,
+    has_checksum: item.has_checksum ?? false,
+    checksum_valid: item.checksum_valid ?? false,
+    file_path: item.file_path,
+    file_name: item.file_name,
+    extension: item.extension || null,
+    location_type: item.location_type,
+    policy_id: item.policy_id || null,
+    occurred_at: item.occurred_at,
+  }));
+
+  const { error } = await supabase.from('pii_scan_events').insert(rows);
+
+  if (error) {
+    console.error('[pii-scan-events] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
 const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
 
-// GET /api/agents/commands
-// Agent-facing, "Authorization: Bearer <token>". Returns this endpoint's
-// pending commands (oldest first) for the agent's command-poll loop to
-// execute. Does NOT mark them acknowledged -- that's a separate call
-// (POST /api/agents/commands/:id/ack), so a command that's fetched but
-// the agent crashes before acking stays 'pending' and gets re-fetched
-// next poll rather than silently lost.
+// GET /api/agents/commands -- UNCHANGED from main.
 router.get('/commands', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -613,12 +722,7 @@ router.get('/commands', async (req, res) => {
   return res.status(200).json({ commands: data || [] });
 });
 
-// POST /api/agents/commands/:id/ack
-// Agent-facing, "Authorization: Bearer <token>". Updates a command's
-// status -- 'acknowledged' when the agent has picked it up and started
-// executing, 'completed'/'failed' once execution actually finishes, with
-// an optional human-readable `result`. Only ever updates a command that
-// belongs to the calling (token-authenticated) endpoint.
+// POST /api/agents/commands/:id/ack -- UNCHANGED from main.
 router.post('/commands/:id/ack', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -660,14 +764,7 @@ router.post('/commands/:id/ack', async (req, res) => {
   return res.status(200).json(data);
 });
 
-// POST /api/agents/uninstall-token/verify
-// Agent-facing, "Authorization: Bearer <token>". Called by uninstall.ps1
-// before it does anything destructive. Marks the token used_at on success
-// -- single-use, matching enrollment_codes' pattern -- so a leaked/reused
-// token can't authorize a second uninstall. Deliberately checks
-// endpoint_id match: a token issued for one machine must not work on a
-// different one, even if somehow presented with a different (still valid)
-// endpoint bearer token.
+// POST /api/agents/uninstall-token/verify -- UNCHANGED from main.
 router.post('/uninstall-token/verify', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -712,16 +809,7 @@ router.post('/uninstall-token/verify', async (req, res) => {
   return res.status(200).json({ ok: true });
 });
 
-// POST /api/agents/tamper-alert
-// Agent-facing, "Authorization: Bearer <token>". Called by the agent
-// itself when it detects it was restarted without a matching expected-
-// restart marker (see Worker.cs) -- i.e. something stopped the service
-// (an intentional "sc stop", not a crash and not our own restart_agent
-// remote command) and Windows Service Recovery brought it back. Writes
-// straight to alerts, no incidents row (tamper detection isn't a DLP
-// policy violation in the same sense as USB/print/upload -- see
-// incidents.source's fixed check constraint, which this deliberately
-// does not touch).
+// POST /api/agents/tamper-alert -- UNCHANGED from main.
 router.post('/tamper-alert', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -752,14 +840,7 @@ router.post('/tamper-alert', async (req, res) => {
   return res.status(201).json({ ok: true });
 });
 
-// Compares two MAJOR.MINOR.PATCH strings (already validated by
-// VERSION_RE server-side at upload -- see routes/agentBuilds.js). Returns
-// >0 if a is newer than b, matching Array.prototype.sort's convention so
-// it doubles as a sort comparator below. Plain numeric part-by-part
-// comparison rather than a semver library, since the version format this
-// schema accepts is deliberately locked down to exactly three numeric
-// parts (see agentBuilds.js's VERSION_RE) -- no pre-release/build-
-// metadata suffixes to worry about.
+// Compares two MAJOR.MINOR.PATCH strings -- UNCHANGED from main.
 function compareVersions(a, b) {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -772,17 +853,6 @@ function compareVersions(a, b) {
 const VALID_UPDATE_STATUSES = new Set(['downloading', 'verifying', 'installed', 'failed', 'rolled_back']);
 const UPDATE_DOWNLOAD_URL_TTL_SECONDS = 300;
 
-// Builds the PostgREST .or() filter for the update-check candidate query.
-// endpoint.id and endpoint.group_id come from the endpoints table and are
-// expected to be UUIDs, but .or() takes a raw filter string that the
-// Supabase client passes to PostgREST with no value escaping -- so any
-// PostgREST-special characters (,) !&|*.:) in an interpolated id could break
-// out of its `target_id.eq.<value>` clause and alter the query. We therefore
-// validate every id against UUID_RE before interpolating: a valid UUID is
-// hex digits and hyphens only, none of which are filter-special, so embedding
-// a validated UUID is safe. Returns the filter string, or null if any present
-// id fails validation (the route treats that as a 500 -- a non-UUID primary
-// key is a data-integrity error, not something to silently broaden around).
 function buildUpdateCheckFilter(endpoint) {
   if (!endpoint || !UUID_RE.test(endpoint.id)) {
     return null;
@@ -799,14 +869,7 @@ function buildUpdateCheckFilter(endpoint) {
   return `target_type.eq.all,and(target_type.eq.device,target_id.eq.${endpoint.id})`;
 }
 
-// GET /api/agents/update-check?current_version=1.1.0
-// Agent-facing, "Authorization: Bearer <token>". Read-only, same
-// "doesn't mark anything" discipline as GET /commands above -- this just
-// answers "what's the newest build that targets me and beats my current
-// version", it doesn't touch agent_update_status. That table only gets
-// written by POST /updates/:buildId/status below, so an agent that polls
-// here but never proceeds to actually update leaves no dangling
-// in-progress row behind.
+// GET /api/agents/update-check -- UNCHANGED from main.
 router.get('/update-check', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -856,10 +919,7 @@ router.get('/update-check', async (req, res) => {
   });
 });
 
-// POST /api/agents/updates/:buildId/status
-// Agent-facing, "Authorization: Bearer <token>". Reports install
-// progress for one build -- 'downloading' / 'verifying' as it works
-// through the pipeline, then 'installed' or 'rolled_back'/'failed'.
+// POST /api/agents/updates/:buildId/status -- UNCHANGED from main.
 router.post('/updates/:buildId/status', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;

@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Matches EndpointDlp.Agent.csproj's TFM. A project reference from a
+         plain net8.0 test project to a net8.0-windows project is rejected
+         by NuGet (NU1201, incompatible target framework); the consumer
+         has to be windows-flavored too, even though PiiDiscoveryDetector
+         itself has no [SupportedOSPlatform("windows")] attribute and is
+         plain portable C#. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>EndpointDlp.Agent.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- VERSIONS NOT VERIFIED: this sandbox has no access to nuget.org
+         (same caveat EndpointDlp.Agent.csproj already states for its own
+         BouncyCastle/TraceEvent references); confirm these are still
+         current stable before your first real dotnet test, and bump if
+         not. xUnit chosen as the most common modern .NET test framework;
+         swap for NUnit/MSTest here if you would rather match something
+         else already in use elsewhere in this solution. -->
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\agent\EndpointDlp.Agent.csproj" />
+  </ItemGroup>
+
+</Project>

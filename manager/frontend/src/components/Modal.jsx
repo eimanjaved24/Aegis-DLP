@@ -24,11 +24,11 @@ export default function Modal({ title, onClose, children }) {
       onMouseDown={handleBackdropMouseDown}
     >
       <div
-        className="relative w-full max-w-md rounded-lg bg-white p-6 shadow-xl"
+        className="relative flex max-h-[90vh] w-full max-w-md flex-col rounded-lg bg-white shadow-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="mb-4 flex items-center justify-between">
+        <div className="flex items-center justify-between border-b border-slate-100 p-6 pb-4">
           <h2 className="text-lg font-semibold text-slate-900">
             {title}
           </h2>
@@ -45,7 +45,9 @@ export default function Modal({ title, onClose, children }) {
         </div>
 
         {/* Modal content */}
-        {children}
+        <div className="overflow-y-auto p-6 pt-4">
+          {children}
+        </div>
       </div>
     </div>
   );

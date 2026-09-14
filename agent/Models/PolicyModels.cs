@@ -13,7 +13,15 @@ public record PolicyItem(
     // Only populated for type="block_file_copy" (null for every other
     // type) -- the extensions to delete on sight when found on a USB
     // drive. See IFileCopyEnforcer for the enforcement mechanism.
-    [property: JsonPropertyName("extensions")] List<string>? Extensions = null);
+    [property: JsonPropertyName("extensions")] List<string>? Extensions = null,
+    // Only populated for type="pii_discovery" (null for every other
+    // type), same additive/nullable convention as Extensions above. See
+    // PiiDiscoveryDetector and FileActivityWatcher's discovery-scan hook
+    // for how this is consumed -- it is the ONLY thing that turns file
+    // content reads on at all; a null/missing DiscoveryConfig (or no
+    // pii_discovery PolicyItem present, or Enabled=false) must mean no
+    // file is ever opened for scanning, not just "no results reported".
+    [property: JsonPropertyName("discovery_config")] DiscoveryConfig? DiscoveryConfig = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known
@@ -30,3 +38,36 @@ public record PolicyAckRequest(
 public record PolicyAckResponse(
     [property: JsonPropertyName("ok")] bool Ok,
     [property: JsonPropertyName("acknowledged")] int Acknowledged);
+
+// Mirrors manager/server's discovery_config jsonb shape exactly (see
+// migration 0022 and routes/policies.js's validateDiscoveryConfig) --
+// snake_case over the wire via JsonPropertyName, same convention as every
+// other model in this file.
+public record DiscoveryConfig(
+    // Which of FileActivityWatcher's existing locationType tags
+    // (desktop/downloads/documents/network_drive/usb) discovery is scoped
+    // to. A file event whose locationType isn't in this list is never
+    // scanned, same as an event that fails the extension/size gate below.
+    [property: JsonPropertyName("location_types")] List<string> LocationTypes,
+    // Built-in detector names to run: card_number, iban, national_id,
+    // phone, passport_number. Empty is valid if custom rules alone are
+    // configured (the manager requires at least one detector OR custom
+    // rule in total, not specifically a built-in one).
+    [property: JsonPropertyName("detectors")] List<string> Detectors,
+    [property: JsonPropertyName("custom_regex_rules")] List<CustomRegexRuleConfig> CustomRegexRules,
+    [property: JsonPropertyName("custom_keyword_rules")] List<CustomKeywordRuleConfig> CustomKeywordRules,
+    // Only "on_change" is meaningful this round -- see
+    // FileActivityWatcher's discovery-scan hook, which only ever fires
+    // off real create/modify events regardless of what this says. Present
+    // now so a future on-demand trigger doesn't need another wire-format
+    // change, but not acted on differently yet -- documented as a stated
+    // gap, not a silent no-op.
+    [property: JsonPropertyName("trigger")] string Trigger);
+
+public record CustomRegexRuleConfig(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("pattern")] string Pattern);
+
+public record CustomKeywordRuleConfig(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("keywords")] List<string> Keywords);

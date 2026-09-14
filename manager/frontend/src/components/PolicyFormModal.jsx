@@ -8,6 +8,7 @@ const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_printing', label: 'Block printing' },
+  { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
 ];
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express
@@ -15,6 +16,30 @@ const POLICY_TYPES = [
 // just so the chip list looks consistent as you type.
 function normalizeExtensionInput(value) {
   return value.trim().toLowerCase().replace(/^\*?\.*/, '');
+}
+
+const LOCATION_TYPES = [
+  { value: 'desktop', label: 'Desktop' },
+  { value: 'downloads', label: 'Downloads' },
+  { value: 'documents', label: 'Documents' },
+  { value: 'network_drive', label: 'Mapped network drives' },
+  { value: 'usb', label: 'USB drives' },
+];
+
+const DETECTORS = [
+  { value: 'card_number', label: 'Credit/debit card numbers' },
+  { value: 'iban', label: 'IBAN' },
+  { value: 'national_id', label: 'CNIC (national ID)' },
+  { value: 'phone', label: 'Phone numbers' },
+  { value: 'passport_number', label: 'Passport numbers' },
+];
+
+function emptyRegexRule() {
+  return { name: '', pattern: '' };
+}
+
+function emptyKeywordRule() {
+  return { name: '', keywordsInput: '' };
 }
 
 export default function PolicyFormModal({ policy, onClose, onSaved }) {
@@ -30,6 +55,27 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [extensions, setExtensions] = useState(policy?.extensions || []);
   const [extensionInput, setExtensionInput] = useState('');
   const [excludedGroupId, setExcludedGroupId] = useState(policy?.excluded_group_id || '');
+
+  // PII discovery fields -- hydrated from policy.discovery_config when
+  // editing an existing pii_discovery policy, same "read the existing
+  // value in useState's initializer" pattern extensions/excludedGroupId
+  // already use above.
+  const [locationTypes, setLocationTypes] = useState(policy?.discovery_config?.location_types || []);
+  const [detectors, setDetectors] = useState(policy?.discovery_config?.detectors || []);
+  const [customRegexRules, setCustomRegexRules] = useState(
+    policy?.discovery_config?.custom_regex_rules?.length
+      ? policy.discovery_config.custom_regex_rules.map((r) => ({ name: r.name, pattern: r.pattern }))
+      : []
+  );
+  const [customKeywordRules, setCustomKeywordRules] = useState(
+    policy?.discovery_config?.custom_keyword_rules?.length
+      ? policy.discovery_config.custom_keyword_rules.map((r) => ({
+          name: r.name,
+          keywordsInput: (r.keywords || []).join(', '),
+        }))
+      : []
+  );
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -54,6 +100,46 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
     setExtensions((current) => current.filter((e) => e !== ext));
   }
 
+  function toggleLocationType(value) {
+    setLocationTypes((current) =>
+      current.includes(value) ? current.filter((v) => v !== value) : [...current, value]
+    );
+  }
+
+  function toggleDetector(value) {
+    setDetectors((current) =>
+      current.includes(value) ? current.filter((v) => v !== value) : [...current, value]
+    );
+  }
+
+  function addRegexRule() {
+    setCustomRegexRules((current) => [...current, emptyRegexRule()]);
+  }
+
+  function updateRegexRule(index, field, value) {
+    setCustomRegexRules((current) =>
+      current.map((rule, i) => (i === index ? { ...rule, [field]: value } : rule))
+    );
+  }
+
+  function removeRegexRule(index) {
+    setCustomRegexRules((current) => current.filter((_, i) => i !== index));
+  }
+
+  function addKeywordRule() {
+    setCustomKeywordRules((current) => [...current, emptyKeywordRule()]);
+  }
+
+  function updateKeywordRule(index, field, value) {
+    setCustomKeywordRules((current) =>
+      current.map((rule, i) => (i === index ? { ...rule, [field]: value } : rule))
+    );
+  }
+
+  function removeKeywordRule(index) {
+    setCustomKeywordRules((current) => current.filter((_, i) => i !== index));
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     if (targetType !== 'all' && !targetId) {
@@ -68,6 +154,72 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       setError('The excluded group cannot be the same group this policy targets.');
       return;
     }
+
+    let discoveryConfig = null;
+    if (type === 'pii_discovery') {
+      if (locationTypes.length === 0) {
+        setError('Select at least one location to scan.');
+        return;
+      }
+
+      const regexRules = [];
+      for (const rule of customRegexRules) {
+        const trimmedName = rule.name.trim();
+        if (!trimmedName && !rule.pattern) continue; // blank row from "Add rule" left untouched -- skip silently
+        if (!trimmedName) {
+          setError('Every custom regex rule needs a name.');
+          return;
+        }
+        if (!rule.pattern) {
+          setError(`Custom regex rule "${trimmedName}" needs a pattern.`);
+          return;
+        }
+        try {
+          // eslint-disable-next-line no-new
+          new RegExp(rule.pattern);
+        } catch (err) {
+          setError(`Custom regex rule "${trimmedName}" has an invalid pattern: ${err.message}`);
+          return;
+        }
+        regexRules.push({ name: trimmedName, pattern: rule.pattern });
+      }
+
+      const keywordRules = [];
+      for (const rule of customKeywordRules) {
+        const trimmedName = rule.name.trim();
+        const keywords = rule.keywordsInput
+          .split(',')
+          .map((k) => k.trim())
+          .filter(Boolean);
+        if (!trimmedName && keywords.length === 0) continue; // blank row -- skip silently
+        if (!trimmedName) {
+          setError('Every custom keyword rule needs a name.');
+          return;
+        }
+        if (keywords.length === 0) {
+          setError(`Custom keyword rule "${trimmedName}" needs at least one keyword.`);
+          return;
+        }
+        keywordRules.push({ name: trimmedName, keywords });
+      }
+
+      if (detectors.length === 0 && regexRules.length === 0 && keywordRules.length === 0) {
+        setError('Enable at least one built-in detector or add a custom rule.');
+        return;
+      }
+
+      discoveryConfig = {
+        location_types: locationTypes,
+        detectors,
+        custom_regex_rules: regexRules,
+        custom_keyword_rules: keywordRules,
+        // Only value supported this round -- see PolicyModels.cs's
+        // DiscoveryConfig.Trigger doc comment. No UI control for it yet
+        // since there's nothing else to choose.
+        trigger: 'on_change',
+      };
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -79,6 +231,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       target_id: targetType === 'all' ? null : targetId,
       extensions: type === 'block_file_copy' ? extensions : null,
       excluded_group_id: excludedGroupId || null,
+      discovery_config: discoveryConfig,
     };
 
     try {
@@ -158,6 +311,131 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
               Type an extension (with or without the dot) and press Enter or comma. Reactive detection on USB
               drives only -- see the Policies page note below.
             </p>
+          </div>
+        )}
+
+        {type === 'pii_discovery' && (
+          <div className="space-y-4 rounded-md border border-slate-200 p-3">
+            <div>
+              <span className="mb-1 block text-sm font-medium text-slate-700">Locations to scan</span>
+              <div className="space-y-1">
+                {LOCATION_TYPES.map((loc) => (
+                  <label key={loc.value} className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={locationTypes.includes(loc.value)}
+                      onChange={() => toggleLocationType(loc.value)}
+                    />
+                    {loc.label}
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                Discovery only reads files that already trigger a create/modify event in one of these
+                locations -- text-based files (.txt, .csv, .log, .json) up to 5MB this round. See the Policies
+                page note below for what's out of scope.
+              </p>
+            </div>
+
+            <div>
+              <span className="mb-1 block text-sm font-medium text-slate-700">Built-in detectors</span>
+              <div className="space-y-1">
+                {DETECTORS.map((d) => (
+                  <label key={d.value} className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={detectors.includes(d.value)}
+                      onChange={() => toggleDetector(d.value)}
+                    />
+                    {d.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-sm font-medium text-slate-700">Custom regex rules</span>
+                <button
+                  type="button"
+                  onClick={addRegexRule}
+                  className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  + Add rule
+                </button>
+              </div>
+              {customRegexRules.length === 0 && (
+                <p className="text-xs text-slate-400">No custom regex rules yet.</p>
+              )}
+              <div className="space-y-2">
+                {customRegexRules.map((rule, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <input
+                      value={rule.name}
+                      onChange={(e) => updateRegexRule(i, 'name', e.target.value)}
+                      placeholder="Rule name (e.g. Employee ID)"
+                      className="w-1/3 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                    <input
+                      value={rule.pattern}
+                      onChange={(e) => updateRegexRule(i, 'pattern', e.target.value)}
+                      placeholder="Regex pattern (e.g. \bEMP-\d{6}\b)"
+                      className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeRegexRule(i)}
+                      className="text-slate-400 hover:text-slate-700"
+                      aria-label="Remove rule"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-sm font-medium text-slate-700">Custom keyword lists</span>
+                <button
+                  type="button"
+                  onClick={addKeywordRule}
+                  className="text-xs font-medium text-slate-600 hover:text-slate-900"
+                >
+                  + Add list
+                </button>
+              </div>
+              {customKeywordRules.length === 0 && (
+                <p className="text-xs text-slate-400">No custom keyword lists yet.</p>
+              )}
+              <div className="space-y-2">
+                {customKeywordRules.map((rule, i) => (
+                  <div key={i} className="flex items-center gap-2">
+                    <input
+                      value={rule.name}
+                      onChange={(e) => updateKeywordRule(i, 'name', e.target.value)}
+                      placeholder="List name (e.g. Project codenames)"
+                      className="w-1/3 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                    <input
+                      value={rule.keywordsInput}
+                      onChange={(e) => updateKeywordRule(i, 'keywordsInput', e.target.value)}
+                      placeholder="Keywords, comma-separated"
+                      className="flex-1 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeKeywordRule(i)}
+                      className="text-slate-400 hover:text-slate-700"
+                      aria-label="Remove list"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

@@ -61,6 +61,35 @@ public class AgentOptions
     // to consciously set this, it's never silently assumed.
     public bool AllowInsecureHttp { get; set; } = false;
 
+    // --- PII / sensitive-data discovery -------------------------------
+    //
+    // These are agent-local implementation limits, NOT part of a policy's
+    // discovery_config -- an admin controls WHICH locations/detectors are
+    // active (via policy), not what file types/sizes this round's scanner
+    // is capable of reading at all. Same reasoning as e.g.
+    // FileActivityBatchSize: an operational tuning knob, not a
+    // security-relevant policy decision that needs manager-side
+    // configurability.
+    //
+    // Text-based file types only this round -- binary formats and
+    // Office/PDF text extraction are an explicit, stated gap, not a
+    // partial implementation (see PiiScanExtensions and
+    // FileActivityWatcher's discovery-scan hook). Stored without leading
+    // dots, same convention as file_events.extension.
+    public string[] PiiScanAllowedExtensions { get; set; } = { "txt", "csv", "log", "json" };
+
+    // Files over this size are skipped (and logged as skipped -- see
+    // FileActivityWatcher) rather than read. 5MB default: large enough
+    // for realistic log/CSV exports, small enough that a full read stays
+    // fast on the poll loop's timescale. Adjustable per-deployment without
+    // a code change if 5MB turns out wrong for a given environment.
+    public long PiiScanMaxFileSizeBytes { get; set; } = 5 * 1024 * 1024;
+
+    // Same flush/batch pair shape as FileActivity/BrowserUpload above,
+    // applied to PiiScanEventQueue (POST /api/agents/pii-scan-events).
+    public int PiiScanFlushIntervalSeconds { get; set; } = 20;
+    public int PiiScanBatchSize { get; set; } = 200;
+
     // NO LONGER READ by BrowserUploadDetector -- was DnsQueryMonitor's
     // correlation window before that class was retired in favor of
     // BrowserAddressBarReader (see DnsQueryMonitor.cs's header). Left here
@@ -75,5 +104,5 @@ public class AgentOptions
     // to the destination) or just after it closes (e.g. the actual upload
     // POST), without growing so wide it starts matching unrelated
     // background browser chatter to the same domain.
-   
+
 }
