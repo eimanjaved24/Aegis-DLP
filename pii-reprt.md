@@ -10,7 +10,7 @@
 | Component | Check | Result |
 |---|---|---|
 | Agent | `dotnet build` | Clean — 0 warnings, 0 errors |
-| Agent unit tests | `dotnet test` (`EndpointDlp.Agent.Tests`) | 18/18 passing |
+| Agent unit tests | `dotnet test` (`EndpointDlp.Agent.Tests`) | 20/20 passing (2 added for the phone-number fix in [Bugs found and fixed, item 4](#4-92-format-still-missed-when-a-separator-follows-the-country-code-found-after-initial-sign-off)) |
 | Manager server | `node -c`, `npm start` | Starts cleanly, serving on port 4000 |
 | Manager frontend | `vite build` | Builds cleanly (pre-existing chunk-size warning, unrelated to this feature — one new component file, no new dependencies) |
 | Migration | `0022_pii_discovery.sql` | Applied successfully after one correction (see [Bugs found and fixed](#bugs-found-and-fixed-during-this-round)) |
@@ -77,6 +77,26 @@ Observed in testing as a single Notepad save producing 2 identical detection pas
 **Fix:** Added a short-window (5 second), content-hash-based de-dupe cache in `FileActivityWatcher`: after reading a file's content (no extra read cost, since the content is already in hand for scanning), its hash is compared against the last hash scanned for that same path; a match within the window skips re-scanning and re-reporting entirely. Genuinely different content is never suppressed, even if scanned moments later.
 
 Re-verified live after the fix: the same seeded file now produces exactly 7 detections, 7 incidents, 7 alerts — no duplicates.
+
+### 4. +92 format still missed when a separator follows the country code (found after initial sign-off)
+
+The boundary fix in item 2 correctly made the `+92` branch reachable, but the pattern only allowed an optional space/dash between the `3xx` exchange code and the final seven digits — never between the country code and the exchange code itself. So `+923001234567` matched correctly, but the equally common `+92 300 1234567` and `+92-300-1234567` silently did not.
+
+Found during a follow-up local check after this report's original phases, testing real-world-formatted numbers rather than the compact form the existing test used.
+
+**Fix:** Added a second optional `[- ]?` immediately after the `(?:\b0|(?<!\d)\+92)` group:
+
+```
+(?:\b0|(?<!\d)\+92)[- ]?3\d{2}[- ]?\d{7}\b
+```
+
+Confirmed to close exactly this gap without introducing new false positives (checked against bare digit runs, digits embedded mid-word, and numbers missing the `+`/`0` marker — none of these start matching).
+
+**Verification:**
+- Two regression tests added to `PiiDiscoveryDetectorTests.cs`: `Phone_InternationalFormat_WithSpaceAfterCountryCode_IsDetected` and `Phone_InternationalFormat_WithDashAfterCountryCode_IsDetected`. Full suite: 20/20 passing.
+- Manually confirmed via `dotnet test` against `+923001234567`, `+92 300 1234567`, `+92-300-1234567`, and the local `03001234567` format — all four produce correctly masked matches (e.g. `+92**********67`), and the pre-existing local-format behavior is unchanged.
+
+**Status: Fixed.**
 
 ---
 

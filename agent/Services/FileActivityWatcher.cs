@@ -525,8 +525,9 @@ public class FileActivityWatcher : BackgroundService
 
             var detectorConfig = GetOrBuildDetectorConfig(policy.ResolvedHash, piiPolicy.Id, config);
             var matches = PiiDiscoveryDetector.Scan(text, detectorConfig);
+            var reportedMatches = CollapseBulkMatchesForReporting(matches).ToList();
 
-            foreach (var match in matches)
+            foreach (var match in reportedMatches)
             {
                 var item = new PiiScanEventItem(
                     match.DetectionType,
@@ -548,7 +549,9 @@ public class FileActivityWatcher : BackgroundService
 
             if (matches.Count > 0)
             {
-                _logger.LogInformation("[PII] {Count} detection(s) found in {Path}.", matches.Count, path);
+                _logger.LogInformation(
+                    "[PII] {Count} detection(s) found in {Path} ({ReportedCount} event(s) queued after bulk collapsing).",
+                    matches.Count, path, reportedMatches.Count);
             }
         }
         catch (Exception ex)
@@ -605,6 +608,53 @@ public class FileActivityWatcher : BackgroundService
         _cachedPolicyId = policyId;
         _cachedDetectorConfig = detectorConfig;
         return detectorConfig;
+    }
+
+    // Collapses a bulk group of same-type detections (see
+    // PiiDiscoveryDetector.BulkInstanceThreshold -- these are the same
+    // matches PiiDiscoveryDetector already escalated RiskScore for) down
+    // to a single queued event instead of one per match. A file with 50
+    // leaked card numbers should read as one incident saying "50
+    // instances found", not flood the manager's Alert Center with 50
+    // near-identical rows.
+    //
+    // Because incidents/alerts are created by a database trigger keyed
+    // off pii_scan_events INSERTs (migration 0022), sending fewer event
+    // rows for a bulk case is enough on its own to get fewer
+    // incidents/alerts too -- no manager route or migration change
+    // needed here.
+    //
+    // The instance count is folded into MaskedValue (a free-text field
+    // already sent today) rather than added as a new structured column.
+    // A real "instance_count" column on pii_scan_events would be the
+    // more correct long-term fix -- surfacing the count as its own field
+    // for the manager UI to format however it likes, rather than baked
+    // into text -- but that means touching the migration and the
+    // manager's ingest route, and this change deliberately stays inside
+    // the agent.
+    private static IEnumerable<PiiDiscoveryDetector.DetectionMatch> CollapseBulkMatchesForReporting(
+        IReadOnlyList<PiiDiscoveryDetector.DetectionMatch> matches)
+    {
+        foreach (var group in matches.GroupBy(m => (m.DetectionType, m.RuleName)))
+        {
+            var groupList = group.ToList();
+            if (groupList.Count < PiiDiscoveryDetector.BulkInstanceThreshold)
+            {
+                foreach (var match in groupList)
+                {
+                    yield return match;
+                }
+                continue;
+            }
+
+            var representative = groupList[0];
+            var extraCount = groupList.Count - 1;
+            yield return representative with
+            {
+                MaskedValue = $"{representative.MaskedValue} (+{extraCount} more instance" +
+                              $"{(extraCount == 1 ? "" : "s")} of {representative.DetectionType} in this file)",
+            };
+        }
     }
 
     private async Task MaybeFlushPiiScanAsync(CancellationToken ct)
