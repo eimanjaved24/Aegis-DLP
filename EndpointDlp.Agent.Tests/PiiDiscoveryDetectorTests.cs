@@ -89,6 +89,20 @@ public class PiiDiscoveryDetectorTests
         Assert.Empty(matches);
     }
 
+    [Fact]
+    public void Iban_LowercaseInput_IsStillDetected()
+    {
+        // Plenty of people type an IBAN in lowercase -- the shape check
+        // has no reason to require caps, and the checksum is the real
+        // validation gate regardless of case.
+        var config = AllOff with { Iban = true };
+        var matches = PiiDiscoveryDetector.Scan("Beneficiary IBAN: gb29nwbk60161331926819", config);
+
+        var match = Assert.Single(matches);
+        Assert.Equal("iban", match.DetectionType);
+        Assert.True(match.ChecksumValid);
+    }
+
     // --- national_id (CNIC -- no checksum, shape only) -------------------
 
     [Fact]
@@ -133,6 +147,28 @@ public class PiiDiscoveryDetectorTests
         Assert.Single(matches);
     }
 
+    [Fact]
+    public void Phone_InternationalFormat_WithSpaceAfterCountryCode_IsDetected()
+    {
+        // Regression test: the +92 branch previously only allowed a
+        // separator between the exchange and the last 7 digits, not
+        // between the country code and the exchange -- so this common
+        // formatting silently failed to match.
+        var config = AllOff with { Phone = true };
+        var matches = PiiDiscoveryDetector.Scan("Contact: +92 300 1234567", config);
+
+        Assert.Single(matches);
+    }
+
+    [Fact]
+    public void Phone_InternationalFormat_WithDashAfterCountryCode_IsDetected()
+    {
+        var config = AllOff with { Phone = true };
+        var matches = PiiDiscoveryDetector.Scan("Contact: +92-300-1234567", config);
+
+        Assert.Single(matches);
+    }
+
     // --- passport_number -----------------------------------------------
 
     [Fact]
@@ -173,6 +209,31 @@ public class PiiDiscoveryDetectorTests
         Assert.Empty(matches);
     }
 
+    [Fact]
+    public void CustomRegex_PathologicalPatternTimesOut_IsSkippedWithoutCrashingTheScan()
+    {
+        // Classic catastrophic-backtracking shape: nested quantifiers
+        // that can match the same run of characters exponentially many
+        // ways once the input can't actually complete a match. A run of
+        // 'a's followed by a character the pattern can never consume
+        // reliably triggers it well within this short timeout.
+        var pathological = new System.Text.RegularExpressions.Regex(
+            @"(a+)+$", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        var rule = new PiiDiscoveryDetector.CustomRegexRule("Pathological", pathological);
+        var config = AllOff with { CardNumber = true, CustomRegexRules = new[] { rule } };
+
+        var input = "Card on file: 4111 1111 1111 1111. " + new string('a', 35) + "!";
+
+        // Must not throw RegexMatchTimeoutException -- the timing-out
+        // rule is skipped, but the rest of the scan (the valid card
+        // number, found by an entirely different detector) still
+        // completes normally.
+        var matches = PiiDiscoveryDetector.Scan(input, config);
+
+        var match = Assert.Single(matches);
+        Assert.Equal("card_number", match.DetectionType);
+    }
+
     // --- custom keyword rules --------------------------------------------
 
     [Fact]
@@ -198,6 +259,124 @@ public class PiiDiscoveryDetectorTests
         var matches = PiiDiscoveryDetector.Scan("This document is CONFIDENTIAL.", config);
 
         Assert.Single(matches);
+    }
+
+    // --- position info + overlap suppression --------------------------------
+
+    [Fact]
+    public void DetectionMatch_ExposesStartAndEndIndexOfTheMatch()
+    {
+        var config = AllOff with { CardNumber = true };
+        const string cardText = "4111 1111 1111 1111";
+        var input = $"Card on file: {cardText}";
+
+        var match = Assert.Single(PiiDiscoveryDetector.Scan(input, config));
+
+        Assert.Equal(input.IndexOf(cardText, StringComparison.Ordinal), match.StartIndex);
+        Assert.Equal(match.StartIndex + cardText.Length, match.EndIndex);
+    }
+
+    [Fact]
+    public void Overlap_HigherConfidenceMatchWins_LowerConfidenceOverlapIsDropped()
+    {
+        // A custom regex rule deliberately matches the exact same span as
+        // the built-in card_number detector. Before overlap suppression
+        // this produced two results for one physical value; card_number's
+        // checksum-backed confidence (0.95) beats custom_regex's fixed
+        // 0.60, so only the card_number result should survive.
+        var rule = new PiiDiscoveryDetector.CustomRegexRule(
+            "OverlapsCardNumber", new System.Text.RegularExpressions.Regex(@"4111 1111 1111 1111"));
+        var config = AllOff with { CardNumber = true, CustomRegexRules = new[] { rule } };
+
+        var matches = PiiDiscoveryDetector.Scan("Card on file: 4111 1111 1111 1111", config);
+
+        var match = Assert.Single(matches);
+        Assert.Equal("card_number", match.DetectionType);
+    }
+
+    [Fact]
+    public void Overlap_NonOverlappingMatchesOfDifferentTypes_AreBothKept()
+    {
+        // Sanity check against over-suppression: two genuinely separate
+        // detections elsewhere in the same text must not be affected by
+        // overlap suppression just because they're both present.
+        var config = AllOff with { CardNumber = true, Phone = true };
+        var text = "Card 4111 1111 1111 1111, phone 03001234567.";
+
+        var matches = PiiDiscoveryDetector.Scan(text, config);
+
+        Assert.Equal(2, matches.Count);
+        Assert.Contains(matches, m => m.DetectionType == "card_number");
+        Assert.Contains(matches, m => m.DetectionType == "phone");
+    }
+
+    // --- evasion resistance --------------------------------------------------
+
+    [Fact]
+    public void CardNumber_WithZeroWidthSpacesBetweenDigits_IsStillDetected()
+    {
+        // Zero-width spaces (invisible in any viewer) inserted between
+        // digit groups -- a scanner that doesn't strip these would see a
+        // broken digit run and miss the card number entirely.
+        var config = AllOff with { CardNumber = true };
+        var text = "Card: 4111\u200B1111\u200B1111\u200B1111";
+
+        var matches = PiiDiscoveryDetector.Scan(text, config);
+
+        var match = Assert.Single(matches);
+        Assert.Equal("card_number", match.DetectionType);
+    }
+
+    [Fact]
+    public void CardNumber_WithFullWidthDigits_IsStillDetected()
+    {
+        // Full-width Unicode digits (U+FF10-FF19 -- e.g. copy-pasted from
+        // a CJK-locale input method) look like ordinary digits to a human
+        // but aren't ASCII '0'-'9'. FormKC normalization folds them back
+        // before any pattern runs.
+        var config = AllOff with { CardNumber = true };
+        var text = "Card: \uFF14\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11";
+
+        var matches = PiiDiscoveryDetector.Scan(text, config);
+
+        var match = Assert.Single(matches);
+        Assert.Equal("card_number", match.DetectionType);
+    }
+
+    // --- instance-count escalation --------------------------------------------
+
+    [Fact]
+    public void InstanceCountEscalation_BelowThreshold_RiskScoreUnaffected()
+    {
+        var config = AllOff with { CardNumber = true };
+        var text = "Card A: 4111 1111 1111 1111. Card B: 4111 1111 1111 1111. Card C: 4111 1111 1111 1111.";
+
+        var matches = PiiDiscoveryDetector.Scan(text, config);
+
+        Assert.Equal(3, matches.Count);
+        Assert.All(matches, m => Assert.Equal(95, m.RiskScore));
+    }
+
+    [Fact]
+    public void InstanceCountEscalation_AtOrAboveThreshold_RiskScoreIsEscalated()
+    {
+        // 12 separate, non-overlapping occurrences of the same
+        // checksum-valid card number -- a much stronger signal of a real
+        // leak (e.g. a database export) than any one match's own
+        // confidence suggests, so RiskScore should be escalated for all
+        // of them even though each one's own Confidence is unchanged.
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < 12; i++)
+        {
+            sb.Append($"Record {i}: card 4111 1111 1111 1111. ");
+        }
+
+        var config = AllOff with { CardNumber = true };
+        var matches = PiiDiscoveryDetector.Scan(sb.ToString(), config);
+
+        Assert.Equal(12, matches.Count);
+        Assert.All(matches, m => Assert.Equal(100, m.RiskScore));
+        Assert.All(matches, m => Assert.Equal(0.95, m.Confidence)); // Confidence itself is untouched
     }
 
     // --- general behavior --------------------------------------------------
