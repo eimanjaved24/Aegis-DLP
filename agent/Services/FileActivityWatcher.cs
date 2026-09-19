@@ -99,6 +99,38 @@ public class FileActivityWatcher : BackgroundService
     private static readonly TimeSpan PiiScanDedupeWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PiiDedupeCacheEntryLifetime = TimeSpan.FromMinutes(5);
 
+    // FOUND DURING LIVE RE-TESTING (post-fix), the content-hash dedupe
+    // above catches literal re-notifications of UNCHANGED content, but
+    // deliberately does not (and by its own design, cannot) suppress a
+    // burst of Changed events for one logical save where the file's
+    // content is still genuinely growing between reads -- e.g. an editor
+    // or script that writes in more than one OS-level flush (header then
+    // body, Set-Content then Add-Content, etc.). Each read in that burst
+    // sees different bytes, so each gets a different, correctly-computed
+    // hash, and the same PII value present at every stage gets reported
+    // once per stage instead of once for the settled file. Observed live:
+    // two near-simultaneous (<0.4s apart) but content-DIFFERENT reads of
+    // the same seeded test file, each producing its own (correct, but
+    // duplicated) detection.
+    //
+    // Fix: debounce the scan itself, not just the reporting of it. A
+    // Changed/Created/qualifying-Renamed event no longer calls
+    // TryScanForPii directly -- it (re)starts a short per-path timer via
+    // SchedulePiiScan. Only once PiiScanDebounceWindow elapses with no
+    // further qualifying event for that same path does the scan actually
+    // run, against whatever the file's settled content is by then. This
+    // collapses BOTH failure modes into one scan: duplicate OS
+    // notifications for identical content (previously handled by the
+    // hash cache alone) and a multi-write burst of genuinely different
+    // content for one save (which the hash cache cannot and should not
+    // try to catch). The hash-based dedupe above is kept as-is as a
+    // second, independent safety net -- e.g. for two distinct call sites
+    // (OnFsEvent and OnRenamed's extension-transition case) that could in
+    // rare timing cases both schedule a scan for the same path.
+    private readonly object _piiDebounceLock = new();
+    private readonly Dictionary<string, Timer> _pendingPiiScanTimers = new();
+    private static readonly TimeSpan PiiScanDebounceWindow = TimeSpan.FromMilliseconds(750);
+
     public FileActivityWatcher(
         ILogger<FileActivityWatcher> logger,
         ManagerApiClient api,
@@ -203,9 +235,9 @@ public class FileActivityWatcher : BackgroundService
         }
         else
         {
-            TryAddWatcher(_userScopedWatchers, Path.Combine(profileDir, "Desktop"), "desktop");
-            TryAddWatcher(_userScopedWatchers, Path.Combine(profileDir, "Downloads"), "downloads");
-            TryAddWatcher(_userScopedWatchers, Path.Combine(profileDir, "Documents"), "documents");
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Desktop", "Desktop"), "desktop");
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "{374DE290-123F-4565-9164-39C4925E467B}", "Downloads"), "downloads");
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Personal", "Documents"), "documents");
         }
 
         // Best-effort, captured once per user-session change -- a drive
@@ -346,10 +378,12 @@ public class FileActivityWatcher : BackgroundService
             // stated gap (see OnRenamed's doc comment). This call is
             // where policy-gating actually begins; nothing above this line
             // read the file's content, only its name/size/existence, same
-            // as ordinary file-activity visibility.
+            // as ordinary file-activity visibility. Scheduled via
+            // SchedulePiiScan (debounced), not scanned inline -- see that
+            // method's doc comment.
             if (eventType is "create" or "modify")
             {
-                TryScanForPii(e.FullPath, locationType);
+                SchedulePiiScan(e.FullPath, locationType);
             }
         }
         catch (Exception ex)
@@ -412,7 +446,7 @@ public class FileActivityWatcher : BackgroundService
 
             if (newExtensionIsScanned && !oldExtensionWasScanned)
             {
-                TryScanForPii(e.FullPath, locationType);
+                SchedulePiiScan(e.FullPath, locationType);
             }
         }
         catch (Exception ex)
@@ -432,6 +466,52 @@ public class FileActivityWatcher : BackgroundService
     // source, not just that reporting is suppressed" (this round's
     // verification standard) actually means in code: the read call itself
     // must not execute, not merely have its output discarded afterward.
+    // Debounces a pending PII scan for a given path: if a timer is already
+    // running for this path (an earlier qualifying event in the current
+    // burst), it's simply reset rather than letting a second one fire --
+    // one scan per settled burst, not one per notification. Uses
+    // System.Threading.Timer (not the outer BackgroundService poll loop,
+    // which ticks every FileActivityPollIntervalSeconds -- far too coarse
+    // for a sub-second debounce) so the actual scan runs on its own
+    // schedule, independent of that loop. locationType is captured by the
+    // closure and doesn't need to be re-resolved when the timer fires,
+    // since it's a property of the watcher/root, not of the individual
+    // event.
+    private void SchedulePiiScan(string path, string locationType)
+    {
+        lock (_piiDebounceLock)
+        {
+            if (_pendingPiiScanTimers.TryGetValue(path, out var existing))
+            {
+                existing.Change(PiiScanDebounceWindow, Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            var timer = new Timer(_ => RunScheduledPiiScan(path, locationType), null, PiiScanDebounceWindow, Timeout.InfiniteTimeSpan);
+            _pendingPiiScanTimers[path] = timer;
+        }
+    }
+
+    // Timer callback -- runs on a ThreadPool thread once PiiScanDebounceWindow
+    // has elapsed with no further qualifying event for this path. Removes
+    // and disposes its own timer entry before scanning (not after): if
+    // TryScanForPii throws or takes a while, a fresh event for the same
+    // path arriving in that window should be free to schedule its own new
+    // timer rather than silently reusing/blocking on this one.
+    private void RunScheduledPiiScan(string path, string locationType)
+    {
+        lock (_piiDebounceLock)
+        {
+            if (_pendingPiiScanTimers.TryGetValue(path, out var timer))
+            {
+                timer.Dispose();
+                _pendingPiiScanTimers.Remove(path);
+            }
+        }
+
+        TryScanForPii(path, locationType);
+    }
+
     private void TryScanForPii(string path, string locationType)
     {
         try
@@ -764,6 +844,20 @@ public class FileActivityWatcher : BackgroundService
             watcher.Dispose();
         }
         _usbWatchers.Clear();
+
+        // Any scan still debouncing when the service stops is simply
+        // dropped -- there's no queued item to lose (the scan itself
+        // hadn't run yet), and a genuinely still-pending change will fire
+        // its own fresh Changed/Created event (and a fresh debounce) once
+        // the service is running again.
+        lock (_piiDebounceLock)
+        {
+            foreach (var timer in _pendingPiiScanTimers.Values)
+            {
+                timer.Dispose();
+            }
+            _pendingPiiScanTimers.Clear();
+        }
     }
 
     private SecurityIdentifier? ResolveSid(string user)
@@ -792,6 +886,106 @@ public class FileActivityWatcher : BackgroundService
         {
             _logger.LogWarning(ex, "Failed to read the profile directory for SID {Sid} from the registry.", sid.Value);
             return null;
+        }
+    }
+
+    // FOUND DURING HOST TESTING (not anticipated in the original design):
+    // Desktop/Downloads/Documents don't reliably sit directly under the
+    // profile directory. OneDrive's "Known Folder Backup" (on by default
+    // on many Microsoft 365 / Intune-managed machines, and easy to enable
+    // manually otherwise) redirects some or all of these to e.g.
+    // <profile>\OneDrive\Desktop -- and when it does, the classic
+    // <profile>\Desktop folder can be entirely absent (not a
+    // symlink/junction pointing at the new location, genuinely gone), so
+    // the naive Path.Combine this replaces was silently watching nothing
+    // for that user, with only a LogWarning from TryAddWatcher's
+    // Directory.Exists check (easy to miss) as any sign of it. Observed
+    // live: a real user account where <profile>\Desktop did not exist at
+    // all, only <profile>\OneDrive\Desktop -- zero PII detections for
+    // that whole session despite the feature otherwise working correctly.
+    //
+    // valueName is the "User Shell Folders" value to read: "Desktop" and
+    // "Personal" (yes, that's the legacy name for Documents) have had
+    // stable string names since Windows 95; Downloads has no legacy name
+    // (it didn't exist as a shell folder before Vista) and is only ever
+    // addressable by its GUID, {374DE290-123F-4565-9164-39C4925E467B}.
+    // classicSubfolder is the fallback used whenever the registry read
+    // fails for any reason, so a redirection this can't resolve degrades
+    // to the old (still correct for the non-redirected common case)
+    // behavior rather than watching nothing at all.
+    private string ResolveKnownFolder(SecurityIdentifier sid, string profileDir, string valueName, string classicSubfolder)
+    {
+        var classicPath = Path.Combine(profileDir, classicSubfolder);
+        try
+        {
+            using var key = Registry.Users.OpenSubKey(
+                $@"{sid.Value}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            var raw = key?.GetValue(valueName) as string;
+            if (string.IsNullOrEmpty(raw))
+            {
+                return classicPath;
+            }
+
+            // These values are sometimes stored with an unexpanded
+            // %USERPROFILE% token, meant to be expanded within the
+            // *target user's* own session (normally done by Explorer,
+            // running as that user, reading its own environment). This
+            // service runs as LocalSystem -- calling
+            // Environment.ExpandEnvironmentVariables here would wrongly
+            // resolve %USERPROFILE% to SYSTEM's profile, not this user's.
+            // Substitute the already-resolved target profileDir by hand
+            // instead. Any other token this doesn't recognize is left
+            // as-is and treated as a resolution failure (falls back to
+            // the classic path) rather than silently trying to watch a
+            // literal "%SOMETHING%" string as if it were a real
+            // directory.
+            var expanded = raw.Replace("%USERPROFILE%", profileDir, StringComparison.OrdinalIgnoreCase);
+            if (expanded.Contains('%'))
+            {
+                _logger.LogWarning(
+                    "User Shell Folders value for {ValueName} (SID {Sid}) contains an unrecognized token ({Raw}) -- falling back to the classic path.",
+                    valueName,
+                    sid.Value,
+                    raw);
+                return classicPath;
+            }
+
+            // FOUND DURING HOST TESTING: on at least one real machine, the
+            // Downloads Known Folder registry value wasn't missing (which
+            // would already fall back to classicPath above) -- it was
+            // present but corrupt, literally storing this service's own
+            // (SYSTEM) profile path instead of the target user's, almost
+            // certainly inherited from a mis-templated Default profile at
+            // account-creation time (a known class of Windows deployment
+            // issue, unrelated to anything this service does). No real
+            // user's Desktop/Downloads/Documents can legitimately resolve
+            // under LocalSystem's own profile, so treat that specific
+            // case as a corrupt value and fall back rather than trusting
+            // it. GetFolderPath(UserProfile), called from within this
+            // SYSTEM-run process, returns exactly that profile -- no
+            // hardcoded path needed.
+            var thisServicesOwnProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(thisServicesOwnProfile) &&
+                expanded.StartsWith(thisServicesOwnProfile, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning(
+                    "User Shell Folders value for {ValueName} (SID {Sid}) resolved to {Expanded}, which is under this service's own profile -- treating as a corrupt registry value and falling back to the classic path.",
+                    valueName,
+                    sid.Value,
+                    expanded);
+                return classicPath;
+            }
+
+            return expanded;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to read the {ValueName} shell folder for SID {Sid} from the registry -- falling back to the classic path.",
+                valueName,
+                sid.Value);
+            return classicPath;
         }
     }
 
