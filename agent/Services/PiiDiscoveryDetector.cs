@@ -31,8 +31,12 @@ public static class PiiDiscoveryDetector
     private static readonly Regex CardNumberPattern =
         new(@"\b(?:\d[ -]?){13,19}\b", RegexOptions.Compiled);
 
+    // Case-insensitive: real IBANs are printed in caps, but plenty of
+    // people type them lowercase (e.g. "gb29nwbk..."), and the shape
+    // check has no reason to reject that -- the checksum below is the
+    // real validation gate either way.
     private static readonly Regex IbanPattern =
-        new(@"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", RegexOptions.Compiled);
+        new(@"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     // Pakistani CNIC: 5 digits - 7 digits - 1 digit, dash optional.
     // Source branch also tolerated a set of OCR-confusable letters
@@ -63,8 +67,22 @@ public static class PiiDiscoveryDetector
     // negative lookbehind for a digit, (?<!\d)\+92, for the plus-led
     // branch (allows '+92' after whitespace/punctuation/string-start,
     // still blocks matching mid-digit-run).
+    //
+    // SECOND FIX (found manually, not by a failing test this time): the
+    // pattern above only allowed a separator between the "3xx" exchange
+    // and the last 7 digits, never between the country code and the
+    // exchange -- so "+923001234567" and "+92300-1234567" matched, but
+    // the equally common "+92 300 1234567" or "+92-300-1234567" (a
+    // separator right after the country code) did not, silently.
+    // Verified with a small script against both the old and new pattern
+    // before changing this, to confirm the fix closes exactly this gap
+    // without opening up new false positives on unrelated digit runs. A
+    // second optional [- ]? after the (?:\b0|(?<!\d)\+92) group closes
+    // it for both branches -- harmless for the "0" branch too (a bare
+    // local number essentially never has a separator directly after the
+    // leading 0, so this doesn't meaningfully loosen that branch).
     private static readonly Regex PhonePattern =
-        new(@"(?:\b0|(?<!\d)\+92)3\d{2}[- ]?\d{7}\b", RegexOptions.Compiled);
+        new(@"(?:\b0|(?<!\d)\+92)[- ]?3\d{2}[- ]?\d{7}\b", RegexOptions.Compiled);
 
     // Pakistani passport format: 2 letters + 7 digits (e.g. AB1234567).
     // No checksum digit exists for this format -- same honest limitation
@@ -96,6 +114,14 @@ public static class PiiDiscoveryDetector
         bool HasChecksum,
         bool ChecksumValid,
         int NegativeKeywordHits,
+        // Where in the scanned text this match was found. Already
+        // computed by every caller of BuildMatch (used internally for
+        // the negative-keyword context window) -- exposed here so a
+        // caller can tell two matches apart even when they produced the
+        // same MaskedValue, and so overlapping matches across detector
+        // types can be de-duplicated (see SuppressOverlappingMatches).
+        int StartIndex,
+        int EndIndex,
         string? RuleName = null); // set for custom_regex / custom_keyword matches
 
     // Admin-defined custom rules, sourced from the active discovery
@@ -132,6 +158,21 @@ public static class PiiDiscoveryDetector
             return Array.Empty<DetectionMatch>();
         }
 
+        // Evasion resistance: fold full-width digits (e.g. the CJK-locale
+        // "４１１１" someone might paste in from a full-width-input source)
+        // down to their ASCII equivalents, and strip zero-width
+        // characters (U+200B/200C/200D, U+FEFF) that are invisible in any
+        // viewer but would otherwise sit between digits and silently
+        // break every regex below. Both are cheap, well-known ways to
+        // dodge a naive digit-shape scanner, so this runs unconditionally
+        // before any detector sees the text.
+        //
+        // Note: this can shift character positions relative to the raw
+        // file bytes (stripped characters no longer occupy space), so
+        // StartIndex/EndIndex on the results below are offsets into this
+        // normalized text, not the original file content.
+        text = NormalizeForEvasionResistance(text);
+
         var matches = new List<DetectionMatch>();
 
         if (config.CardNumber)
@@ -154,12 +195,18 @@ public static class PiiDiscoveryDetector
         {
             foreach (Match m in IbanPattern.Matches(text))
             {
-                if (!PassesIbanChecksum(m.Value))
+                // Normalize case once here rather than teaching the
+                // checksum/masking helpers to be case-insensitive
+                // themselves -- everything downstream of this line always
+                // sees upper-case, exactly as if the source text had been
+                // typed in caps to begin with.
+                var upper = m.Value.ToUpperInvariant();
+                if (!PassesIbanChecksum(upper))
                 {
                     continue; // shape matched but mod-97 failed -- not a real IBAN
                 }
 
-                var match = BuildMatch("iban", MaskGeneric(m.Value, keepStart: 4, keepEnd: 2), text, m.Index,
+                var match = BuildMatch("iban", MaskGeneric(upper, keepStart: 4, keepEnd: 2), text, m.Index,
                     m.Length, hasChecksum: true, checksumValid: true);
                 if (match is not null) matches.Add(match);
             }
@@ -200,7 +247,34 @@ public static class PiiDiscoveryDetector
 
         foreach (var rule in config.CustomRegexRules ?? Array.Empty<CustomRegexRule>())
         {
-            foreach (Match m in rule.Pattern.Matches(text))
+            List<Match> ruleMatches;
+            try
+            {
+                // MatchCollection is lazily enumerated, so the matchTimeout
+                // set when this rule was compiled (see
+                // FileActivityWatcher.GetOrBuildDetectorConfig, which
+                // already passes TimeSpan.FromMilliseconds(500)) can fire
+                // partway through enumeration -- materializing into a
+                // list inside this try is what actually catches that,
+                // not just a call to Matches() itself timing out.
+                ruleMatches = rule.Pattern.Matches(text).Cast<Match>().ToList();
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // A pathological custom pattern (accidental catastrophic
+                // backtracking, not necessarily malicious) must not take
+                // down the rest of this scan -- skip just this one rule
+                // and keep going with every other detector/rule. This
+                // class is deliberately static and dependency-free (no
+                // logger), matching the compile-time failure case in
+                // GetOrBuildDetectorConfig, which already logs a warning
+                // for a rule that fails to *compile* -- if visibility
+                // into a rule that times out while *matching* is wanted
+                // too, that's the natural place to add it.
+                continue;
+            }
+
+            foreach (var m in ruleMatches)
             {
                 var match = BuildMatch("custom_regex", MaskGeneric(m.Value, keepStart: 2, keepEnd: 2), text,
                     m.Index, m.Length, hasChecksum: false, checksumValid: false, ruleName: rule.Name);
@@ -223,8 +297,89 @@ public static class PiiDiscoveryDetector
             }
         }
 
-        return matches;
+        return ApplyInstanceCountEscalation(SuppressOverlappingMatches(matches));
     }
+
+    // Bulk-instance escalation, the same idea Microsoft Purview and
+    // similar tools use: a file containing many instances of the same
+    // sensitive-data type is a much stronger signal of a real leak (a
+    // database export, a bulk report gone to the wrong place) than any
+    // single match's own confidence suggests -- regardless of how
+    // confident each individual match already was on its own.
+    //
+    // This escalates RiskScore only, never Confidence: Confidence stays
+    // an honest "how sure are we this one match is really this type of
+    // PII" probability, computed purely from checksum/shape as before.
+    // RiskScore is the separate "how urgently should this be treated"
+    // signal, and volume is a legitimate reason to raise it even when no
+    // single match's own confidence changed at all.
+    //
+    // Grouped by (DetectionType, RuleName) rather than DetectionType
+    // alone so that two unrelated custom rules that both happen to be
+    // "custom_regex" don't get conflated into one shared count -- built-in
+    // types always have RuleName == null, so this still groups them
+    // correctly too.
+    // Public so FileActivityWatcher's reporting layer (which collapses a
+    // bulk group of same-type detections into a single queued event
+    // instead of one per match) can use the exact same "what counts as
+    // bulk" number, rather than a second magic constant that could drift
+    // out of sync with this one.
+    public const int BulkInstanceThreshold = 10;
+    private const int EscalatedRiskScore = 100;
+
+    private static List<DetectionMatch> ApplyInstanceCountEscalation(List<DetectionMatch> matches)
+    {
+        if (matches.Count < BulkInstanceThreshold)
+        {
+            return matches; // can't possibly reach the threshold -- skip the grouping work
+        }
+
+        var countByKey = matches
+            .GroupBy(m => (m.DetectionType, m.RuleName))
+            .ToDictionary(g => g.Key, g => g.Count());
+
+        return matches
+            .Select(m => countByKey[(m.DetectionType, m.RuleName)] >= BulkInstanceThreshold
+                ? m with { RiskScore = EscalatedRiskScore }
+                : m)
+            .ToList();
+    }
+
+    // Drops the lower-confidence match whenever two detections' spans
+    // overlap in the source text. Needed because the built-in patterns
+    // aren't mutually exclusive by construction: a CNIC's 13-digit shape
+    // (e.g. "42101-1234567-1" with its dashes stripped) also satisfies
+    // CardNumberPattern's 13-19-digit shape, and today it's only saved
+    // from being reported as *both* a national ID and a card number by
+    // Luhn happening not to pass on that particular digit sequence --
+    // there's no rule guaranteeing that always holds. Highest-confidence
+    // match wins each overlapping cluster; a tie keeps whichever was
+    // found first (List.OrderByDescending is stable), rather than
+    // picking arbitrarily.
+    private static List<DetectionMatch> SuppressOverlappingMatches(List<DetectionMatch> matches)
+    {
+        if (matches.Count < 2)
+        {
+            return matches; // nothing to overlap with
+        }
+
+        var kept = new List<DetectionMatch>();
+        foreach (var candidate in matches.OrderByDescending(m => m.Confidence))
+        {
+            if (!kept.Any(k => SpansOverlap(k, candidate)))
+            {
+                kept.Add(candidate);
+            }
+        }
+
+        // Restore text order (by where each match occurs) rather than
+        // leaving them in confidence order -- that's what a caller
+        // scanning a document expects a result list to look like.
+        return kept.OrderBy(m => m.StartIndex).ToList();
+    }
+
+    private static bool SpansOverlap(DetectionMatch a, DetectionMatch b) =>
+        a.StartIndex < b.EndIndex && b.StartIndex < a.EndIndex;
 
     // Deterministic scoring: checksum-backed types get a high flat
     // confidence when the checksum passes (Luhn/mod-97 already did the
@@ -265,7 +420,26 @@ public static class PiiDiscoveryDetector
             hasChecksum,
             checksumValid,
             negativeHits,
+            matchIndex,
+            matchIndex + matchLength,
             ruleName);
+    }
+
+    private static readonly char[] ZeroWidthCharacters =
+    {
+        '\u200B', // zero width space
+        '\u200C', // zero width non-joiner
+        '\u200D', // zero width joiner
+        '\uFEFF', // zero width no-break space / BOM
+    };
+
+    private static string NormalizeForEvasionResistance(string text)
+    {
+        var withoutZeroWidth = new string(text.Where(c => Array.IndexOf(ZeroWidthCharacters, c) < 0).ToArray());
+        // FormKC ("compatibility composition") is what folds full-width
+        // variants (U+FF10-FF19 digits, etc.) down to their ordinary
+        // ASCII equivalents -- exactly the case this is here for.
+        return withoutZeroWidth.Normalize(NormalizationForm.FormKC);
     }
 
     private static string ExtractContextWindow(string text, int matchIndex, int matchLength)
