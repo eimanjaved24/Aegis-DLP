@@ -960,4 +960,4 @@ router.post('/updates/:buildId/status', async (req, res) => {
   return res.status(200).json(data);
 });
 
-module.exports = { router, buildUpdateCheckFilter };
+module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem };
