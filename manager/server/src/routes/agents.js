@@ -3,6 +3,7 @@ const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 
 const router = express.Router();
 
@@ -75,8 +76,11 @@ async function authenticateAgent(req, res) {
   return endpoint;
 }
 
-// POST /api/agents/register -- UNCHANGED from main.
-router.post('/register', async (req, res) => {
+// POST /api/agents/register
+// Called once by an agent on first startup (or if it lost its local
+// config/token). Upserts the endpoint by device_guid and issues a fresh
+// API token -- the only time the plaintext token is ever returned.
+router.post('/register', registerLimiter, async (req, res) => {
   const { hostname, os_version, agent_version, device_guid, logged_in_user, enrollment_code } =
     req.body || {};
 
@@ -784,8 +788,15 @@ router.post('/commands/:id/ack', async (req, res) => {
   return res.status(200).json(data);
 });
 
-// POST /api/agents/uninstall-token/verify -- UNCHANGED from main.
-router.post('/uninstall-token/verify', async (req, res) => {
+// POST /api/agents/uninstall-token/verify
+// Agent-facing, "Authorization: Bearer <token>". Called by uninstall.ps1
+// before it does anything destructive. Marks the token used_at on success
+// -- single-use, matching enrollment_codes' pattern -- so a leaked/reused
+// token can't authorize a second uninstall. Deliberately checks
+// endpoint_id match: a token issued for one machine must not work on a
+// different one, even if somehow presented with a different (still valid)
+// endpoint bearer token.
+router.post('/uninstall-token/verify', uninstallVerifyLimiter, async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 
@@ -829,8 +840,17 @@ router.post('/uninstall-token/verify', async (req, res) => {
   return res.status(200).json({ ok: true });
 });
 
-// POST /api/agents/tamper-alert -- UNCHANGED from main.
-router.post('/tamper-alert', async (req, res) => {
+// POST /api/agents/tamper-alert
+// Agent-facing, "Authorization: Bearer <token>". Called by the agent
+// itself when it detects it was restarted without a matching expected-
+// restart marker (see Worker.cs) -- i.e. something stopped the service
+// (an intentional "sc stop", not a crash and not our own restart_agent
+// remote command) and Windows Service Recovery brought it back. Writes
+// straight to alerts, no incidents row (tamper detection isn't a DLP
+// policy violation in the same sense as USB/print/upload -- see
+// incidents.source's fixed check constraint, which this deliberately
+// does not touch).
+router.post('/tamper-alert', tamperAlertLimiter, async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 

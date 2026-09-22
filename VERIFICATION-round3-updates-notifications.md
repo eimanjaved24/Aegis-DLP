@@ -171,7 +171,7 @@ Even after fixing Issues #5 and #6, a freshly-created channel with directly re-e
 
 | Deliverable | Status |
 |---|---|
-| 1. Agent-update: manager upload/versioning, signature verification, install + rollback, staged-rollout targeting | ✅ Confirmed working live, including a real `dotnet build`/`dotnet run` and real signature verification against a real build |
+| 1. Agent-update: manager upload/versioning, signature verification, install/update-decision logic, staged-rollout targeting | ✅ Confirmed working live for upload/versioning, signature verification, install-decision logic, and staged-rollout targeting, including a real `dotnet build`/`dotnet run` and real signature verification against a real build. ⚠️ Real rollback is **not** implemented and was **not** tested -- `rolled_back` is a reserved status value never triggered by any code path; no binary-swap or post-install rollback mechanism exists. See "Known limitations" in the README for details. |
 | 2. Notification: delivery-channel config, Settings page, actual send logic (email, webhook, desktop) | ✅ Confirmed working live -- real SMTP sends (Mailtrap + Gmail), a real Slack webhook send, a real desktop toast, and a real end-to-end trigger (not just the test button) |
 | 3. README | ✅ Updated with the full tested state, including every real bug found |
 | 4. This verification report | ✅ |
