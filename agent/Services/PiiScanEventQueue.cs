@@ -1,5 +1,7 @@
 using System.Text.Json;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Security;
+using Microsoft.Extensions.Logging;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -12,22 +14,78 @@ namespace EndpointDlp.Agent.Services;
 // queue) are each concrete, non-generic classes too, so this matches the
 // existing convention rather than introducing a new generic-queue pattern
 // this milestone doesn't need.
+//
+// Encrypted at rest via ISecureFileStore, same one-envelope-per-line
+// design as every other queue in this agent (see ISecureFileStore's
+// header for why whole-file encryption doesn't fit an append log). This
+// is the single most sensitive queue in the agent to leave unencrypted:
+// each row's masked_value/detection_type/file_path is the actual output
+// of PII discovery, sitting on disk between detection and upload. The
+// detector itself never constructs or transmits the raw matched value
+// (see PiiDiscoveryDetector -- masking happens before a DetectionMatch is
+// even built), so nothing here is worse than what already reaches the
+// manager, but a masked value plus its exact file path/location is still
+// meaningfully sensitive at rest.
 public class PiiScanEventQueue
 {
     private readonly object _lock = new();
 
-    private readonly string _configDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "EndpointDLP");
+    private readonly string _configDir;
+    private readonly ISecureFileStore _store;
+    private readonly ILogger<PiiScanEventQueue>? _logger;
+
+    // configDir/secureFileStore/logger overrides exist only for unit
+    // tests (see EndpointDlp.Agent.Tests) -- default below is unchanged
+    // production behavior, same rationale as PolicyStore's constructor.
+    public PiiScanEventQueue(string? configDir = null, ISecureFileStore? secureFileStore = null, ILogger<PiiScanEventQueue>? logger = null)
+    {
+        _configDir = configDir ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "EndpointDLP");
+        _store = secureFileStore ?? new DpapiSecureFileStore(new DpapiEncryptionService());
+        _logger = logger;
+    }
 
     private string QueuePath => Path.Combine(_configDir, "pii-scan-events-queue.jsonl");
+
+    // Set once migration of a legacy plaintext queue file has succeeded
+    // (or wasn't needed). Only this process writes the queue file after
+    // that, always encrypted, so it never needs re-checking.
+    private bool _migrated;
+
+    // Best-effort, retried-until-it-succeeds migration of a legacy
+    // plaintext queue file -- see ISecureFileStore.MigratePlaintextLinesFile.
+    // Failure here (e.g. a transient DPAPI or disk problem) is logged and
+    // swallowed rather than thrown: it must never block Enqueue, whose
+    // encrypted appends a later migration carries over unchanged. Reads
+    // are what wait on it -- see PeekBatch. Caller holds _lock.
+    private bool EnsureMigrated()
+    {
+        if (_migrated)
+        {
+            return true;
+        }
+
+        try
+        {
+            _store.MigratePlaintextLinesFile(QueuePath);
+            _migrated = true;
+        }
+        catch (Exception ex) when (ex is SecureStorageException or IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogError(ex, "Failed to migrate {Path} to encrypted storage; will retry on the next call.", QueuePath);
+        }
+
+        return _migrated;
+    }
 
     public void Enqueue(PiiScanEventItem item)
     {
         lock (_lock)
         {
-            Directory.CreateDirectory(_configDir);
-            File.AppendAllText(QueuePath, JsonSerializer.Serialize(item) + Environment.NewLine);
+            EnsureMigrated();
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(item);
+            _store.AppendEncryptedLine(QueuePath, bytes);
         }
     }
 
@@ -35,26 +93,27 @@ public class PiiScanEventQueue
     {
         lock (_lock)
         {
-            if (!File.Exists(QueuePath))
+            var result = new List<PiiScanEventItem>(maxCount);
+
+            // Until a legacy plaintext file has been migrated, its
+            // plaintext lines aren't decryptable, and reading now would
+            // quarantine them as "corrupt". Hold them (nothing is sent,
+            // nothing is lost) and retry on the next flush tick.
+            if (!EnsureMigrated())
             {
-                return new List<PiiScanEventItem>();
+                return result;
             }
 
-            var result = new List<PiiScanEventItem>(maxCount);
-            foreach (var line in File.ReadLines(QueuePath))
+            foreach (var bytes in _store.ReadDecryptedLines(QueuePath, maxCount))
             {
                 if (result.Count >= maxCount)
                 {
                     break;
                 }
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
 
                 try
                 {
-                    var item = JsonSerializer.Deserialize<PiiScanEventItem>(line);
+                    var item = JsonSerializer.Deserialize<PiiScanEventItem>(bytes);
                     if (item is not null)
                     {
                         result.Add(item);
@@ -76,21 +135,7 @@ public class PiiScanEventQueue
     {
         lock (_lock)
         {
-            if (count <= 0 || !File.Exists(QueuePath))
-            {
-                return;
-            }
-
-            var remaining = File.ReadLines(QueuePath).Skip(count).ToList();
-            if (remaining.Count == 0)
-            {
-                File.Delete(QueuePath);
-                return;
-            }
-
-            var tempPath = QueuePath + ".tmp";
-            File.WriteAllLines(tempPath, remaining);
-            File.Move(tempPath, QueuePath, overwrite: true);
+            _store.RemoveLines(QueuePath, count);
         }
     }
 
@@ -98,11 +143,8 @@ public class PiiScanEventQueue
     {
         lock (_lock)
         {
-            if (!File.Exists(QueuePath))
-            {
-                return 0;
-            }
-            return File.ReadLines(QueuePath).Count(line => !string.IsNullOrWhiteSpace(line));
+            EnsureMigrated();
+            return _store.CountLines(QueuePath);
         }
     }
 }

@@ -8,6 +8,18 @@ namespace EndpointDlp.Agent.Models;
 // "modify"/"move" -- see FileActivityWatcher for how each is derived from
 // the underlying FileSystemWatcher events, and the root README for which
 // of these are reliably distinguishable vs. approximated.
+//
+// OldPath: the file's path before a rename/move -- only ever set from a
+// real Windows rename notification (RenamedEventArgs.OldFullPath), null
+// for every other event type and never inferred.
+//
+// UserName: the Windows console user ("DOMAIN\user", same
+// LoggedInUserResolver value the endpoint's logged_in_user comes from)
+// the watcher attributes the activity to -- see FileActivityWatcher for
+// exactly how, and why that is attribution, not proof of who acted.
+//
+// Both are trailing and optional so events queued on disk by an older
+// agent build (which lack them) still deserialize, as null.
 public record FileEventItem(
     [property: JsonPropertyName("event_type")] string EventType,
     [property: JsonPropertyName("file_path")] string FilePath,
@@ -15,7 +27,9 @@ public record FileEventItem(
     [property: JsonPropertyName("extension")] string? Extension,
     [property: JsonPropertyName("location_type")] string LocationType,
     [property: JsonPropertyName("file_size_bytes")] long? FileSizeBytes,
-    [property: JsonPropertyName("occurred_at")] string OccurredAt);
+    [property: JsonPropertyName("occurred_at")] string OccurredAt,
+    [property: JsonPropertyName("old_path")] string? OldPath = null,
+    [property: JsonPropertyName("user_name")] string? UserName = null);
 
 public record PrintEventItem(
     [property: JsonPropertyName("outcome")] string Outcome,

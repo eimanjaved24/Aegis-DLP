@@ -47,24 +47,127 @@ if (-not (Test-Path $ConfigPath)) {
 }
 
 $config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
-$apiToken = $config.ApiToken
-if (-not $apiToken) {
+
+# Single-quoted PowerShell literal, for splicing values into the script
+# text below.
+function ConvertTo-PsLiteral([string]$value) {
+    return "'" + $value.Replace("'", "''") + "'"
+}
+
+# The verification call itself -- shared by both paths below so the
+# request is identical whichever account ends up sending it.
+$verifyScript = @'
+$ErrorActionPreference = "Stop"
+$headers = @{ Authorization = "Bearer $apiToken" }
+$body = @{ token = $uninstallToken } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$managerUrl/api/agents/uninstall-token/verify" `
+    -Headers $headers -Body $body -ContentType "application/json" | Out-Null
+'@
+
+Write-Host "Verifying uninstall token with the manager..."
+
+if ($config.ApiToken) {
+    # Legacy (pre-encryption) config.json: token is still plaintext.
+    # The agent migrates this on its next start; until then, use it
+    # directly, exactly as before.
+    try {
+        $apiToken = $config.ApiToken
+        $uninstallToken = $UninstallToken
+        $managerUrl = $ManagerUrl
+        Invoke-Expression $verifyScript
+        $verified = $true
+    }
+    catch {
+        $verified = $false
+        $reason = $_.ErrorDetails.Message
+        if (-not $reason) { $reason = $_.Exception.Message }
+    }
+}
+elseif ($config.ApiTokenEncrypted) {
+    # Encrypted config.json (README section 13): the token is DPAPI-
+    # protected under the SYSTEM account's own key (CurrentUser scope,
+    # run as LocalSystem), which an Administrator's PowerShell session
+    # cannot decrypt directly -- by design, so a non-admin can't either.
+    # An admin can always run code as SYSTEM, so do exactly that: a
+    # one-shot scheduled task running as SYSTEM decrypts the token,
+    # makes the same verify call, and reports only ok/failed + reason.
+    # The decrypted token never leaves that SYSTEM process: it is not
+    # written to disk, not passed back here, and not logged.
+    #
+    # The script is passed inline via -EncodedCommand, so there is no
+    # script file on disk for anyone to swap out before SYSTEM runs it.
+    # The result file's name carries a random nonce, so it can't be
+    # pre-planted by anyone guessing the path.
+    $nonce = [guid]::NewGuid().ToString("N")
+    $resultPath = Join-Path (Split-Path -Parent $ConfigPath) "uninstall-verify-$nonce.json"
+    $taskName = "EndpointDLP-UninstallVerify-$nonce"
+
+    $systemScript = @"
+`$ErrorActionPreference = "Stop"
+`$result = @{ ok = `$false; reason = "" }
+try {
+    Add-Type -AssemblyName System.Security
+    `$config = Get-Content -LiteralPath $(ConvertTo-PsLiteral $ConfigPath) -Raw | ConvertFrom-Json
+    `$cipher = [Convert]::FromBase64String(`$config.ApiTokenEncrypted)
+    `$plain = [System.Security.Cryptography.ProtectedData]::Unprotect(`$cipher, `$null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    `$apiToken = [System.Text.Encoding]::UTF8.GetString(`$plain)
+    `$uninstallToken = $(ConvertTo-PsLiteral $UninstallToken)
+    `$managerUrl = $(ConvertTo-PsLiteral $ManagerUrl)
+    Invoke-Expression $(ConvertTo-PsLiteral $verifyScript)
+    `$result.ok = `$true
+}
+catch {
+    `$reason = `$_.ErrorDetails.Message
+    if (-not `$reason) { `$reason = `$_.Exception.Message }
+    `$result.reason = [string]`$reason
+}
+`$result | ConvertTo-Json -Compress | Set-Content -LiteralPath $(ConvertTo-PsLiteral $resultPath) -Encoding UTF8
+"@
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($systemScript))
+
+    $verified = $false
+    $reason = $null
+    try {
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" `
+            -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal | Out-Null
+        Start-ScheduledTask -TaskName $taskName
+
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+            $state = (Get-ScheduledTask -TaskName $taskName).State
+            if ((Test-Path -LiteralPath $resultPath) -and $state -ne "Running") { break }
+            Start-Sleep -Milliseconds 500
+        }
+
+        if (Test-Path -LiteralPath $resultPath) {
+            $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+            $verified = [bool]$result.ok
+            $reason = $result.reason
+        }
+        else {
+            $reason = "Timed out waiting for the SYSTEM verification task to finish."
+        }
+    }
+    catch {
+        $reason = "Could not run the verification as SYSTEM: $($_.Exception.Message)"
+    }
+    finally {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $resultPath -Force -ErrorAction SilentlyContinue
+    }
+}
+else {
     throw "Agent config at $ConfigPath does not contain an API token -- cannot verify the uninstall token. Check the config file, or contact whoever manages this fleet."
 }
 
-Write-Host "Verifying uninstall token with the manager..."
-try {
-    $headers = @{ Authorization = "Bearer $apiToken" }
-    $body = @{ token = $UninstallToken } | ConvertTo-Json
-    Invoke-RestMethod -Method Post -Uri "$ManagerUrl/api/agents/uninstall-token/verify" `
-        -Headers $headers -Body $body -ContentType "application/json" | Out-Null
+if ($verified) {
     Write-Host "  Uninstall token verified."
 }
-catch {
-    $reason = $_.ErrorDetails.Message
-    if (-not $reason) { $reason = $_.Exception.Message }
-    Write-Error "Uninstall token verification failed: $reason"
-    Write-Error "Generate a fresh uninstall token from the console's Endpoints page for this specific machine and try again. Aborting -- nothing has been changed."
+else {
+    Write-Error "Uninstall token verification failed: $reason" -ErrorAction Continue
+    Write-Error "Generate a fresh uninstall token from the console's Endpoints page for this specific machine and try again. Aborting -- nothing has been changed." -ErrorAction Continue
     exit 1
 }
 

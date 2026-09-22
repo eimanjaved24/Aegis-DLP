@@ -1,15 +1,22 @@
 using System.Text.Json;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Security;
+using Microsoft.Extensions.Logging;
 
 namespace EndpointDlp.Agent.Services;
 
 // File-backed FIFO queue at
-// %ProgramData%\EndpointDLP\browser-upload-events-queue.jsonl (one JSON
-// object per line) -- same shape and same reasoning as FileEventQueue, kept
-// as its own file/class rather than a shared generic queue so a bug in one
-// detector's flush loop can't corrupt or block the other's backlog. See
-// FileEventQueue.cs for the full "why a file and not an in-memory buffer"
-// rationale; it applies unchanged here.
+// %ProgramData%\EndpointDLP\browser-upload-events-queue.jsonl -- same
+// shape and same reasoning as FileEventQueue, kept as its own file/class
+// so a bug in one detector's flush loop can't corrupt or block the
+// other's backlog. See FileEventQueue.cs for the full "why a file and
+// not an in-memory buffer" rationale; it applies unchanged here.
+//
+// Encrypted at rest via ISecureFileStore, one envelope per line, same
+// design as every other queue in this agent -- see ISecureFileStore's
+// header for why whole-file encryption doesn't fit an append log, and
+// FileEventQueue's header for why a browser-upload event's file
+// name/destination-domain details are worth protecting at rest.
 //
 // Not safe for concurrent use from multiple threads calling Enqueue and
 // PeekBatch/RemoveFlushed at the same time without external locking beyond
@@ -20,18 +27,64 @@ public class BrowserUploadEventQueue
 {
     private readonly object _lock = new();
 
-    private readonly string _configDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "EndpointDLP");
+    private readonly string _configDir;
+    private readonly ISecureFileStore _store;
+    private readonly ILogger<BrowserUploadEventQueue>? _logger;
+
+    // configDir/secureFileStore/logger overrides exist only for unit
+    // tests (see EndpointDlp.Agent.Tests) -- default below is unchanged
+    // production behavior, same rationale as PolicyStore's constructor.
+    public BrowserUploadEventQueue(string? configDir = null, ISecureFileStore? secureFileStore = null, ILogger<BrowserUploadEventQueue>? logger = null)
+    {
+        _configDir = configDir ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "EndpointDLP");
+        _store = secureFileStore ?? new DpapiSecureFileStore(new DpapiEncryptionService());
+        _logger = logger;
+    }
 
     private string QueuePath => Path.Combine(_configDir, "browser-upload-events-queue.jsonl");
 
+    // Set once migration of a legacy plaintext queue file has succeeded
+    // (or wasn't needed). Only this process writes the queue file after
+    // that, always encrypted, so it never needs re-checking.
+    private bool _migrated;
+
+    // Best-effort, retried-until-it-succeeds migration of a legacy
+    // plaintext queue file -- see ISecureFileStore.MigratePlaintextLinesFile.
+    // Failure here (e.g. a transient DPAPI or disk problem) is logged and
+    // swallowed rather than thrown: it must never block Enqueue, whose
+    // encrypted appends a later migration carries over unchanged. Reads
+    // are what wait on it -- see PeekBatch. Caller holds _lock.
+    private bool EnsureMigrated()
+    {
+        if (_migrated)
+        {
+            return true;
+        }
+
+        try
+        {
+            _store.MigratePlaintextLinesFile(QueuePath);
+            _migrated = true;
+        }
+        catch (Exception ex) when (ex is SecureStorageException or IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogError(ex, "Failed to migrate {Path} to encrypted storage; will retry on the next call.", QueuePath);
+        }
+
+        return _migrated;
+    }
+
+    // Appends one detected upload event -- see the header above for what
+    // "encrypted at rest" means here.
     public void Enqueue(BrowserUploadEventItem item)
     {
         lock (_lock)
         {
-            Directory.CreateDirectory(_configDir);
-            File.AppendAllText(QueuePath, JsonSerializer.Serialize(item) + Environment.NewLine);
+            EnsureMigrated();
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(item);
+            _store.AppendEncryptedLine(QueuePath, bytes);
         }
     }
 
@@ -43,26 +96,27 @@ public class BrowserUploadEventQueue
     {
         lock (_lock)
         {
-            if (!File.Exists(QueuePath))
+            var result = new List<BrowserUploadEventItem>(maxCount);
+
+            // Until a legacy plaintext file has been migrated, its
+            // plaintext lines aren't decryptable, and reading now would
+            // quarantine them as "corrupt". Hold them (nothing is sent,
+            // nothing is lost) and retry on the next flush tick.
+            if (!EnsureMigrated())
             {
-                return new List<BrowserUploadEventItem>();
+                return result;
             }
 
-            var result = new List<BrowserUploadEventItem>(maxCount);
-            foreach (var line in File.ReadLines(QueuePath))
+            foreach (var bytes in _store.ReadDecryptedLines(QueuePath, maxCount))
             {
                 if (result.Count >= maxCount)
                 {
                     break;
                 }
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
 
                 try
                 {
-                    var item = JsonSerializer.Deserialize<BrowserUploadEventItem>(line);
+                    var item = JsonSerializer.Deserialize<BrowserUploadEventItem>(bytes);
                     if (item is not null)
                     {
                         result.Add(item);
@@ -83,32 +137,18 @@ public class BrowserUploadEventQueue
 
     // Drops the first `count` lines from the queue file -- called only
     // after those events were successfully accepted by the manager.
-    // Rewrites the file via a temp-file-then-replace so a crash mid-write
-    // can't leave the queue file half-written; worst case on a crash
-    // between POST success and this call, a few events get resent and
-    // duplicated server-side, which browser_upload_events tolerates (no
-    // uniqueness constraint -- see migration 0009) -- the alternative
-    // (removing before the POST is confirmed) risks silently losing events
-    // instead, which is worse.
+    // Rewrites the file via ISecureFileStore.RemoveLines (temp-file-then-
+    // replace under the hood) so a crash mid-write can't leave the queue
+    // file half-written; worst case on a crash between POST success and
+    // this call, a few events get resent and duplicated server-side,
+    // which browser_upload_events tolerates (no uniqueness constraint --
+    // see migration 0009) -- the alternative (removing before the POST is
+    // confirmed) risks silently losing events instead, which is worse.
     public void RemoveFlushed(int count)
     {
         lock (_lock)
         {
-            if (count <= 0 || !File.Exists(QueuePath))
-            {
-                return;
-            }
-
-            var remaining = File.ReadLines(QueuePath).Skip(count).ToList();
-            if (remaining.Count == 0)
-            {
-                File.Delete(QueuePath);
-                return;
-            }
-
-            var tempPath = QueuePath + ".tmp";
-            File.WriteAllLines(tempPath, remaining);
-            File.Move(tempPath, QueuePath, overwrite: true);
+            _store.RemoveLines(QueuePath, count);
         }
     }
 
@@ -116,11 +156,8 @@ public class BrowserUploadEventQueue
     {
         lock (_lock)
         {
-            if (!File.Exists(QueuePath))
-            {
-                return 0;
-            }
-            return File.ReadLines(QueuePath).Count(line => !string.IsNullOrWhiteSpace(line));
+            EnsureMigrated();
+            return _store.CountLines(QueuePath);
         }
     }
 }

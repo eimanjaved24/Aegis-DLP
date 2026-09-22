@@ -72,8 +72,18 @@
 alter table public.policies
   drop constraint if exists policies_type_check;
 
+-- Includes 'detect_phishing_url' -- not this feature's type, but
+-- feature/phishing-url-detection's own migration (0021, not yet merged to
+-- main as of this branch) already added it live to this shared dev
+-- Supabase project via this exact same drop/add-constraint pattern. Since
+-- that pattern rewrites the full allowed-value list rather than adding to
+-- it, omitting a sibling branch's already-live value here would silently
+-- revoke it the moment this migration runs -- caught live: re-running
+-- this migration against a project where 0021 already ran surfaced
+-- incidents_source_check violating existing 'phishing_url' rows (see
+-- below), which is the same class of bug, just on the sibling constraint.
 alter table public.policies
-  add constraint policies_type_check check (type in ('block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery'));
+  add constraint policies_type_check check (type in ('block_usb_storage', 'block_file_copy', 'block_printing', 'detect_phishing_url', 'pii_discovery'));
 
 alter table public.policies
   add column if not exists discovery_config jsonb;
@@ -141,9 +151,14 @@ create policy "authenticated users can read pii_scan_events"
 alter table public.incidents
   drop constraint if exists incidents_source_check;
 
+-- Includes 'phishing_url' for the same reason policies_type_check above
+-- now includes 'detect_phishing_url' -- see that comment. This is the
+-- constraint whose omission actually broke live: this project already has
+-- real incidents rows with source = 'phishing_url' from 0021, and this
+-- statement's original (pre-fix) value list didn't carry them forward.
 alter table public.incidents
   add constraint incidents_source_check
-  check (source in ('usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'pii_discovery'));
+  check (source in ('usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'phishing_url', 'pii_discovery'));
 
 -- action_taken already accepts 'logged' (migration 0013) -- pii_discovery
 -- incidents always use it, same as browser_upload; no widening needed.
