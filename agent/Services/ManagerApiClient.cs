@@ -115,6 +115,21 @@ public async Task<PrintEventBatchResponse> UploadPrintEventsAsync(string apiToke
         var result = await response.Content.ReadFromJsonAsync<BrowserUploadEventBatchResponse>(cancellationToken: ct);
         return result ?? throw new InvalidOperationException("Manager returned an empty browser-upload-events response.");
     }
+
+    public async Task<PhishingUrlEventBatchResponse> UploadPhishingUrlEventsAsync(string apiToken, PhishingUrlEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/phishing-url-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<PhishingUrlEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty phishing-url-events response.");
+    }
 public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToken, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/api/agents/commands");

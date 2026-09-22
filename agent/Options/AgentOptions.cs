@@ -56,6 +56,27 @@ public class AgentOptions
     public int BrowserUploadFlushIntervalSeconds { get; set; } = 20;
     public int BrowserUploadBatchSize { get; set; } = 200;
 
+    // How often PhishingUrlDetector samples the foreground browser's
+    // address bar -- only actually runs when detect_phishing_url is
+    // enabled (see PhishingDetectionState); this interval is how quickly
+    // a newly-navigated-to page gets checked, not a network call by
+    // itself (the blocklist feed has its own separate refresh interval
+    // below).
+    public int PhishingUrlPollIntervalSeconds { get; set; } = 10;
+    public int PhishingUrlFlushIntervalSeconds { get; set; } = 20;
+    public int PhishingUrlBatchSize { get; set; } = 200;
+
+    // How often PhishingBlocklistFeed re-fetches the live URLhaus feed.
+    // Floored at 300s in PhishingUrlDetector regardless of this value --
+    // same "misconfiguration can't turn this into a de-facto continuous
+    // poll against a third party" reasoning as UpdateCheckIntervalSeconds.
+    public int PhishingBlocklistRefreshIntervalSeconds { get; set; } = 21600; // 6h
+
+    // Overridable purely for testing against a local fixture instead of
+    // the real internet -- see PhishingBlocklistFeed.DefaultFeedUrl for
+    // the real default this falls back to when left blank.
+    public string PhishingBlocklistFeedUrl { get; set; } = "";
+
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has
     // to consciously set this, it's never silently assumed.

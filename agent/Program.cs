@@ -96,11 +96,15 @@ builder.Services.AddSingleton<AgentHealthCollector>();
 builder.Services.AddHostedService<RemoteCommandWorker>();
 builder.Services.AddSingleton<IPrintEnforcer, WindowsPrintEnforcer>();
 builder.Services.AddSingleton<PrintEventQueue>();
+builder.Services.AddSingleton<PhishingDetectionState>();
+builder.Services.AddSingleton<PhishingBlocklistFeed>();
+builder.Services.AddSingleton<PhishingUrlEventQueue>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 builder.Services.AddHostedService<FileActivityWatcher>();
 builder.Services.AddHostedService<BrowserUploadDetector>();
+builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();
 
 var logFilePath = Path.Combine(

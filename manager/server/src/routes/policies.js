@@ -8,9 +8,9 @@ const { logAuditAction } = require('../lib/auditLog');
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Added 'pii_discovery'. Everything else in this file is unchanged from
-// the version already on main.
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery']);
+// Every policy type the manager accepts; must match the policies_type_check
+// constraint (latest restatement: migrations 0024/0025).
+const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery', 'detect_phishing_url']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);

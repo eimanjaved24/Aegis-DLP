@@ -31,6 +31,7 @@ public class EncryptionDependencyInjectionTests
         services.AddSingleton<PrintEventQueue>();
         services.AddSingleton<BrowserUploadEventQueue>();
         services.AddSingleton<PiiScanEventQueue>();
+        services.AddSingleton<PhishingUrlEventQueue>();
 
         return services.BuildServiceProvider();
     }
@@ -75,6 +76,7 @@ public class EncryptionDependencyInjectionTests
         Assert.NotNull(provider.GetRequiredService<PrintEventQueue>());
         Assert.NotNull(provider.GetRequiredService<BrowserUploadEventQueue>());
         Assert.NotNull(provider.GetRequiredService<PiiScanEventQueue>());
+        Assert.NotNull(provider.GetRequiredService<PhishingUrlEventQueue>());
 
         // A more direct proof than "it didn't throw": swap in a
         // tracking ISecureFileStore and confirm a queue built by the
