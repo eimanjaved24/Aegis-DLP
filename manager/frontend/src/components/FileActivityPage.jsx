@@ -187,12 +187,22 @@ export default function FileActivityPage() {
                   <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
                     {entry.endpoints?.display_name || entry.endpoints?.hostname || endpointById.get(entry.endpoint_id) || '—'}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">{entry.endpoints?.logged_in_user || '—'}</td>
+                  {/* The user recorded with the event (migration 0023), not
+                      endpoints.logged_in_user -- that is whoever is logged
+                      in now, which misattributes past activity. Rows from
+                      before 0023 have no recorded user and show a dash. */}
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">{entry.user_name || '—'}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {EVENT_TYPE_LABELS[entry.event_type] || entry.event_type}
                   </td>
-                  <td className="max-w-xs truncate px-4 py-3 text-slate-600" title={entry.file_path}>
+                  <td
+                    className="max-w-xs truncate px-4 py-3 text-slate-600"
+                    title={entry.old_path ? `${entry.old_path} → ${entry.file_path}` : entry.file_path}
+                  >
                     {entry.file_name}
+                    {entry.old_path && (
+                      <span className="block truncate text-xs text-slate-400">from {entry.old_path}</span>
+                    )}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {LOCATION_LABELS[entry.location_type] || entry.location_type}

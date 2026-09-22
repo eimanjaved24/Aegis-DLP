@@ -336,11 +336,29 @@ function validateFileEventItem(item, index) {
   ) {
     return `events[${index}].file_size_bytes must be a non-negative number or null`;
   }
+  // user_name / old_path (migration 0023) are optional: agents built
+  // before they existed omit them, and those batches must keep flowing.
+  if (item.user_name !== undefined && item.user_name !== null && typeof item.user_name !== 'string') {
+    return `events[${index}].user_name must be a string or null`;
+  }
+  if (item.old_path !== undefined && item.old_path !== null) {
+    if (typeof item.old_path !== 'string' || item.old_path === '') {
+      return `events[${index}].old_path must be a non-empty string or null`;
+    }
+    // Mirrors file_events_old_path_check: only a rename/move has a
+    // previous path, so a create/modify/delete carrying one is malformed.
+    if (!OLD_PATH_EVENT_TYPES.has(eventType)) {
+      return `events[${index}].old_path is only allowed for rename/move events`;
+    }
+  }
 
   return null;
 }
 
-// POST /api/agents/file-events -- UNCHANGED from main.
+const OLD_PATH_EVENT_TYPES = new Set(['rename', 'move']);
+
+// POST /api/agents/file-events -- body shape unchanged from main apart
+// from the optional user_name/old_path fields (migration 0023).
 router.post('/file-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -372,6 +390,8 @@ router.post('/file-events', async (req, res) => {
     location_type: item.location_type,
     file_size_bytes: item.file_size_bytes ?? null,
     occurred_at: item.occurred_at,
+    user_name: item.user_name ?? null,
+    old_path: item.old_path ?? null,
   }));
 
   const { error } = await supabase.from('file_events').insert(rows);
@@ -960,4 +980,4 @@ router.post('/updates/:buildId/status', async (req, res) => {
   return res.status(200).json(data);
 });
 
-module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem };
+module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem };

@@ -1,6 +1,7 @@
 using EndpointDlp.Agent;
 using EndpointDlp.Agent.Logging;
 using EndpointDlp.Agent.Options;
+using EndpointDlp.Agent.Security;
 using EndpointDlp.Agent.Services;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
@@ -63,6 +64,14 @@ builder.Services.AddWindowsService(options =>
 
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent"));
 builder.Services.AddHttpClient<ManagerApiClient>();
+// Event Encryption (spec Q): the one place these get constructed for
+// real -- everything else (ConfigStore, PolicyStore, the four
+// *EventQueue classes) takes them via DI instead of newing up its own
+// DpapiEncryptionService/DpapiSecureFileStore, so there's a single
+// shared instance and a single place to swap the implementation later
+// (e.g. for a unit test double) without touching every consumer.
+builder.Services.AddSingleton<IEncryptionService, DpapiEncryptionService>();
+builder.Services.AddSingleton<ISecureFileStore, DpapiSecureFileStore>();
 builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
@@ -87,6 +96,14 @@ var logFilePath = Path.Combine(
     "logs",
     "agent.log");
 builder.Logging.AddProvider(new FileLoggerProvider(logFilePath));
+
+// Event Encryption (spec section 11): clean up any "*.tmp" files left
+// behind by a crash that landed between DpapiSecureFileStore writing a
+// temp file and the atomic rename that replaces the real file with it.
+// Always safe -- see DpapiSecureFileStore.CleanupStaleTempFiles.
+DpapiSecureFileStore.CleanupStaleTempFiles(Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+    "EndpointDLP"));
 
 var host = builder.Build();
 host.Run();

@@ -312,13 +312,25 @@ public sealed class WindowsPrintEnforcer : IPrintEnforcer, IDisposable
         var blocked = pauseOk && deleteOk;
 
         var outcome = blocked ? "blocked" : "attempted";
-        _eventQueue.Enqueue(new PrintEventItem(
-            Outcome: outcome,
-            DocumentName: job.pDocument,
-            PrinterName: printerName,
-            UserName: job.pUserName,
-            PageCount: job.TotalPages > 0 ? (int)job.TotalPages : null,
-            OccurredAt: DateTimeOffset.UtcNow.ToString("O")));
+        try
+        {
+            _eventQueue.Enqueue(new PrintEventItem(
+                Outcome: outcome,
+                DocumentName: job.pDocument,
+                PrinterName: printerName,
+                UserName: job.pUserName,
+                PageCount: job.TotalPages > 0 ? (int)job.TotalPages : null,
+                OccurredAt: DateTimeOffset.UtcNow.ToString("O")));
+        }
+        catch (Exception ex)
+        {
+            // Failing to *record* this job (e.g. the queue's at-rest
+            // encryption refusing to write, which never falls back to
+            // plaintext) must not throw out of HandleNewJobs' per-job
+            // loop -- that would skip *blocking* every later job in the
+            // same notification. The log lines below still record it.
+            _logger.LogError(ex, "Failed to queue a print event for printer '{Printer}'.", printerName);
+        }
 
         if (blocked)
         {

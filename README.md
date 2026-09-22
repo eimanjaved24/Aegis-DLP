@@ -772,8 +772,8 @@ checklist.
 
 The **File Activity** page (any authenticated role can view it, `read_only`+
 -- same as Policies) shows a paginated, filterable table of file operations
-the agent observed for each endpoint: endpoint, user, event type, file name,
-location, and time. Filters: endpoint, event type, location, and date range.
+the agent observed for each endpoint: endpoint, user, event type, file name
+(plus the previous path for a rename), location, and time. Filters: endpoint, event type, location, and date range.
 This is **detection/logging only** -- nothing described here is ever
 blocked, and file *contents* are never read (that's the future Sensitive
 Data Discovery / File Classification milestones; this one only ever sees
@@ -815,9 +815,28 @@ what you get, so this doesn't get overclaimed:
 | **Create** | `Created` event | Reliable for genuinely new files. |
 | **Copy** | Also just a `Created` event | **Not distinguishable from Create** -- Windows gives no signal that a new file arrived via copy vs. being freshly written. Recorded as `create`. |
 | **Delete** | `Deleted` event | Reliable. |
-| **Rename** | `Renamed` event, old/new parent directory match | Reliable when the rename stays in the same folder. |
-| **Move** | `Renamed` event, old/new parent directory differ | Reliable **only within a single watched root** (e.g. `Desktop\A\file.txt` -> `Desktop\B\file.txt`). A move *between* two separately-watched locations (e.g. Desktop -> a USB drive) is not one event at all -- it's an unpaired `delete` on the source watcher and `create` on the destination watcher, with no way to correlate them as one move without also reading file contents/hashes (out of scope here). |
+| **Rename** | `Renamed` event, old/new parent directory match | Reliable when the rename stays in the same folder. Recorded with `old_path` (the previous full path) and `file_path` (the new one). |
+| **Move** | `Renamed` event, old/new parent directory differ | **Rarely seen in practice.** Verified on Windows 10: moving a file to a different folder -- even a sibling folder under the same watched root (e.g. `Desktop\A\file.txt` -> `Desktop\B\file.txt`) -- is reported by Windows as `Deleted` + `Created`, not `Renamed`, so it's recorded as an unpaired `delete` and `create`, both with `old_path` null. The same goes for a move *between* two watched locations (e.g. Desktop -> a USB drive), and a move in from an unwatched location shows up only as a `create`. These are deliberately not correlated into one move by guesswork. `move` is still recorded, with `old_path`, whenever Windows does report a cross-folder `Renamed` event. |
 | **Modify** | `Changed` event (name/last-write/size only, not attributes/ACLs) | Can fire more than once for a single logical save (many editors write in multiple flushes) -- expect occasional duplicate `modify` rows for one edit, deliberately not debounced in this milestone. |
+
+**`old_path`** is set only from a real Windows rename notification, so
+it's present on `rename` (and `move`) rows and null on everything else.
+It's never inferred. Renaming a *folder* is reported for the folder
+only, which is skipped as not a file event, so the files inside it get no
+event and no new path.
+
+**`user_name`** is the Windows console user (`DOMAIN\user`, the same
+`LoggedInUserResolver` value as the endpoint's `logged_in_user`) recorded
+*at the time of the event*. For Desktop/Downloads/Documents/network-drive
+events, it's the user whose folders or drive mapping the watcher was built
+for. For USB events, it's whoever is at the console when the event is
+handled. It's null if nobody is logged in. This is **attribution, not
+proof**: `FileSystemWatcher` doesn't report which account or process made a
+change, so activity by a service, a scheduled task, or a remote session is
+still attributed to the console user. Rows recorded before migration
+`0023_file_event_user_and_old_path.sql`, and events from agents older than
+this change, have both fields null. Nothing is backfilled, because there's
+no trustworthy historical source.
 
 Additional known limitations, all inherent to `FileSystemWatcher` rather
 than something a config change fixes:
@@ -1790,6 +1809,222 @@ install" section above for the log excerpt.
   stored as plaintext -- mitigated by admin+-only RLS read access and
   service-role-only writes, not by encryption. Revisit before any real
   production use.
+
+## 13. Event encryption (at-rest protection for local agent state)
+
+Every file the agent persists to `%ProgramData%\EndpointDLP` -- the API
+token in `config.json`, the cached policy (including any admin-authored
+PII-discovery custom regex/keyword rules) in `policy.json`, and all four
+offline-buffer queues (`file-events-queue.jsonl`,
+`print-events-queue.jsonl`, `browser-upload-events-queue.jsonl`,
+`pii-scan-events-queue.jsonl`) -- is now encrypted at rest using Windows
+DPAPI (`System.Security.Cryptography.ProtectedData`). This directly closes
+a gap section 11 already named explicitly: its ACL lockdown grants
+"Everyone" read+execute on this whole directory so logs stay inspectable,
+which also meant a non-admin local user could already read `config.json`
+and lift the endpoint's API token in plaintext. That's no longer true.
+
+### Threat model and what this does NOT guarantee
+
+Encryption at rest protects data **while it sits on disk**. It does not
+protect data once it has been decrypted into process memory -- for as
+long as the running agent holds a token, a cached policy, or a queued
+event in memory (which it must, to actually use it), a process-memory
+dump, an attached debugger, or a kernel-mode/LSASS-level attacker can
+still read it. This is a limitation of what encryption-at-rest can ever
+promise, not a shortcoming specific to this implementation.
+
+Within that scope, the actual guarantee is: a non-admin local user (or a
+compromised low-privilege process), who can already read every file in
+this directory under section 11's ACLs, can no longer make sense of the
+API token, the cached policy content, or queued event content just by
+reading the raw bytes off disk. A local Administrator (or anyone who can
+get code running as SYSTEM) still can decrypt this data -- deliberately
+the same ceiling section 11 already states for the ACL lockdown itself
+("this raises the bar against a non-admin user... not against someone who
+already has full local admin rights"). This is not a new gap; it's
+consistency with the ceiling this agent's self-protection design already
+accepted.
+
+### DPAPI scope: `CurrentUser`, not `LocalMachine`
+
+This is the one choice worth calling out explicitly, because the more
+commonly-reached-for option here would have been the wrong one for this
+codebase. `DataProtectionScope.LocalMachine` derives its key from
+machine-wide secrets *not* tied to any specific Windows account -- any
+locally authenticated process on the machine, admin or not, can decrypt
+`LocalMachine`-scoped data. It protects only against moving the file to a
+*different* machine, not against a different account on the *same*
+machine -- which, given section 11's Everyone:read+execute ACL, would
+have made this feature a no-op against the exact threat it exists to
+close.
+
+The agent always runs as a single, fixed account -- `LocalSystem` (a
+plain `New-Service` with no `-Credential`; see `install.ps1`). So this
+uses `DataProtectionScope.CurrentUser` instead, which for `LocalSystem`
+resolves to its own dedicated DPAPI key store
+(`%SystemRoot%\System32\Microsoft\Protect\S-1-5-18\`), itself restricted
+to SYSTEM/Administrators by the OS. A non-admin user who can read the raw
+ciphertext still cannot decrypt it, without a way to run code as SYSTEM
+or a local admin -- matching section 11's stated ceiling instead of
+silently weakening it. See `agent/Security/DpapiEncryptionService.cs`'s
+header comment for the full reasoning.
+
+### How keys are protected
+
+There is no Aegis-DLP-managed key file anywhere -- no `encryption.key`,
+no `master.key`, nothing under `ProgramData`. DPAPI derives its key from
+Windows' own per-account secrets and never exposes it to application
+code; the agent never generates, sees, or stores a raw AES key. If the
+machine is re-imaged, the OS is reinstalled, or `ProgramData` is copied to
+a different machine, SYSTEM's `CurrentUser`-scope DPAPI key does not
+travel with it -- the copied files become permanently undecryptable
+there (`ProtectedData` throws, surfaced as `SecureStorageException`).
+That's intentional: it prevents offline extraction of a stolen
+`ProgramData` folder. A genuine machine migration needs a fresh
+registration (a new API token issued to the new machine), the same as it
+already did before this feature existed.
+
+### Architecture
+
+`agent/Security/IEncryptionService.cs` + `DpapiEncryptionService.cs`
+wrap `ProtectedData.Protect`/`Unprotect` -- the only place in the agent
+that touches DPAPI directly. `agent/Security/ISecureFileStore.cs` +
+`DpapiSecureFileStore.cs` sit on top of it and own a small versioned
+envelope format (`AEGISENC` magic + version byte + length-prefixed
+DPAPI payload), atomic temp-file-then-rename writes, and
+plaintext-to-encrypted migration. `ConfigStore`, `PolicyStore`,
+`FileEventQueue`, `PrintEventQueue`, `BrowserUploadEventQueue`, and
+`PiiScanEventQueue` consume these through constructor injection (wired
+in `Program.cs`) -- none of them call DPAPI directly, and none of their
+public method signatures (`Load`/`Save`/`Enqueue`/`PeekBatch`/
+`RemoveFlushed`/`Count`) changed, so every existing caller
+(`FileActivityWatcher`, `WindowsPrintEnforcer`, `BrowserUploadDetector`,
+`Worker`, `PolicyWorker`) needed no changes at all.
+
+The four queue files use one self-contained encrypted envelope **per
+line**, not one envelope for the whole file -- encrypting a whole
+JSONL queue on every single append would turn an O(1) enqueue into an
+O(n) decrypt-append-re-encrypt round trip, and a burst of N file events
+into O(n^2) total work. `RemoveFlushed`'s rewrite also never decrypts
+the lines it keeps; it only drops the first *N* already-encrypted lines
+and rewrites the rest as-is.
+
+### Migration
+
+An existing installation's plaintext `config.json`/`policy.json`/queue
+files are migrated automatically and lazily, on first touch after
+upgrading to this version -- no manual step, no separate migration
+command. `config.json` is field-level: the legacy plaintext `ApiToken`
+field is read once, then immediately re-saved with an encrypted
+`ApiTokenEncrypted` field instead (the plaintext field is never written
+again). `policy.json` and the four queue files are migrated whole-file/
+whole-queue: the entire plaintext content is encrypted and the file is
+atomically replaced. In every case, the original plaintext is read into
+memory, the encrypted replacement is fully built there, and only *then*
+is the file atomically replaced (write-to-temp, flush, rename) -- if
+encryption fails partway through (e.g. a transient DPAPI problem), the
+original file is left completely untouched and the failure is logged;
+migration is simply retried on the next call. No queued event or cached
+policy field is ever lost to a failed migration.
+
+For a queue, until its migration has succeeded, new events are still
+appended (encrypted) but nothing is read or uploaded from it: its
+remaining plaintext lines aren't decryptable yet, and reading them would
+wrongly treat them as corrupt. Once migration succeeds, the whole
+backlog flushes normally. Migration encrypts only the legacy plaintext
+(JSON) lines and carries already-encrypted lines over unchanged, so a
+file that picked up encrypted appends during a failed migration is never
+double-encrypted.
+
+### Failure behavior
+
+There is no plaintext fallback anywhere in this feature. If encryption
+fails, the write fails loudly (throws) rather than persisting anything
+unencrypted -- callers preserve whatever they already had (the previous
+on-disk file, or nothing) rather than writing a broken/insecure
+replacement. If decryption fails (corrupted, tampered, or produced under
+a different machine/account), a whole-file read (`config.json`/
+`policy.json`) is treated the same way a corrupt file already was before
+this feature existed -- logged and treated as "not registered" /
+"no cached policy," never as a garbled token or a best-effort partial
+policy.
+
+A corrupt or undecryptable line in a queue file (a crash-truncated last
+line, tampering, or ciphertext from a different DPAPI key after a
+re-image) is never fatal and never silently deleted. On the next read it
+is moved, byte-for-byte and still encrypted, into
+`<queue>.jsonl.quarantine` next to the queue, with a warning logged
+(count only, never content). That keeps each uploaded batch aligned with
+the lines `RemoveFlushed` deletes, so there are no duplicate re-sends,
+and an unreadable head-of-queue can't stall the queue forever. After a
+crash-truncated append, the next append starts on a fresh line rather
+than fusing onto the fragment.
+
+Failing to *record* an event never blocks *enforcement*: for example,
+`WindowsPrintEnforcer` still blocks every remaining job in a
+notification if queueing one of them fails.
+
+### Recovery
+
+A crash between writing a temp file and the atomic rename that replaces
+the real file with it leaves an orphaned `*.tmp` file, never a
+half-written real file -- `DpapiSecureFileStore.CleanupStaleTempFiles`
+deletes any leftover `*.tmp` files under `%ProgramData%\EndpointDLP` once
+at agent startup (`Program.cs`), before the host is built.
+
+### Limitations
+
+- `*.quarantine` files are never pruned automatically. They only ever
+  hold unreadable lines, so they stay small in practice, but an admin
+  should inspect or delete them if the log warns about one.
+- Scoped to this agent's own local storage. `notification_channels.config`
+  (which can hold an SMTP password) on the **manager** side remains
+  plaintext, mitigated only by RLS -- see the note directly above this
+  section; that's a separate, not-yet-addressed gap in a different part
+  of this system.
+- No protection against a local Administrator/SYSTEM-level attacker --
+  see "Threat model" above; this was never the goal.
+- No protection for data already decrypted into the running agent's
+  memory -- see "Threat model" above.
+- A machine re-image/OS reinstall makes any previously-encrypted
+  `ProgramData` content permanently undecryptable (by design -- see "How
+  keys are protected"); the agent simply re-registers and starts fresh
+  queues/cache, the same recovery path it already had for a missing
+  `config.json`.
+
+### Uninstall with an encrypted token
+
+`uninstall.ps1` authenticates to the manager with the endpoint's API
+token. Once `config.json` holds `ApiTokenEncrypted`, an Administrator's
+PowerShell session can't decrypt it directly (it's protected under
+SYSTEM's DPAPI key). So the script registers a one-shot scheduled task
+running as SYSTEM, which decrypts the token, makes the same `verify`
+call, and writes back only ok/failed plus a reason. The decrypted token
+never leaves that SYSTEM process. The task's script is passed inline via
+`-EncodedCommand`, so there is no file on disk to tamper with; the
+result file name contains a random nonce; and both the task and the
+result file are removed afterwards. A legacy `config.json` that still
+has a plaintext `ApiToken` is verified directly, as before.
+
+### Local storage audit
+
+Every file the agent writes under `%ProgramData%\EndpointDLP`:
+
+| File / storage | Sensitive? | Decision | Reason |
+|---|---|---|---|
+| `config.json` -> `ApiTokenEncrypted` | Yes (bearer credential) | Encrypted (field-level) | The API token is the only secret in the file. |
+| `config.json` -> `DeviceGuid`, `EndpointId`, `InstalledVersion` | No | Plaintext | Identifiers, not secrets; knowing them grants nothing without the token. Kept readable for debugging. |
+| `policy.json` | Yes (detection logic, custom PII regex/keywords) | Encrypted (whole file) | Reveals exactly what the endpoint watches for, which helps someone evade it. |
+| `file-events-queue.jsonl` | Yes (user file paths/names) | Encrypted (per line) | Paths and names can disclose clients, projects, or document subjects. |
+| `print-events-queue.jsonl` | Yes (document names, users, printers) | Encrypted (per line) | Same reasoning as file events. |
+| `browser-upload-events-queue.jsonl` | Yes (selected file paths, destination domains) | Encrypted (per line) | Security incident data. |
+| `pii-scan-events-queue.jsonl` | Yes (PII detection results per file) | Encrypted (per line) | PII discovery findings. |
+| `*.jsonl.quarantine` | Yes (unreadable queue lines) | Kept as-is (still ciphertext) | Never decrypted; preserved for recovery or forensics. |
+| `logsgent.log` (+ `collect_logs` zips) | Low (operational messages; paths only on errors and PII-detection counts, never matched values or tokens) | Plaintext | Ordinary diagnostic log, kept readable by design (section 11). No event payloads, tokens, or decrypted content are logged. |
+| `expected-restart.marker`, `authorized-stop.marker` | No (timestamp only) | Plaintext | Contains no data. |
+| `uninstall-verify-<nonce>.json` (transient) | No (ok/failed + reason) | Plaintext, deleted immediately | Never contains the token. |
+
 ## Audit logs
 
 Every meaningful **human admin action** in the console is recorded: who

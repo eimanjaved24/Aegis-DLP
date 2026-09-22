@@ -35,12 +35,27 @@ namespace EndpointDlp.Agent.Services;
 // below and is called out in the root README:
 //   * It doesn't distinguish a copy from a brand-new file -- both raise
 //     Created. Copies are recorded as "create".
-//   * It reports a same-directory rename and a move-to-a-different-folder
-//     (as long as both are under the *same* watched root) as the same
-//     Renamed event. OnRenamed below compares the old/new parent directory
-//     to tell them apart. A move *between* two separately-watched roots
-//     (e.g. Desktop -> a USB drive) isn't a single event at all -- it shows
-//     up as an unpaired "delete" on one watcher and "create" on the other.
+//   * Only a rename WITHIN one folder reliably arrives as a single Renamed
+//     event (recorded as "rename", with old_path). Verified on Windows 10:
+//     moving a file to a different folder -- even a sibling folder under
+//     the same watched root -- arrives as Deleted + Created, and a move
+//     *between* two separately-watched roots (e.g. Desktop -> a USB drive)
+//     or in/out of an unwatched location is the same unpaired delete/create
+//     (or just one half of it). Those are recorded exactly as reported,
+//     with old_path null -- never correlated by guesswork. OnRenamed still
+//     classifies a Renamed event whose old/new parent folders differ as
+//     "move", for whenever Windows does report one that way.
+//
+// User attribution (user_name on every event): for Desktop/Downloads/
+// Documents/network-drive watchers, the console user whose profile or
+// drive mapping the watcher was built for (captured when it was built, so
+// a late event from a torn-down watcher is never attributed to the next
+// user). For USB watchers, which aren't per-user, the console user at the
+// moment the event is handled. Either way this is the logged-in console
+// user, not a per-operation owner: FileSystemWatcher doesn't report which
+// account or process performed a change, so activity by a service, a
+// scheduled task, or a remote session is still attributed to the console
+// user (or null if nobody is logged in).
 [SupportedOSPlatform("windows")]
 public class FileActivityWatcher : BackgroundService
 {
@@ -62,7 +77,9 @@ public class FileActivityWatcher : BackgroundService
     // keyed by drive root (e.g. "E:\").
     private readonly Dictionary<string, FileSystemWatcher> _usbWatchers = new();
 
-    private string? _currentUser;
+    // volatile: written by the ExecuteAsync tick, read from USB watcher
+    // callbacks on thread-pool threads.
+    private volatile string? _currentUser;
     private DateTime _lastFlush = DateTime.MinValue;
     private DateTime _lastPiiScanFlush = DateTime.MinValue;
 
@@ -235,9 +252,9 @@ public class FileActivityWatcher : BackgroundService
         }
         else
         {
-            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Desktop", "Desktop"), "desktop");
-            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "{374DE290-123F-4565-9164-39C4925E467B}", "Downloads"), "downloads");
-            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Personal", "Documents"), "documents");
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Desktop", "Desktop"), "desktop", () => user);
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "{374DE290-123F-4565-9164-39C4925E467B}", "Downloads"), "downloads", () => user);
+            TryAddWatcher(_userScopedWatchers, ResolveKnownFolder(sid, profileDir, "Personal", "Documents"), "documents", () => user);
         }
 
         // Best-effort, captured once per user-session change -- a drive
@@ -246,7 +263,7 @@ public class FileActivityWatcher : BackgroundService
         // catch drives mapped after monitoring starts").
         foreach (var driveRoot in ResolveMappedNetworkDrives(sid))
         {
-            TryAddWatcher(_userScopedWatchers, driveRoot, "network_drive");
+            TryAddWatcher(_userScopedWatchers, driveRoot, "network_drive", () => user);
         }
     }
 
@@ -267,11 +284,15 @@ public class FileActivityWatcher : BackgroundService
 
         foreach (var root in currentDrives.Where(r => !_usbWatchers.ContainsKey(r)))
         {
-            TryAddWatcher(_usbWatchers, root, "usb");
+            TryAddWatcher(_usbWatchers, root, "usb", () => _currentUser);
         }
     }
 
-    private void TryAddWatcher(Dictionary<string, FileSystemWatcher> into, string path, string locationType)
+    // userNameForEvent: who each of this watcher's events is attributed
+    // to -- see the header comment's "User attribution" section.
+    // internal (not private) so tests can attach a real FileSystemWatcher
+    // to a temp folder -- see InternalsVisibleTo.cs.
+    internal void TryAddWatcher(Dictionary<string, FileSystemWatcher> into, string path, string locationType, Func<string?> userNameForEvent)
     {
         if (into.ContainsKey(path))
         {
@@ -298,10 +319,10 @@ public class FileActivityWatcher : BackgroundService
                 // Error handler below for what happens when it still occurs.
                 InternalBufferSize = 65536,
             };
-            watcher.Created += (_, e) => OnFsEvent(e, "create", locationType);
-            watcher.Deleted += (_, e) => OnFsEvent(e, "delete", locationType);
-            watcher.Changed += (_, e) => OnFsEvent(e, "modify", locationType);
-            watcher.Renamed += (_, e) => OnRenamed(e, locationType);
+            watcher.Created += (_, e) => OnFsEvent(e, "create", locationType, userNameForEvent());
+            watcher.Deleted += (_, e) => OnFsEvent(e, "delete", locationType, userNameForEvent());
+            watcher.Changed += (_, e) => OnFsEvent(e, "modify", locationType, userNameForEvent());
+            watcher.Renamed += (_, e) => OnRenamed(e, locationType, userNameForEvent());
             watcher.Error += (_, e) => _logger.LogWarning(
                 e.GetException(),
                 "FileSystemWatcher error for {Path} ({LocationType}) -- some file events for this location may have been missed (buffer overflow, or the path became unavailable, e.g. a network drive dropping out).",
@@ -348,7 +369,11 @@ public class FileActivityWatcher : BackgroundService
         }
     }
 
-    private void OnFsEvent(FileSystemEventArgs e, string eventType, string locationType)
+    // internal (not private): lets EndpointDlp.Agent.Tests construct a
+    // fake FileSystemEventArgs/RenamedEventArgs and call these directly to
+    // exercise the policy-gating logic below without a real
+    // FileSystemWatcher -- see InternalsVisibleTo.cs.
+    internal void OnFsEvent(FileSystemEventArgs e, string eventType, string locationType, string? userName)
     {
         try
         {
@@ -369,7 +394,9 @@ public class FileActivityWatcher : BackgroundService
                 NormalizeExtension(e.FullPath),
                 locationType,
                 eventType == "delete" ? null : TryGetFileSize(e.FullPath),
-                DateTimeOffset.UtcNow.ToString("O"));
+                DateTimeOffset.UtcNow.ToString("O"),
+                OldPath: null, // create/modify/delete carry no previous path
+                UserName: userName);
 
             _queue.Enqueue(item);
 
@@ -392,7 +419,7 @@ public class FileActivityWatcher : BackgroundService
         }
     }
 
-    private void OnRenamed(RenamedEventArgs e, string locationType)
+    internal void OnRenamed(RenamedEventArgs e, string locationType, string? userName)
     {
         try
         {
@@ -412,7 +439,9 @@ public class FileActivityWatcher : BackgroundService
                 NormalizeExtension(e.FullPath),
                 locationType,
                 TryGetFileSize(e.FullPath),
-                DateTimeOffset.UtcNow.ToString("O"));
+                DateTimeOffset.UtcNow.ToString("O"),
+                OldPath: e.OldFullPath,
+                UserName: userName);
 
             _queue.Enqueue(item);
 
@@ -512,7 +541,7 @@ public class FileActivityWatcher : BackgroundService
         TryScanForPii(path, locationType);
     }
 
-    private void TryScanForPii(string path, string locationType)
+    internal void TryScanForPii(string path, string locationType)
     {
         try
         {
