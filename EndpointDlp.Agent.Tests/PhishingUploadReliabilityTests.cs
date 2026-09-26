@@ -234,6 +234,48 @@ public class PhishingUploadReliabilityTests : IDisposable
     }
 
     [Fact]
+    public async Task LongSubdomainHost_TruncationStaysRecordedInNotes_AndTheQueueKeepsTheOriginal()
+    {
+        // A deep subdomain chain on a typosquat -- the heuristic's notes quote
+        // the full host, so the notes alone exceed the cap.
+        var host = string.Join(".", Enumerable.Repeat("secure-login-verify-account", 45)) + ".paypa1.com";
+        var typosquat = TyposquatHeuristic.Check(host);
+        Assert.True(typosquat.IsMatch);
+        var detected = new PhishingUrlEventItem(
+            Url: "https://" + host + "/signin?next=" + new string('x', 1000), Host: host, BrowserProcessName: "msedge", BrowserProcessId: 1,
+            MatchType: PhishingUrlMatchType.Typosquat, BlocklistSource: null, MatchedBrand: typosquat.MatchedBrand,
+            Notes: typosquat.Reason!, OccurredAt: "2026-09-23T10:11:12Z");
+        Assert.True(detected.Notes.Length > PhishingUploadBatcher.MaxNotesChars);
+
+        var h = CreateHarness();
+        h.Queue.Enqueue(detected);
+        h.Manager.ForcedFailures.Enqueue(HttpStatusCode.InternalServerError);
+        await h.FlushAsync();
+        Assert.Equal(detected, Assert.Single(h.Queue.PeekBatch(10))); // local queue keeps the original
+        await h.FlushAsync();
+
+        var notes = Assert.Single(h.Manager.UploadedEvents()).GetProperty("notes").GetString()!;
+        Assert.True(notes.Length <= PhishingUploadBatcher.MaxNotesChars, $"notes of {notes.Length} chars");
+        Assert.EndsWith(" truncated for upload]", notes);
+        Assert.Contains($"URL 2048 of {detected.Url.Length} chars kept", notes);
+        Assert.Contains($"host 1024 of {host.Length} chars kept", notes);
+        Assert.Contains($"of {detected.Notes.Length} chars kept", notes);
+        Assert.StartsWith(detected.Notes[..500], notes);
+
+        // Notes made only of surrogate pairs: whatever the cut point, never split one.
+        foreach (var urlLength in new[] { 3000, 30_000 })
+        {
+            var emojiNotes = string.Concat(Enumerable.Repeat("\U0001F600", 700));
+            var upload = PhishingUploadBatcher.ForUpload(Event(1, urlLength) with { Notes = emojiNotes });
+            Assert.True(upload.Notes.Length <= PhishingUploadBatcher.MaxNotesChars);
+            var kept = upload.Notes[..upload.Notes.IndexOf(" [", StringComparison.Ordinal)];
+            Assert.Equal(0, kept.Length % 2);
+            Assert.Equal(emojiNotes[..kept.Length], kept);
+            Assert.Contains($"notes {kept.Length} of {emojiNotes.Length} chars kept", upload.Notes);
+        }
+    }
+
+    [Fact]
     public void TakeBatch_SizeAccounting_MatchesTheRealUploadSerializer()
     {
         var events = Enumerable.Range(0, 300).Select(i => Event(i, urlLength: 400)).ToList();

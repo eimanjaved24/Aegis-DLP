@@ -45,20 +45,36 @@ internal static class PhishingUploadBatcher
         var truncated = new List<string>();
         var url = Cap(item.Url, MaxUrlChars, "URL", truncated);
         var host = Cap(item.Host, MaxHostChars, "host", truncated);
-        var notes = item.Notes;
-        if (truncated.Count > 0)
+        if (truncated.Count == 0 && item.Notes.Length <= MaxNotesChars)
         {
-            notes += $" [{string.Join("; ", truncated)} truncated for upload]";
-        }
-        if (notes.Length > MaxNotesChars)
-        {
-            notes = notes[..(char.IsHighSurrogate(notes[MaxNotesChars - 1]) ? MaxNotesChars - 1 : MaxNotesChars)];
+            return item;
         }
 
-        return truncated.Count == 0 && ReferenceEquals(notes, item.Notes)
-            ? item
-            : item with { Url = url, Host = host, Notes = notes };
+        // The marker must survive the notes cap, so the original notes give
+        // way to it -- a long host (e.g. a deep subdomain chain) is quoted
+        // in full by the detector's notes and can push them past the cap.
+        var marker = Marker(truncated);
+        var notes = item.Notes;
+        if (notes.Length + marker.Length > MaxNotesChars)
+        {
+            // Measured with the widest possible count first; the real count
+            // has no more digits, so the final marker is never longer.
+            truncated.Add($"notes {MaxNotesChars} of {notes.Length} chars kept");
+            var keep = SafeLength(notes, MaxNotesChars - Marker(truncated).Length);
+            truncated[^1] = $"notes {keep} of {notes.Length} chars kept";
+            marker = Marker(truncated);
+            notes = notes[..keep];
+        }
+
+        return item with { Url = url, Host = host, Notes = notes + marker };
     }
+
+    private static string Marker(List<string> truncated) =>
+        truncated.Count == 0 ? "" : $" [{string.Join("; ", truncated)} truncated for upload]";
+
+    // Never split a surrogate pair: a lone high surrogate is invalid UTF-16.
+    private static int SafeLength(string value, int max) =>
+        char.IsHighSurrogate(value[max - 1]) ? max - 1 : max;
 
     private static string Cap(string value, int max, string label, List<string> truncated)
     {
@@ -66,8 +82,7 @@ internal static class PhishingUploadBatcher
         {
             return value;
         }
-        // Never split a surrogate pair: a lone high surrogate is invalid UTF-16.
-        var keep = char.IsHighSurrogate(value[max - 1]) ? max - 1 : max;
+        var keep = SafeLength(value, max);
         truncated.Add($"{label} {keep} of {value.Length} chars kept");
         return value[..keep];
     }
