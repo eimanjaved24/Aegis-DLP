@@ -148,6 +148,12 @@ public class FileActivityWatcher : BackgroundService
     private readonly Dictionary<string, Timer> _pendingPiiScanTimers = new();
     private static readonly TimeSpan PiiScanDebounceWindow = TimeSpan.FromMilliseconds(750);
 
+    // Test synchronization only (see FileActivityWatcherPiiGatingTests):
+    // invoked with the path once a debounced scan attempt has finished,
+    // whichever way TryScanForPii exited. Per instance, and nothing sets it
+    // in production, so there it is always null and does nothing.
+    internal Action<string>? ScheduledPiiScanCompleted { get; set; }
+
     public FileActivityWatcher(
         ILogger<FileActivityWatcher> logger,
         ManagerApiClient api,
@@ -538,7 +544,24 @@ public class FileActivityWatcher : BackgroundService
             }
         }
 
-        TryScanForPii(path, locationType);
+        try
+        {
+            TryScanForPii(path, locationType);
+        }
+        finally
+        {
+            // Outside _piiDebounceLock, so a subscriber can't deadlock the
+            // watcher; and a throwing subscriber must never escape a Timer
+            // callback, where it would take down the process.
+            try
+            {
+                ScheduledPiiScanCompleted?.Invoke(path);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "[PII] Scheduled-scan completion callback threw for {Path}.", path);
+            }
+        }
     }
 
     internal void TryScanForPii(string path, string locationType)

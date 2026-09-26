@@ -1,5 +1,6 @@
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
+using EndpointDlp.Agent.Security;
 using EndpointDlp.Agent.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -70,6 +71,12 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
         public required PiiScanEventQueue PiiQueue { get; init; }
         public required string WatchedDir { get; init; }
 
+        // Released once per finished scheduled scan (see CreateHarness). A
+        // counting semaphore, so a scan that completes before the test starts
+        // waiting is still counted rather than lost. Never disposed: a scan
+        // still in flight when the test ends can release it harmlessly.
+        public SemaphoreSlim ScanCompletions { get; } = new(0);
+
         public string WriteFile(string name, string content)
         {
             var path = Path.Combine(WatchedDir, name);
@@ -78,7 +85,33 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
         }
     }
 
-    private Harness CreateHarness(AgentOptions? options = null)
+    // Real encrypted store whose policy read takes `readDelay` -- makes a
+    // scan slow the way the intermittent failure was (a scan that succeeds,
+    // just late), deterministically.
+    private sealed class SlowPolicyReadStore : ISecureFileStore
+    {
+        private readonly DpapiSecureFileStore _inner = new(new DpapiEncryptionService());
+        private readonly TimeSpan _readDelay;
+        public SlowPolicyReadStore(TimeSpan readDelay) => _readDelay = readDelay;
+
+        public byte[]? ReadDecrypted(string path)
+        {
+            Thread.Sleep(_readDelay);
+            return _inner.ReadDecrypted(path);
+        }
+
+        public void WriteEncrypted(string path, byte[] data) => _inner.WriteEncrypted(path, data);
+        public bool IsEncrypted(string path) => _inner.IsEncrypted(path);
+        public bool MigratePlaintextFile(string path) => _inner.MigratePlaintextFile(path);
+        public void AppendEncryptedLine(string path, byte[] lineData) => _inner.AppendEncryptedLine(path, lineData);
+        public List<byte[]> ReadDecryptedLines(string path, int maxLines = int.MaxValue) => _inner.ReadDecryptedLines(path, maxLines);
+        public void RemoveLines(string path, int count) => _inner.RemoveLines(path, count);
+        public int CountLines(string path) => _inner.CountLines(path);
+        public bool IsLineFileEncrypted(string path) => _inner.IsLineFileEncrypted(path);
+        public int MigratePlaintextLinesFile(string path) => _inner.MigratePlaintextLinesFile(path);
+    }
+
+    private Harness CreateHarness(AgentOptions? options = null, TimeSpan? policyReadDelay = null)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "AegisDlpTests_" + Guid.NewGuid());
         Directory.CreateDirectory(tempDir);
@@ -87,7 +120,9 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
         var watchedDir = Path.Combine(tempDir, "watched");
         Directory.CreateDirectory(watchedDir);
 
-        var policyStore = new PolicyStore(tempDir);
+        var policyStore = policyReadDelay is { } delay
+            ? new PolicyStore(tempDir, new SlowPolicyReadStore(delay))
+            : new PolicyStore(tempDir);
         var fileQueue = new FileEventQueue(tempDir);
         var piiQueue = new PiiScanEventQueue(tempDir);
         var configStore = new ConfigStore();
@@ -103,7 +138,7 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
             piiQueue,
             optionsMonitor);
 
-        return new Harness
+        var harness = new Harness
         {
             Watcher = watcher,
             PolicyStore = policyStore,
@@ -111,6 +146,10 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
             PiiQueue = piiQueue,
             WatchedDir = watchedDir,
         };
+        // Subscribed before the test can raise any event, so no completion
+        // can happen before there is something counting it.
+        watcher.ScheduledPiiScanCompleted = _ => harness.ScanCompletions.Release();
+        return harness;
     }
 
     private static PolicyResponse BuildPiiPolicy(
@@ -154,7 +193,9 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
     // Asserting right after the event would therefore see an empty PII queue
     // whether or not a scan is coming -- which would make every "never
     // scans" test below pass even if its policy gate were broken. So:
-    //   * positive tests poll until the scan's result appears (or time out);
+    //   * positive tests wait for the watcher's own signal that the scheduled
+    //     scan attempt has finished (FileActivityWatcher.ScheduledPiiScanCompleted),
+    //     then assert on the queue -- no assumption about how long a scan takes;
     //   * negative tests wait until a scan that *had* been scheduled would
     //     certainly have run and been recorded, and only then assert none was.
     // The window is read from the watcher itself rather than hard-coded, so
@@ -168,13 +209,19 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
     // file read, detection, encrypted enqueue) on a slow/loaded test machine.
     private static readonly TimeSpan PiiScanSettleTime = PiiDebounceWindow * 2 + TimeSpan.FromMilliseconds(500);
 
+    // Only a guard against a genuinely hung scan, never the expected wait:
+    // a scan that completes returns from Wait immediately.
+    private static readonly TimeSpan ScanHangSafeguard = TimeSpan.FromSeconds(30);
+
+    private static void WaitForScheduledScanCompletion(Harness h) =>
+        Assert.True(h.ScanCompletions.Wait(ScanHangSafeguard),
+            $"The scheduled PII scan did not finish within the {ScanHangSafeguard.TotalSeconds}s hang safeguard.");
+
+    // One qualifying event schedules exactly one scan: wait for it to
+    // finish, then its result is final.
     private static void WaitForPiiQueueCount(Harness h, int expected)
     {
-        var deadline = DateTime.UtcNow + PiiScanSettleTime;
-        while (h.PiiQueue.Count() < expected && DateTime.UtcNow < deadline)
-        {
-            Thread.Sleep(50);
-        }
+        WaitForScheduledScanCompletion(h);
         Assert.Equal(expected, h.PiiQueue.Count());
     }
 
@@ -328,6 +375,88 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
         h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Changed, path), "modify", "desktop", TestUser);
 
         WaitForPiiQueueCount(h, 1);
+    }
+
+    // --- scheduled-scan completion signal --------------------------------
+
+    [Fact]
+    public void ScheduledScan_EarlyReturnPaths_StillSignalCompletion()
+    {
+        // No policy ever fetched: TryScanForPii returns at its first gate.
+        var h = CreateHarness();
+        var path = h.WriteFile("notes.csv", PiiContent);
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, path), "create", "desktop", TestUser);
+        WaitForScheduledScanCompletion(h);
+        Assert.Equal(0, h.PiiQueue.Count());
+
+        // Policy passes, but the file is gone by the time the scan runs:
+        // returns at the FileInfo step instead.
+        var h2 = CreateHarness();
+        h2.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: new[] { "phone" }));
+        var gone = h2.WriteFile("gone.csv", PiiContent);
+        h2.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, gone), "create", "desktop", TestUser);
+        File.Delete(gone);
+        WaitForScheduledScanCompletion(h2);
+        Assert.Equal(0, h2.PiiQueue.Count());
+    }
+
+    [Fact]
+    public void ScheduledScan_SlowerThanTheOldFixedWindow_IsStillObserved()
+    {
+        // The intermittent failure: a scan that succeeded, but finished after
+        // a fixed ~2s polling window had given up. Waiting on completion
+        // instead of a duration must not care how long the scan takes.
+        var h = CreateHarness(policyReadDelay: PiiScanSettleTime + TimeSpan.FromMilliseconds(500));
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: new[] { "phone" }));
+        var path = h.WriteFile("notes.csv", PiiContent);
+
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, path), "create", "desktop", TestUser);
+
+        WaitForPiiQueueCount(h, 1);
+        Assert.Equal("phone", Assert.Single(h.PiiQueue.PeekBatch(10)).DetectionType);
+    }
+
+    [Fact]
+    public void ScheduledScan_TornDownBeforeDebounceElapses_NeverRunsOrSignals()
+    {
+        var h = CreateHarness();
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: new[] { "phone" }));
+        var path = h.WriteFile("notes.csv", PiiContent);
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, path), "create", "desktop", TestUser);
+
+        // What service stop does (end of ExecuteAsync): disposes pending timers.
+        typeof(FileActivityWatcher)
+            .GetMethod("TeardownAll", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(h.Watcher, null);
+
+        // Asserting an absence needs a bounded wait: well past the point the
+        // scan would otherwise have run.
+        Assert.False(h.ScanCompletions.Wait(PiiScanSettleTime));
+        Assert.Equal(0, h.PiiQueue.Count());
+    }
+
+    [Fact]
+    public void ScheduledScan_ThrowingCompletionCallback_DoesNotBreakLaterScans()
+    {
+        var h = CreateHarness();
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: new[] { "phone" }));
+        var calls = 0;
+        h.Watcher.ScheduledPiiScanCompleted = _ =>
+        {
+            h.ScanCompletions.Release();
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                throw new ObjectDisposedException("test state");
+            }
+        };
+
+        var first = h.WriteFile("first.csv", PiiContent);
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, first), "create", "desktop", TestUser);
+        WaitForPiiQueueCount(h, 1);
+
+        var second = h.WriteFile("second.csv", PiiContent);
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, second), "create", "desktop", TestUser);
+        WaitForPiiQueueCount(h, 2);
     }
 
     // --- rename/move: extension crossing into the scanned set -----------
