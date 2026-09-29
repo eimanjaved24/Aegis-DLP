@@ -29,6 +29,7 @@ public sealed record UrlExtractionResult(IReadOnlyList<ExtractedUrlHost> Hosts, 
 //   * Single-label hosts ("http://intranet") are ignored -- neither check
 //     can say anything useful about them.
 //   * Bracketed IPv6 literals are not matched (brackets end a candidate).
+//   * Hosts longer than a DNS name can be (253 chars) are ignored.
 //
 // Bounded against hostile or huge input: only the first MaxInputChars are
 // examined, at most MaxHosts distinct hosts are returned, a candidate
@@ -39,6 +40,7 @@ public static class FreeTextUrlExtractor
     public const int MaxInputChars = 200_000;
     public const int MaxHosts = 32;
     public const int MaxCandidateLength = 2048;
+    public const int MaxHostLength = 253;
 
     // Stops at whitespace, quotes, angle brackets and the characters RFC
     // 3986 never allows unescaped in a URL -- the usual delimiters around a
@@ -135,6 +137,12 @@ public static class FreeTextUrlExtractor
         }
 
         if (host.Length == 0 || (uri.HostNameType == UriHostNameType.Dns && !host.Contains('.')))
+        {
+            return null;
+        }
+
+        // Longer than any DNS name can be (RFC 1035), so not a real host.
+        if (host.Length > MaxHostLength || idnHost.Length > MaxHostLength)
         {
             return null;
         }
