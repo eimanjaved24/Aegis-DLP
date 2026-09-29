@@ -77,6 +77,19 @@ public class AgentOptions
     // the real default this falls back to when left blank.
     public string PhishingBlocklistFeedUrl { get; set; } = "";
 
+    // --- Clipboard / screen text (session helper) ------------------------
+    //
+    // How often SessionHelperSupervisor re-checks the active interactive
+    // sessions and the clipboard/screen-text policies -- i.e. how quickly a
+    // logon, logoff or policy change reaches the helpers.
+    public int SessionHelperPollIntervalSeconds { get; set; } = 5;
+
+    // How often the helper OCRs the foreground window while
+    // detect_screen_text is on. Clamped to 5s..24h. The replacement for
+    // split/screen-ocr's ScreenScanIntervalSeconds; it only applies while the
+    // policy is enabled, never merely because the agent is running.
+    public int ScreenTextIntervalSeconds { get; set; } = 30;
+
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has
     // to consciously set this, it's never silently assumed.

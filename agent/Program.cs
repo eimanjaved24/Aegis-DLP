@@ -18,6 +18,15 @@ if (InteractiveSessionLauncher.IsHelperInvocation(args))
     return InteractiveSessionLauncher.RunHelperAndReturnExitCode();
 }
 
+// Internal-only per-session helper for clipboard / screen-text policies,
+// launched by SessionHelperSupervisor into each active user session. Like
+// the lock helper above it never becomes the agent: it only talks to the
+// service over the pipe named on its command line.
+if (InteractiveSessionLauncher.IsSessionHelperInvocation(args))
+{
+    return SessionHelperHost.Run(args[1]);
+}
+
 var builderSettings = new HostApplicationBuilderSettings
 {
     Args = args,
@@ -108,6 +117,11 @@ builder.Services.AddHostedService<FileActivityWatcher>();
 builder.Services.AddHostedService<BrowserUploadDetector>();
 builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();
+builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();
+builder.Services.AddSingleton<ISessionHelperProcessLauncher, WindowsSessionHelperProcessLauncher>();
+builder.Services.AddSingleton<ISessionHelperMessageHandler, StatusOnlySessionHelperHandler>();
+builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
+builder.Services.AddHostedService<SessionHelperSupervisor>();
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

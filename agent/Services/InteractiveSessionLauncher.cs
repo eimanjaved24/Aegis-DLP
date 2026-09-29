@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -228,6 +229,128 @@ public static class InteractiveSessionLauncher
             // nothing further to do here.
         }
     }
+
+    // --- Long-lived per-session helper (clipboard / screen text) ------
+    //
+    // Same token path as lock_workstation above, with two differences: the
+    // helper is launched into a given session (not only the console one)
+    // and is NOT waited for -- it keeps running until the service tells it
+    // to stop or its pipe closes. Its command line is this executable, the
+    // fixed SessionHelperArgument and a pipe name this service generated
+    // (validated against SessionHelperPipe's exact format by both sides);
+    // nothing from any external input. lock_workstation's own code path is
+    // untouched.
+    public const string SessionHelperArgument = "--internal-session-helper";
+
+    private const uint BELOW_NORMAL_PRIORITY_CLASS = 0x00004000;
+
+    public static bool IsSessionHelperInvocation(string[] args) =>
+        args.Length == 2
+        && string.Equals(args[0], SessionHelperArgument, StringComparison.Ordinal)
+        && SessionHelperPipe.IsValidPipeName(args[1]);
+
+    // The SID of the user logged on to sessionId -- what the helper will
+    // run as, and so the only non-SYSTEM principal its pipe admits.
+    public static SecurityIdentifier? TryGetSessionUserSid(int sessionId, out string? error)
+    {
+        using var privilegeGuard = EnabledPrivileges.TryEnable(out var privilegeError, "SeTcbPrivilege");
+        if (privilegeGuard is null)
+        {
+            error = $"Could not enable SeTcbPrivilege: {privilegeError}";
+            return null;
+        }
+
+        if (!WTSQueryUserToken((uint)sessionId, out var userToken) || userToken.IsInvalid)
+        {
+            error = $"WTSQueryUserToken failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            return null;
+        }
+
+        using (userToken)
+        using (var identity = new WindowsIdentity(userToken.DangerousGetHandle()))
+        {
+            error = identity.User is null ? "The session token has no user SID." : null;
+            return identity.User;
+        }
+    }
+
+    // Returns the helper's process handle (the caller owns it) and id, or
+    // null with a reason. Below-normal priority: OCR must never compete with
+    // the user's foreground work.
+    public static (SafeProcessHandle Process, int ProcessId)? TryLaunchSessionHelper(int sessionId, string pipeName, out string? error)
+    {
+        if (!SessionHelperPipe.IsValidPipeName(pipeName))
+        {
+            error = "Refusing to launch the session helper with an invalid pipe name.";
+            return null;
+        }
+
+        using var privilegeGuard = EnabledPrivileges.TryEnable(
+            out var privilegeError,
+            "SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege");
+        if (privilegeGuard is null)
+        {
+            error = $"Could not enable the privileges required to reach the interactive session: {privilegeError}";
+            return null;
+        }
+
+        if (!WTSQueryUserToken((uint)sessionId, out var userToken) || userToken.IsInvalid)
+        {
+            error = $"WTSQueryUserToken failed (Win32 error {Marshal.GetLastWin32Error()}).";
+            return null;
+        }
+
+        using (userToken)
+        {
+            const uint desiredAccess = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+            if (!DuplicateTokenEx(userToken, desiredAccess, IntPtr.Zero, SECURITY_IMPERSONATION_LEVEL.SecurityImpersonation,
+                    TOKEN_TYPE.TokenPrimary, out var primaryToken) || primaryToken.IsInvalid)
+            {
+                error = $"DuplicateTokenEx failed (Win32 error {Marshal.GetLastWin32Error()}).";
+                return null;
+            }
+
+            using (primaryToken)
+            {
+                using var environmentBlock = CreateUserEnvironmentBlock(primaryToken, out var envError);
+                if (environmentBlock is null)
+                {
+                    error = $"CreateEnvironmentBlock failed (Win32 error {envError}).";
+                    return null;
+                }
+
+                var exePath = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exePath))
+                {
+                    error = "Could not resolve this agent's own executable path.";
+                    return null;
+                }
+
+                var commandLine = new StringBuilder($"\"{exePath}\" {SessionHelperArgument} {pipeName}", 1024);
+                var startupInfo = new STARTUPINFO
+                {
+                    cb = Marshal.SizeOf<STARTUPINFO>(),
+                    lpDesktop = "winsta0\\default",
+                };
+
+                if (!CreateProcessAsUser(primaryToken, null, commandLine, IntPtr.Zero, IntPtr.Zero, false,
+                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | BELOW_NORMAL_PRIORITY_CLASS,
+                        environmentBlock.DangerousGetHandle(), null, ref startupInfo, out var processInfo))
+                {
+                    error = $"CreateProcessAsUser failed (Win32 error {Marshal.GetLastWin32Error()}).";
+                    return null;
+                }
+
+                using (new SafeProcessHandle(processInfo.hThread, ownsHandle: true)) { }
+                error = null;
+                return (new SafeProcessHandle(processInfo.hProcess, ownsHandle: true), processInfo.dwProcessId);
+            }
+        }
+    }
+
+    public static bool HasExited(SafeProcessHandle process) => WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+
+    public static void Terminate(SafeProcessHandle process) => TryTerminate(process);
 
     private static SafeEnvironmentBlockHandle? CreateUserEnvironmentBlock(SafeAccessTokenHandle token, out int win32Error)
     {

@@ -1,0 +1,296 @@
+using EndpointDlp.Agent.Options;
+using EndpointDlp.Agent.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace EndpointDlp.Agent.Tests;
+
+// SessionHelperSupervisor's lifecycle decisions, with fake sessions and fake
+// helper instances (no processes, no pipes).
+public class SessionHelperSupervisorTests
+{
+    private sealed class FakeSessions : IInteractiveSessionSource
+    {
+        public List<InteractiveSessionInfo> Active { get; set; } = new();
+        public int Calls { get; private set; }
+
+        public IReadOnlyList<InteractiveSessionInfo> GetActiveSessions()
+        {
+            Calls++;
+            return Active.ToList();
+        }
+    }
+
+    private sealed class FakeInstance : IHelperInstance
+    {
+        public FakeInstance(InteractiveSessionInfo session, HelperPolicy policy)
+        {
+            Session = session;
+            Policy = policy;
+        }
+
+        public InteractiveSessionInfo Session { get; }
+        public TaskCompletionSource Done { get; } = new();
+        public Task Completion => Done.Task;
+        public HelperPolicy Policy { get; private set; }
+        public List<HelperPolicy> Updates { get; } = new();
+        public bool Stopped { get; private set; }
+        public bool FailUpdates { get; set; }
+
+        public Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct)
+        {
+            if (FailUpdates) throw new IOException("pipe gone");
+            Policy = policy;
+            Updates.Add(policy);
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken ct)
+        {
+            Stopped = true;
+            Done.TrySetResult();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeFactory : IHelperInstanceFactory
+    {
+        public List<FakeInstance> Started { get; } = new();
+
+        public IHelperInstance Start(InteractiveSessionInfo session, HelperPolicy policy)
+        {
+            var i = new FakeInstance(session, policy);
+            Started.Add(i);
+            return i;
+        }
+    }
+
+    private sealed class Harness
+    {
+        public ClipboardPolicyState Clipboard { get; } = new();
+        public ScreenTextPolicyState Screen { get; } = new();
+        public FakeSessions Sessions { get; } = new();
+        public FakeFactory Factory { get; } = new();
+        public DateTime Now { get; set; } = new(2026, 9, 30, 10, 0, 0, DateTimeKind.Utc);
+        public SessionHelperSupervisor Supervisor { get; }
+
+        public Harness()
+        {
+            Supervisor = new SessionHelperSupervisor(Clipboard, Screen, Sessions, Factory,
+                new StaticOptions(new AgentOptions { ScreenTextIntervalSeconds = 45 }), NullLogger<SessionHelperSupervisor>.Instance)
+            {
+                UtcNow = () => Now,
+            };
+        }
+
+        public Task Tick() => Supervisor.TickAsync(default);
+    }
+
+    private sealed class StaticOptions : IOptionsMonitor<AgentOptions>
+    {
+        public StaticOptions(AgentOptions value) => CurrentValue = value;
+        public AgentOptions CurrentValue { get; }
+        public AgentOptions Get(string? name) => CurrentValue;
+        public IDisposable? OnChange(Action<AgentOptions, string?> listener) => null;
+    }
+
+    private static readonly InteractiveSessionInfo Alice = new(2, "CORP\\alice");
+    private static readonly InteractiveSessionInfo Bob = new(3, "CORP\\bob");
+
+    [Fact]
+    public async Task NoPolicy_NoHelpers_AndSessionsAreNotEvenEnumerated()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        await h.Tick();
+        Assert.Empty(h.Factory.Started);
+        Assert.Equal(0, h.Sessions.Calls);
+    }
+
+    [Fact]
+    public async Task Policy_StartsOneHelperPerActiveSession_NeverSessionZero()
+    {
+        var h = new Harness();
+        h.Sessions.Active.AddRange(new[] { Alice, Bob, new InteractiveSessionInfo(0, "SYSTEM"), Alice });
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+
+        await h.Tick();
+        await h.Tick();
+
+        Assert.Equal(new[] { 2, 3 }, h.Factory.Started.Select(i => i.Session.SessionId).OrderBy(x => x));
+        Assert.Equal(new HelperPolicy(true, false, false, 45), h.Factory.Started[0].Policy);
+    }
+
+    [Fact]
+    public async Task ScreenTextAlone_AlsoStartsHelpers()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Screen.Enabled = true;
+        await h.Tick();
+        Assert.Equal(new HelperPolicy(false, false, true, 45), Assert.Single(h.Factory.Started).Policy);
+    }
+
+    [Fact]
+    public async Task BlockingAlone_ImpliesWatching()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(false, true));
+        await h.Tick();
+        Assert.Equal(new HelperPolicy(true, true, false, 45), Assert.Single(h.Factory.Started).Policy);
+    }
+
+    [Fact]
+    public async Task PolicyChange_IsPushedToRunningHelpers()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, true));
+        h.Screen.Enabled = true;
+        await h.Tick();
+        await h.Tick(); // unchanged -> not re-sent
+
+        var i = Assert.Single(h.Factory.Started);
+        Assert.Equal(new[] { new HelperPolicy(true, true, true, 45) }, i.Updates);
+    }
+
+    [Fact]
+    public async Task AllPoliciesOff_StopsEveryHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.AddRange(new[] { Alice, Bob });
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, true));
+        await h.Tick();
+
+        h.Clipboard.Apply(ClipboardPolicySnapshot.Off);
+        await h.Tick();
+
+        Assert.All(h.Factory.Started, i => Assert.True(i.Stopped));
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task Logoff_StopsThatSessionsHelperOnly()
+    {
+        var h = new Harness();
+        h.Sessions.Active.AddRange(new[] { Alice, Bob });
+        h.Screen.Enabled = true;
+        await h.Tick();
+
+        h.Sessions.Active.Remove(Bob);
+        await h.Tick();
+
+        Assert.False(h.Factory.Started.Single(i => i.Session == Alice).Stopped);
+        Assert.True(h.Factory.Started.Single(i => i.Session == Bob).Stopped);
+    }
+
+    [Fact]
+    public async Task DifferentUserInSameSessionId_GetsAFreshHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Screen.Enabled = true;
+        await h.Tick();
+
+        h.Sessions.Active[0] = new InteractiveSessionInfo(2, "CORP\\mallory");
+        await h.Tick(); // stop alice's
+        await h.Tick(); // start mallory's
+
+        Assert.True(h.Factory.Started[0].Stopped);
+        Assert.Equal("CORP\\mallory", h.Factory.Started[1].Session.UserName);
+    }
+
+    [Fact]
+    public async Task CrashingHelper_IsRestartedWithBackoff()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Screen.Enabled = true;
+
+        await h.Tick();
+        h.Factory.Started[0].Done.SetResult(); // crashed immediately
+        await h.Tick();                          // noticed; backoff 5s
+        await h.Tick();
+        Assert.Single(h.Factory.Started);
+
+        h.Now += TimeSpan.FromSeconds(5);
+        await h.Tick();
+        Assert.Equal(2, h.Factory.Started.Count);
+
+        h.Factory.Started[1].Done.SetResult(); // crashed again -> 10s
+        await h.Tick();
+        h.Now += TimeSpan.FromSeconds(9);
+        await h.Tick();
+        Assert.Equal(2, h.Factory.Started.Count);
+        h.Now += TimeSpan.FromSeconds(1);
+        await h.Tick();
+        Assert.Equal(3, h.Factory.Started.Count);
+    }
+
+    [Fact]
+    public async Task HelperThatRanHealthily_RestartsQuickly()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Screen.Enabled = true;
+        await h.Tick();
+
+        h.Now += SessionHelperSupervisor.HealthyRunTime;
+        h.Factory.Started[0].Done.SetResult();
+        await h.Tick();
+        h.Now += SessionHelperSupervisor.MinBackoff;
+        await h.Tick();
+        Assert.Equal(2, h.Factory.Started.Count);
+    }
+
+    [Fact]
+    public async Task FailedPolicyDelivery_StopsTheHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Screen.Enabled = true;
+        await h.Tick();
+        h.Factory.Started[0].FailUpdates = true;
+
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        Assert.True(h.Factory.Started[0].Stopped);
+    }
+
+    [Fact]
+    public async Task Shutdown_StopsAll()
+    {
+        var h = new Harness();
+        h.Sessions.Active.AddRange(new[] { Alice, Bob });
+        h.Screen.Enabled = true;
+        await h.Tick();
+
+        await h.Supervisor.StopAllAsync("test");
+        Assert.All(h.Factory.Started, i => Assert.True(i.Stopped));
+    }
+
+    [Theory]
+    [InlineData(1, 5)]
+    [InlineData(2, 10)]
+    [InlineData(3, 20)]
+    [InlineData(7, 300)]
+    [InlineData(50, 300)]
+    public void Backoff_DoublesAndCaps(int failures, int seconds) =>
+        Assert.Equal(TimeSpan.FromSeconds(seconds), SessionHelperSupervisor.BackoffFor(failures));
+
+    [Fact]
+    public void ScreenInterval_IsClamped()
+    {
+        var h = new Harness();
+        var s = new SessionHelperSupervisor(h.Clipboard, h.Screen, h.Sessions, h.Factory,
+            new StaticOptions(new AgentOptions { ScreenTextIntervalSeconds = 1 }), NullLogger<SessionHelperSupervisor>.Instance);
+        Assert.Equal(5, s.CurrentHelperPolicy().ScreenIntervalSeconds);
+        Assert.Null(s.CurrentHelperPolicy().Validate());
+    }
+}

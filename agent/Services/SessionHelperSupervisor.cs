@@ -1,0 +1,247 @@
+using EndpointDlp.Agent.Options;
+using Microsoft.Extensions.Options;
+
+namespace EndpointDlp.Agent.Services;
+
+// One running helper for one session, from the supervisor's point of view.
+public interface IHelperInstance
+{
+    InteractiveSessionInfo Session { get; }
+
+    // Completes when the helper is gone for any reason (exited, crashed,
+    // disconnected, protocol violation, failed to start).
+    Task Completion { get; }
+
+    HelperPolicy Policy { get; }
+
+    Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct);
+
+    // Asks the helper to shut down, then terminates it if it doesn't.
+    // After this returns the helper process is gone.
+    Task StopAsync(CancellationToken ct);
+}
+
+public interface IHelperInstanceFactory
+{
+    IHelperInstance Start(InteractiveSessionInfo session, HelperPolicy policy);
+}
+
+public interface IInteractiveSessionSource
+{
+    // Sessions with a logged-on user and an active desktop. Never Session 0.
+    IReadOnlyList<InteractiveSessionInfo> GetActiveSessions();
+}
+
+// Keeps exactly one helper running in each active interactive session while
+// a policy needs one, and none otherwise.
+//
+//   * Nothing starts merely because the agent starts: with monitor_clipboard,
+//     block_sensitive_clipboard and detect_screen_text all off, no helper
+//     process exists and no session is even enumerated.
+//   * Logon / session switch: a new active session gets a helper on the next
+//     tick. Logoff / disconnect: its helper is stopped.
+//   * Policy change: pushed to every running helper; all policies off stops
+//     every helper (the process exits, so its keyboard hook and any capture
+//     go with it -- nothing stale can remain).
+//   * Helper failure: restarted with exponential backoff, so a helper that
+//     crashes on start can't spin.
+//   * Service stop: every helper is stopped.
+// Polls rather than subscribing to SERVICE_CONTROL_SESSIONCHANGE: the
+// generic host's WindowsServiceLifetime doesn't surface session-change
+// notifications, and a few seconds' latency on logon is acceptable here.
+public sealed class SessionHelperSupervisor : BackgroundService
+{
+    public static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+
+    // A helper that ran at least this long before ending counts as having
+    // worked; its next restart starts from MinBackoff again.
+    public static readonly TimeSpan HealthyRunTime = TimeSpan.FromMinutes(1);
+
+    private readonly ClipboardPolicyState _clipboardPolicy;
+    private readonly ScreenTextPolicyState _screenPolicy;
+    private readonly IInteractiveSessionSource _sessions;
+    private readonly IHelperInstanceFactory _factory;
+    private readonly IOptionsMonitor<AgentOptions> _options;
+    private readonly ILogger<SessionHelperSupervisor> _logger;
+
+    private readonly Dictionary<int, (IHelperInstance Instance, DateTime StartedAt)> _running = new();
+    private readonly Dictionary<int, (int Failures, DateTime NextAttempt)> _backoff = new();
+
+    internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+    public SessionHelperSupervisor(
+        ClipboardPolicyState clipboardPolicy,
+        ScreenTextPolicyState screenPolicy,
+        IInteractiveSessionSource sessions,
+        IHelperInstanceFactory factory,
+        IOptionsMonitor<AgentOptions> options,
+        ILogger<SessionHelperSupervisor> logger)
+    {
+        _clipboardPolicy = clipboardPolicy;
+        _screenPolicy = screenPolicy;
+        _sessions = sessions;
+        _factory = factory;
+        _options = options;
+        _logger = logger;
+    }
+
+    internal IReadOnlyCollection<int> RunningSessions => _running.Keys;
+
+    public HelperPolicy CurrentHelperPolicy()
+    {
+        var clipboard = _clipboardPolicy.Current;
+        return new HelperPolicy(
+            WatchClipboard: clipboard.MonitoringActive,
+            InterceptPaste: clipboard.BlockingActive,
+            CaptureScreenText: _screenPolicy.Enabled,
+            ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400));
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation(
+            "Session helper supervisor starting (no helper runs unless monitor_clipboard, block_sensitive_clipboard or detect_screen_text is enabled).");
+
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await TickAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[HELPER] Supervisor tick failed; retrying next cycle.");
+                }
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _options.CurrentValue.SessionHelperPollIntervalSeconds)), stoppingToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            await StopAllAsync("agent stopping");
+        }
+    }
+
+    internal async Task TickAsync(CancellationToken ct)
+    {
+        var policy = CurrentHelperPolicy();
+        var wanted = policy.WatchClipboard || policy.CaptureScreenText;
+        var now = UtcNow();
+
+        if (!wanted)
+        {
+            if (_running.Count > 0)
+            {
+                await StopAllAsync("no clipboard or screen-text policy is enabled");
+            }
+            _backoff.Clear();
+            return;
+        }
+
+        var active = _sessions.GetActiveSessions()
+            .Where(s => s.SessionId > 0)
+            .GroupBy(s => s.SessionId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        foreach (var (sessionId, (instance, startedAt)) in _running.ToList())
+        {
+            if (!active.TryGetValue(sessionId, out var session) || session.UserName != instance.Session.UserName)
+            {
+                // Logged off, disconnected, or a different user now owns the id.
+                await StopOneAsync(sessionId, "session is no longer active");
+                _backoff.Remove(sessionId);
+                continue;
+            }
+
+            if (instance.Completion.IsCompleted)
+            {
+                _running.Remove(sessionId);
+                var healthy = now - startedAt >= HealthyRunTime;
+                var failures = healthy ? 1 : (_backoff.TryGetValue(sessionId, out var b) ? b.Failures + 1 : 1);
+                var delay = BackoffFor(failures);
+                _backoff[sessionId] = (failures, now + delay);
+                _logger.LogWarning("[HELPER] Session {Session}: helper ended; restarting in {Delay}.", sessionId, delay);
+                continue;
+            }
+
+            if (instance.Policy != policy)
+            {
+                try
+                {
+                    await instance.UpdatePolicyAsync(policy, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "[HELPER] Session {Session}: could not deliver the policy update; restarting the helper.", sessionId);
+                    await StopOneAsync(sessionId, "policy update failed");
+                }
+            }
+        }
+
+        foreach (var (sessionId, session) in active)
+        {
+            if (_running.ContainsKey(sessionId))
+            {
+                continue;
+            }
+            if (_backoff.TryGetValue(sessionId, out var b) && now < b.NextAttempt)
+            {
+                continue;
+            }
+
+            _logger.LogInformation("[HELPER] Session {Session}: starting helper.", sessionId);
+            _running[sessionId] = (_factory.Start(session, policy), now);
+        }
+
+        foreach (var stale in _backoff.Keys.Where(id => !active.ContainsKey(id)).ToList())
+        {
+            _backoff.Remove(stale);
+        }
+    }
+
+    internal static TimeSpan BackoffFor(int failures)
+    {
+        var seconds = MinBackoff.TotalSeconds * Math.Pow(2, Math.Max(0, failures - 1));
+        return TimeSpan.FromSeconds(Math.Min(seconds, MaxBackoff.TotalSeconds));
+    }
+
+    private async Task StopOneAsync(int sessionId, string reason)
+    {
+        if (!_running.Remove(sessionId, out var entry))
+        {
+            return;
+        }
+        _logger.LogInformation("[HELPER] Session {Session}: stopping helper ({Reason}).", sessionId, reason);
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await entry.Instance.StopAsync(cts.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[HELPER] Session {Session}: helper stop did not complete cleanly.", sessionId);
+        }
+    }
+
+    internal async Task StopAllAsync(string reason)
+    {
+        foreach (var sessionId in _running.Keys.ToList())
+        {
+            await StopOneAsync(sessionId, reason);
+        }
+    }
+}

@@ -1,0 +1,220 @@
+namespace EndpointDlp.Agent.Services;
+
+// Who a helper connection belongs to. UserName is what WTS reports for the
+// session ("DOMAIN\user"); it is attached to events as provenance.
+public sealed record InteractiveSessionInfo(int SessionId, string? UserName);
+
+// The service's reactions to what a helper reports. Implementations run the
+// real detectors and queue events; they may answer through `channel`.
+public interface ISessionHelperMessageHandler
+{
+    Task OnClipboardChangedAsync(InteractiveSessionInfo session, ClipboardChanged message, ISessionHelperChannel channel, CancellationToken ct);
+    Task OnPasteAttemptedAsync(InteractiveSessionInfo session, PasteAttempted message, CancellationToken ct);
+    Task OnScreenTextAsync(InteractiveSessionInfo session, ScreenTextCaptured message, CancellationToken ct);
+    void OnStatus(InteractiveSessionInfo session, HelperStatus message);
+    void OnDisconnected(InteractiveSessionInfo session);
+}
+
+public interface ISessionHelperChannel
+{
+    Task SendAsync(HelperMessage message, CancellationToken ct);
+}
+
+// The service's end of one helper connection, after the pipe-level peer
+// check (SessionHelperPipe.TryGetClientIdentity) has already passed.
+//
+//   * Handshake: the first message must be hello, within HelloTimeout, from
+//     exactly the process id and session the service launched.
+//   * The service stays authoritative: every message is checked against the
+//     policy the service last sent. Clipboard content or screen text that
+//     arrives while that capability is off is dropped unscanned -- a helper
+//     that is slow to stop (or misbehaving) can never cause a scan the
+//     policy doesn't allow.
+//   * Rate-limited: a helper flooding the pipe is a protocol violation.
+//   * Any violation ends the connection; the supervisor then stops the
+//     helper process. Violations are logged by their fixed description only.
+public sealed class SessionHelperConnection : ISessionHelperChannel
+{
+    public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(15);
+
+    // Token bucket: bursts up to BurstMessages, sustained MessagesPerSecond.
+    public const int BurstMessages = 50;
+    public const double MessagesPerSecond = 20;
+
+    private readonly Stream _stream;
+    private readonly InteractiveSessionInfo _session;
+    private readonly int _expectedProcessId;
+    private readonly ISessionHelperMessageHandler _handler;
+    private readonly ILogger _logger;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly Func<DateTime> _utcNow;
+    private readonly TimeSpan _helloTimeout;
+
+    private HelperPolicy _policy;
+    private double _tokens = BurstMessages;
+    private DateTime _lastRefill;
+
+    public SessionHelperConnection(
+        Stream stream,
+        InteractiveSessionInfo session,
+        int expectedProcessId,
+        HelperPolicy initialPolicy,
+        ISessionHelperMessageHandler handler,
+        ILogger logger,
+        Func<DateTime>? utcNow = null,
+        TimeSpan? helloTimeout = null)
+    {
+        _stream = stream;
+        _session = session;
+        _expectedProcessId = expectedProcessId;
+        _policy = initialPolicy;
+        _handler = handler;
+        _logger = logger;
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _helloTimeout = helloTimeout ?? HelloTimeout;
+        _lastRefill = _utcNow();
+    }
+
+    public HelperPolicy CurrentPolicy => Volatile.Read(ref _policy);
+
+    // Completes when the helper disconnects cleanly. Throws
+    // SessionHelperProtocolException on any violation.
+    public async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            await HandshakeAsync(ct);
+            await SendAsync(CurrentPolicy, ct);
+
+            while (!ct.IsCancellationRequested)
+            {
+                var message = await SessionHelperProtocol.ReadAsync(_stream, SessionHelperProtocol.Direction.HelperToService, ct);
+                if (message is null)
+                {
+                    return;
+                }
+                TakeToken();
+                try
+                {
+                    await DispatchAsync(message, ct);
+                }
+                catch (Exception ex) when (ex is not SessionHelperProtocolException and not OperationCanceledException)
+                {
+                    // A detector/queue failure is the service's problem, not the
+                    // helper's: keep the connection. Type only -- the message
+                    // could echo content.
+                    _logger.LogWarning("[HELPER] Session {Session}: handling a {Type} message failed ({Error}).",
+                        _session.SessionId, message.Type, ex.GetType().Name);
+                }
+            }
+        }
+        finally
+        {
+            _handler.OnDisconnected(_session);
+        }
+    }
+
+    public async Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct)
+    {
+        Volatile.Write(ref _policy, policy);
+        await SendAsync(policy, ct);
+    }
+
+    public async Task SendAsync(HelperMessage message, CancellationToken ct)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await SessionHelperProtocol.WriteWithTimeoutAsync(_stream, message, ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task HandshakeAsync(CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_helloTimeout);
+
+        HelperMessage? first;
+        try
+        {
+            first = await SessionHelperProtocol.ReadAsync(_stream, SessionHelperProtocol.Direction.HelperToService, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new SessionHelperProtocolException("No hello within the handshake timeout.");
+        }
+
+        if (first is not HelperHello hello)
+        {
+            throw new SessionHelperProtocolException("First message was not hello.");
+        }
+        if (hello.ProcessId != _expectedProcessId || hello.SessionId != _session.SessionId)
+        {
+            throw new SessionHelperProtocolException("Hello identity does not match the launched helper.");
+        }
+    }
+
+    private void TakeToken()
+    {
+        var now = _utcNow();
+        _tokens = Math.Min(BurstMessages, _tokens + (now - _lastRefill).TotalSeconds * MessagesPerSecond);
+        _lastRefill = now;
+        if (_tokens < 1)
+        {
+            throw new SessionHelperProtocolException("Message rate limit exceeded.");
+        }
+        _tokens -= 1;
+    }
+
+    private Task DispatchAsync(HelperMessage message, CancellationToken ct)
+    {
+        var policy = CurrentPolicy;
+        switch (message)
+        {
+            case HelperHello:
+                throw new SessionHelperProtocolException("Duplicate hello.");
+
+            case ClipboardChanged changed:
+                if (!policy.WatchClipboard)
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: clipboard report dropped -- clipboard monitoring is off.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                return _handler.OnClipboardChangedAsync(_session, changed, this, ct);
+
+            case PasteAttempted paste:
+                if (!policy.WatchClipboard)
+                {
+                    return Task.CompletedTask;
+                }
+                if (paste.Intercepted && !policy.InterceptPaste)
+                {
+                    // Normally a race with a policy change still in flight;
+                    // recorded as what actually happened (it was blocked).
+                    _logger.LogWarning(
+                        "[HELPER] Session {Session}: helper intercepted a paste after interception was turned off (policy update still in flight?).",
+                        _session.SessionId);
+                }
+                return _handler.OnPasteAttemptedAsync(_session, paste, ct);
+
+            case ScreenTextCaptured screen:
+                if (!policy.CaptureScreenText)
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: screen text dropped -- detect_screen_text is off.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                return _handler.OnScreenTextAsync(_session, screen, ct);
+
+            case HelperStatus status:
+                _handler.OnStatus(_session, status);
+                return Task.CompletedTask;
+
+            default:
+                throw new SessionHelperProtocolException("Unexpected message type.");
+        }
+    }
+}
