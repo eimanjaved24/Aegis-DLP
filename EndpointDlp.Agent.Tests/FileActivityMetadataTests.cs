@@ -79,9 +79,14 @@ public class FileActivityMetadataTests : IDisposable
     public void Modify_HasUser_AndNoOldPath()
     {
         var path = WriteFile("report.docx");
+        var emitted = new SemaphoreSlim(0);
+        _watcher.DebouncedEventEmitted = _ => emitted.Release();
 
         _watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Changed, path), "modify", "documents", Alice);
 
+        // modify events are debounced (see FileModifyDebounceTests): wait for
+        // the watcher's own "queued" signal, not a duration.
+        Assert.True(emitted.Wait(TimeSpan.FromSeconds(30)));
         var e = Assert.Single(_queue.PeekBatch(10));
         Assert.Equal("modify", e.EventType);
         Assert.Equal(Alice, e.UserName);

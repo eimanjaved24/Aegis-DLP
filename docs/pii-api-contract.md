@@ -46,6 +46,7 @@ covers the full data model), and the existing ingest route
 | `location_type` | text | one of `desktop`, `downloads`, `documents`, `network_drive`, `usb` |
 | `policy_id` | uuid, nullable | FK → `policies.id`, set null on policy delete |
 | `occurred_at` | timestamptz | when the agent detected it |
+| `content_source` | text, nullable | where the scanned text came from: `text` (file read as text) or the document extractor `docx` / `xlsx` / `pdf` (migration 0030); null from older agents |
 | `created_at` | timestamptz | when the row was inserted |
 
 Every insert is converted to an `incidents` row (`source = 'pii_discovery'`,

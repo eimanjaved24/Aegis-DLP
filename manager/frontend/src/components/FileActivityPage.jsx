@@ -10,6 +10,7 @@ const EVENT_TYPE_LABELS = {
   rename: 'Rename',
   modify: 'Modify',
   move: 'Move',
+  copy: 'Copy',
 };
 
 const LOCATION_LABELS = {
@@ -19,6 +20,25 @@ const LOCATION_LABELS = {
   network_drive: 'Network drive',
   usb: 'USB',
 };
+
+// detected_file_type (migration 0029) is the type identified from the
+// file's bytes. Only a disagreement with the extension is worth showing --
+// e.g. report.txt that is really an executable. Text, CSV and JSON count as
+// one family, so a .txt holding CSV isn't flagged.
+const EXPECTED_DETECTED_TYPE = {
+  txt: 'text', log: 'text', md: 'text', csv: 'text', json: 'text', xml: 'text',
+  pdf: 'pdf', png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', zip: 'zip',
+  docx: 'docx', xlsx: 'xlsx', pptx: 'pptx', doc: 'ole2', xls: 'ole2', ppt: 'ole2', msi: 'ole2',
+  exe: 'exe', dll: 'dll',
+};
+const TEXT_FAMILY = new Set(['text', 'csv', 'json']);
+
+function contentMismatch(entry) {
+  const detected = entry.detected_file_type;
+  if (!detected || detected === 'unknown' || detected === 'empty') return null;
+  const family = TEXT_FAMILY.has(detected) ? 'text' : detected;
+  return EXPECTED_DETECTED_TYPE[entry.extension] === family ? null : detected;
+}
 
 const EMPTY_FILTERS = { endpoint_id: '', event_type: '', location_type: '', from: '', to: '' };
 
@@ -197,11 +217,25 @@ export default function FileActivityPage() {
                   </td>
                   <td
                     className="max-w-xs truncate px-4 py-3 text-slate-600"
-                    title={entry.old_path ? `${entry.old_path} → ${entry.file_path}` : entry.file_path}
+                    title={
+                      entry.old_path
+                        ? `${entry.old_path} → ${entry.file_path}`
+                        : entry.source_path
+                          ? `copied from ${entry.source_path} → ${entry.file_path}`
+                          : entry.file_path
+                    }
                   >
                     {entry.file_name}
                     {entry.old_path && (
                       <span className="block truncate text-xs text-slate-400">from {entry.old_path}</span>
+                    )}
+                    {entry.source_path && (
+                      <span className="block truncate text-xs text-slate-400">copied from {entry.source_path}</span>
+                    )}
+                    {contentMismatch(entry) && (
+                      <span className="block truncate text-xs text-amber-700">
+                        content is {contentMismatch(entry).toUpperCase()}, not .{entry.extension || '(no extension)'}
+                      </span>
                     )}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">

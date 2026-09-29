@@ -204,3 +204,102 @@ describe('validateFileEventItem', () => {
     assert.equal(validateFileEventItem(validEvent({ user_name: null, old_path: null }), 0), null);
   });
 });
+
+// file_hash (migration 0026): SHA-256 of the file's bytes as 64 lowercase
+// hex characters, optional, and never on a delete.
+const HELLO_WORLD_SHA256 = 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9';
+
+describe('POST /api/agents/file-events -- file_hash', () => {
+  test('persists file_hash for create/modify/rename/move', async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status, body } = await postFileEvents([
+      validEvent({ event_type: 'create', file_hash: HELLO_WORLD_SHA256 }),
+      validEvent({ event_type: 'modify', file_hash: HELLO_WORLD_SHA256 }),
+      validEvent({ event_type: 'rename', old_path: 'C:\a.docx', file_hash: HELLO_WORLD_SHA256 }),
+      validEvent({ event_type: 'move', old_path: 'C:\a.docx', file_hash: HELLO_WORLD_SHA256 }),
+    ]);
+
+    assert.equal(status, 200);
+    assert.equal(body.inserted, 4);
+    assert.deepEqual(inserted.map((r) => r.file_hash), Array(4).fill(HELLO_WORLD_SHA256));
+  });
+
+  test('an older agent payload without file_hash, and an explicit null, both insert as NULL', async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status } = await postFileEvents([
+      validEvent(),
+      validEvent({ file_hash: null }),
+      validEvent({ event_type: 'delete', file_size_bytes: null, file_hash: null }),
+    ]);
+
+    assert.equal(status, 200);
+    assert.deepEqual(inserted.map((r) => r.file_hash), [null, null, null]);
+  });
+
+  test('rejects a malformed file_hash instead of storing a value that would never match', async () => {
+    for (const bad of [
+      HELLO_WORLD_SHA256.toUpperCase(),     // uppercase
+      HELLO_WORLD_SHA256.slice(0, 63),      // truncated
+      `${HELLO_WORLD_SHA256}0`,             // too long
+      'z'.repeat(64),                       // not hex
+      'uU0nPr1PGPd4P6r0wN6r6NRXkYw=',        // base64
+      123,                                  // not a string
+    ]) {
+      const inserted = stubAuthenticatedSupabase();
+      const { status, body } = await postFileEvents([validEvent({ file_hash: bad })]);
+      assert.equal(status, 400, `accepted ${bad}`);
+      assert.match(body.error, /file_hash must be a SHA-256/);
+      assert.equal(inserted.length, 0);
+    }
+  });
+
+  test('rejects file_hash on a delete -- the file is gone, so any value would be invented', async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status, body } = await postFileEvents([
+      validEvent({ event_type: 'delete', file_size_bytes: null, file_hash: HELLO_WORLD_SHA256 }),
+    ]);
+
+    assert.equal(status, 400);
+    assert.match(body.error, /not allowed on a delete/);
+    assert.equal(inserted.length, 0);
+  });
+});
+
+// Copy detection (migration 0027) happens in the database: an agent can't
+// claim a copy, and old agents are unaffected.
+describe('POST /api/agents/file-events -- copy is derived, never agent-reported', () => {
+  test("rejects event_type 'copy' from an agent", async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status, body } = await postFileEvents([validEvent({ event_type: 'copy', file_hash: HELLO_WORLD_SHA256 })]);
+
+    assert.equal(status, 400);
+    assert.match(body.error, /event_type must be one of/);
+    assert.equal(inserted.length, 0);
+  });
+
+  test('rejects a source_path from an agent', async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status, body } = await postFileEvents([
+      validEvent({ file_hash: HELLO_WORLD_SHA256, source_path: 'C:\Users\alice\Documents\report.docx' }),
+    ]);
+
+    assert.equal(status, 400);
+    assert.match(body.error, /source_path is derived by the manager/);
+    assert.equal(inserted.length, 0);
+  });
+
+  test('a create with a hash is inserted as create -- classification is left to the database', async () => {
+    const inserted = stubAuthenticatedSupabase();
+
+    const { status } = await postFileEvents([validEvent({ event_type: 'create', file_hash: HELLO_WORLD_SHA256 })]);
+
+    assert.equal(status, 200);
+    assert.equal(inserted[0].event_type, 'create');
+    assert.equal('source_path' in inserted[0], false);
+  });
+});

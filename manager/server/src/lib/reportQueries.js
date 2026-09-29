@@ -248,6 +248,7 @@ async function getUsbReport({ fromDate, toDate }) {
   const { data, error } = await supabase
     .from('file_events')
     .select('event_type')
+    .is('superseded_by', null) // a move's delete half is counted as the move (migration 0028)
     .eq('location_type', 'usb')
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());
@@ -288,6 +289,7 @@ async function getFileCopyReport({ fromDate, toDate }) {
   const { data, error } = await supabase
     .from('file_events')
     .select('event_type')
+    .is('superseded_by', null) // a move's delete half is counted as the move (migration 0028)
     .neq('location_type', 'usb')
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());

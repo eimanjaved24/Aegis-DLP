@@ -271,6 +271,9 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
 
         WaitPastPiiDebounce();
         Assert.Equal(0, h.PiiQueue.Count());
+        // The modify file event is debounced too; disposing queues it now
+        // rather than relying on the wait above outlasting its window.
+        h.Watcher.Dispose();
         Assert.Equal(1, h.FileQueue.Count());
     }
 
@@ -457,6 +460,94 @@ public class FileActivityWatcherPiiGatingTests : IDisposable
         var second = h.WriteFile("second.csv", PiiContent);
         h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, second), "create", "desktop", TestUser);
         WaitForPiiQueueCount(h, 2);
+    }
+
+    // --- documents (DOCX/XLSX/PDF text extraction) ------------------------
+
+    private static readonly AgentOptions DocumentOptions = new()
+    {
+        PiiScanAllowedExtensions = new[] { "txt", "csv", "docx", "xlsx", "pdf" },
+        PiiScanMaxFileSizeBytes = 5 * 1024 * 1024,
+        PiiDocumentMaxFileSizeBytes = 25 * 1024 * 1024,
+    };
+
+    private static readonly string[] AllDetectors = { "card_number", "iban", "national_id", "phone", "passport_number" };
+
+    [Fact]
+    public void Documents_AreExtracted_AndScannedByTheSameDetectors_WithTheirContentSource()
+    {
+        var h = CreateHarness(DocumentOptions);
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: AllDetectors));
+        var docx = Path.Combine(h.WatchedDir, "customer.docx");
+        TestDocuments.Docx(docx, TestDocuments.P("Card 4111 1111 1111 1111 on file."));
+        var xlsx = Path.Combine(h.WatchedDir, "payroll.xlsx");
+        TestDocuments.Xlsx(xlsx, new[] { "GB29NWBK60161331926819" }, new[] { new[] { TestDocuments.SharedCell(0) } });
+        var pdf = Path.Combine(h.WatchedDir, "statement.pdf");
+        TestDocuments.Pdf(pdf, "CNIC 42101-1234567-1");
+
+        foreach (var path in new[] { docx, xlsx, pdf })
+        {
+            h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, path), "create", "desktop", TestUser);
+            WaitForScheduledScanCompletion(h);
+        }
+
+        var found = h.PiiQueue.PeekBatch(10).ToDictionary(e => e.FileName, e => (e.DetectionType, e.ContentSource, e.MaskedValue));
+        Assert.Equal(("card_number", "docx"), (found["customer.docx"].DetectionType, found["customer.docx"].ContentSource));
+        Assert.Equal(("iban", "xlsx"), (found["payroll.xlsx"].DetectionType, found["payroll.xlsx"].ContentSource));
+        Assert.Equal(("national_id", "pdf"), (found["statement.pdf"].DetectionType, found["statement.pdf"].ContentSource));
+        Assert.DoesNotContain("4111 1111 1111 1111", found["customer.docx"].MaskedValue); // still only a masked value
+    }
+
+    [Fact]
+    public void PlainText_IsStillReadAsBefore_AndMarkedAsText()
+    {
+        var h = CreateHarness(DocumentOptions);
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: new[] { "phone" }));
+        var path = h.WriteFile("notes.txt", PiiContent);
+
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, path), "create", "desktop", TestUser);
+        WaitForPiiQueueCount(h, 1);
+
+        var e = Assert.Single(h.PiiQueue.PeekBatch(10));
+        Assert.Equal("phone", e.DetectionType);
+        Assert.Equal("text", e.ContentSource);
+    }
+
+    [Fact]
+    public void CorruptOrEncryptedDocument_NoScan_ButTheFileEventIsStillRecorded()
+    {
+        var h = CreateHarness(DocumentOptions);
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: AllDetectors));
+        var broken = h.WriteFile("broken.docx", "not really a docx 4111 1111 1111 1111");
+        var locked = Path.Combine(h.WatchedDir, "protected.docx");
+        File.WriteAllBytes(locked, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }.Concat(new byte[504]).ToArray());
+
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, broken), "create", "desktop", TestUser);
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, locked), "create", "desktop", TestUser);
+        WaitForScheduledScanCompletion(h);
+        WaitForScheduledScanCompletion(h);
+
+        Assert.Equal(0, h.PiiQueue.Count());
+        Assert.Equal(2, h.FileQueue.Count()); // both file events recorded regardless
+    }
+
+    [Fact]
+    public void DocumentOverTheDocumentSizeCap_IsSkipped()
+    {
+        var h = CreateHarness(new AgentOptions
+        {
+            PiiScanAllowedExtensions = DocumentOptions.PiiScanAllowedExtensions,
+            PiiDocumentMaxFileSizeBytes = 100,
+        });
+        h.PolicyStore.Save(BuildPiiPolicy(enabled: true, locationTypes: new[] { "desktop" }, detectors: AllDetectors));
+        var docx = Path.Combine(h.WatchedDir, "big.docx");
+        TestDocuments.Docx(docx, TestDocuments.P("Card 4111 1111 1111 1111"));
+
+        h.Watcher.OnFsEvent(FsArgs(WatcherChangeTypes.Created, docx), "create", "desktop", TestUser);
+        WaitForScheduledScanCompletion(h);
+
+        Assert.Equal(0, h.PiiQueue.Count());
+        Assert.Equal(1, h.FileQueue.Count());
     }
 
     // --- rename/move: extension crossing into the scanned set -----------

@@ -813,11 +813,140 @@ what you get, so this doesn't get overclaimed:
 | Operation | How it's detected | Reliability |
 |---|---|---|
 | **Create** | `Created` event | Reliable for genuinely new files. |
-| **Copy** | Also just a `Created` event | **Not distinguishable from Create** -- Windows gives no signal that a new file arrived via copy vs. being freshly written. Recorded as `create`. |
+| **Copy** | A `Created` event, reclassified by the manager's database (migration 0027) | Windows gives no copy signal, so the agent reports `create` + `file_hash`. On insert, the database turns a `create` into `copy` (with `source_path`) when the same endpoint observed the same SHA-256 within the previous 7 days at a *different* path that, per its history, still holds that content (not since deleted, renamed away, or changed). See **Copy detection** below for the rules and limits. |
 | **Delete** | `Deleted` event | Reliable. |
 | **Rename** | `Renamed` event, old/new parent directory match | Reliable when the rename stays in the same folder. Recorded with `old_path` (the previous full path) and `file_path` (the new one). |
-| **Move** | `Renamed` event, old/new parent directory differ | **Rarely seen in practice.** Verified on Windows 10: moving a file to a different folder -- even a sibling folder under the same watched root (e.g. `Desktop\A\file.txt` -> `Desktop\B\file.txt`) -- is reported by Windows as `Deleted` + `Created`, not `Renamed`, so it's recorded as an unpaired `delete` and `create`, both with `old_path` null. The same goes for a move *between* two watched locations (e.g. Desktop -> a USB drive), and a move in from an unwatched location shows up only as a `create`. These are deliberately not correlated into one move by guesswork. `move` is still recorded, with `old_path`, whenever Windows does report a cross-folder `Renamed` event. |
-| **Modify** | `Changed` event (name/last-write/size only, not attributes/ACLs) | Can fire more than once for a single logical save (many editors write in multiple flushes) -- expect occasional duplicate `modify` rows for one edit, deliberately not debounced in this milestone. |
+| **Move** | Cross-folder: a `Deleted` + `Created` pair, correlated by the manager's database (migration 0028). Also a `Renamed` event whose old/new parent folders differ, when Windows reports one that way | Windows reports a move to another folder -- even a sibling folder under the same root -- as `Deleted` then `Created` (verified on Windows 10/11). On insert of the create, the database turns the pair into one `move` (with `old_path`) when the same endpoint deleted a different path within the previous 60 seconds whose last recorded content had the same SHA-256. The delete row is kept as evidence but marked `superseded_by` the move, and the console list and file-activity reports show the move once. See **Move detection** below. |
+| **Modify** | `Changed` event (name/last-write/size only, not attributes/ACLs) | Windows fires several `Changed` notifications for one logical save (many editors write in multiple flushes). The agent debounces them per path: one `modify` row once 750 ms pass with no further change to that file (or at most every 10 s while it keeps changing, e.g. a log), carrying the size/user captured at the burst's last notification. A create/delete/rename of the same path first emits the pending `modify`, so order is preserved; pending modifies are recorded, not dropped, when the service stops. Saves more than 750 ms apart are separate rows. |
+
+**`file_hash`** is the SHA-256 of the file's bytes, as 64 lowercase hex
+characters (migration 0026). It's taken when a `create`, `rename` or
+`move` is recorded, and for a `modify` once, when the debounced event is
+emitted (so it reflects the settled file, not each raw notification). A
+`create` whose file is still being written (a copy engine holds the
+destination until it finishes -- on Windows even small copies usually
+lose that race) is held until that burst settles and hashed once more
+then, sharing that one hash with the burst's `modify`. A `delete` never
+has one. It is null, with the event still recorded,
+whenever the file can't be hashed completely: it's gone, locked by
+another process, larger than `FileHashMaxFileSizeBytes` (default 100 MB,
+configurable; 0 disables hashing; never a hash of just part of a file),
+or it changed while being read. The file is streamed in fixed-size
+chunks, never loaded whole. It's read while allowing other programs to
+keep it open, so a document an editor holds open can still be hashed;
+a length/last-write-time check before and after the read rejects most
+concurrent writes, but it isn't an atomic snapshot -- an in-place write
+that changes neither during the read can't be detected. The hash goes
+through the same encrypted queue as the rest of the event. It is not yet
+used to correlate copies and moves (see below).
+
+**`detected_file_type`** (migration 0029) is the file's type identified
+from its bytes (signatures, not the extension): `pdf`, `png`, `jpeg`,
+`gif`, `zip`, `docx`, `xlsx`, `pptx`, `ole2` (legacy .doc/.xls/.ppt/.msi),
+`exe`, `dll`, `text`, `csv`, `json`, `empty`, or `unknown` when the bytes
+match none of these. It's taken alongside `file_hash` (never on a delete)
+and is null when the file couldn't be read. `extension` is unchanged, so a
+renamed executable shows as extension `txt`, detected `exe` -- the console
+flags that mismatch. Only the first 8 KB are read (for ZIP files, also the
+archive's directory at the end of the file -- entry names only, capped at
+1 MB), whatever the file's size, and nothing is ever executed or
+decompressed. Text, CSV and JSON are judged from that 8 KB sample, so they
+are a heuristic, not a validation of the whole file.
+
+**Copy detection** (migration 0027) runs in the manager's database, as a
+trigger on `file_events` -- not in the agent, which keeps reporting
+`create`, and not in the ingestion route, which rejects `copy` and
+`source_path` from agents. A `create` becomes `copy` when all of these
+hold:
+
+- it has a `file_hash`, and the file isn't empty (every empty file has the
+  same hash);
+- the same endpoint recorded that hash at a different path, with
+  `occurred_at` in the 7 days before this event's own `occurred_at` (so an
+  agent uploading late after being offline still correlates);
+- nothing later in that window shows that path stopped holding the content:
+  no delete of it, no rename/move away from it, no later event there with a
+  different or unknown hash. This is what keeps a cross-folder move, which
+  Windows reports as delete-then-create, from being called a copy.
+
+If several paths qualify, the most recently observed one is the
+`source_path` (ties: alphabetically first path), so a copy of a copy
+names the copy. Only the inserted `create` is ever changed: `modify`,
+`delete`, `rename` and `move` are never reclassified, and one create is
+at most one event. `old_path` is not reused for this -- after a copy the
+source still exists at its own path, which is not what a previous name
+means.
+
+Limits: a source only counts if this agent observed it with a hash in the
+window, so copying an old, untouched file is still a `create`; a
+destination the agent couldn't hash (over `FileHashMaxFileSizeBytes`, or
+still locked once its burst settled) stays `create`; identical content
+created independently (e.g. two identical small generated files, Office
+`~$` lock files with the same owner) is indistinguishable from a copy; a
+move between drives, which Explorer performs as copy then delete, is
+recorded as `copy` followed by `delete` (the copy arrives before the
+delete, so move detection, which needs the delete first, doesn't apply);
+paths are compared exactly as Windows reported
+them.
+
+**Move detection** (migration 0028) is the same database classifier as
+copy detection -- one trigger decides, for each `create`, between move,
+copy and plain create, so the two can't disagree. A `create` of path B with
+a `file_hash` H becomes `move`, with `old_path` = A, when:
+
+- a `delete` of a different path A on the same endpoint has `occurred_at`
+  within 60 seconds before the create's own `occurred_at` (inclusive at
+  both ends; the events' own times, so a pair uploaded late still
+  correlates);
+- A's last recorded event before that delete carried H -- deletes never
+  carry a hash, so that is the evidence of what was deleted. If A's last
+  known content is different or unknown (NULL), or B has no hash, the pair
+  stays delete + create;
+- nothing happened at A between the delete and the create, and that delete
+  hasn't already been used by another move (each delete is consumed once).
+
+Several qualifying deletes: the latest one wins, ties by path. A move is
+checked before a copy: a delete within 60 seconds is a better explanation
+than the same content living elsewhere, and the copy rule already refuses
+deleted sources. The delete row stays in `file_events` (it's the raw
+evidence) with `superseded_by` set to the move's id.
+
+Known limit, verified on Windows: a file moved within the modify debounce
+window of its last write (750 ms, up to 10 s for a file written
+continuously) stays delete + create. The write's pending `modify` is
+flushed by the delete, when the file is already gone, so it carries a NULL
+hash and A's last known content is unknown -- the rule declines rather than
+guess. A move made once the write has settled is correlated normally.
+
+**Sensitive-data discovery in documents.** Besides `txt`, `csv`, `log`
+and `json`, the PII scan (still gated by an active `pii_discovery` policy,
+location and extension exactly as before) now reads `docx`, `xlsx` and
+`pdf`: their text is extracted and run through the *same* detectors
+(card/Luhn, IBAN/mod-97, CNIC, phone, passport, custom rules) with the
+same confidence/risk scoring, and each detection records its
+`content_source` (`text`, `docx`, `xlsx` or `pdf`, migration 0030). Only
+masked values are ever stored; extracted text never leaves the scan.
+
+- DOCX: body, headers, footers, footnotes, endnotes, comments, table cells
+  and tracked deletions (text removed from view but still in the file);
+  runs are joined as Word displays them. XLSX: every worksheet (hidden
+  ones too): shared and inline strings, numbers and cached formula
+  results (not the formulas). PDF: the text the file contains, in content
+  order -- no OCR, so a scanned (image-only) PDF yields no text.
+- Limits: documents over `PiiDocumentMaxFileSizeBytes` (25 MB) aren't
+  scanned; at most 2,000,000 extracted characters, 500 PDF pages (and a
+  30-second budget checked between pages), 50 worksheets, 1,000,000
+  cells, 1,000,000 shared strings, 10,000 archive entries, and 64 MB
+  decompressed per document part. Hitting a text/page/cell limit scans
+  what was extracted and logs it.
+- Hostile or broken files never crash the agent and never cost the file
+  event: a DOCX/XLSX part with a suspicious compression ratio (a
+  decompression bomb) is refused before decompressing, the decompressed
+  stream is hard-capped even if the archive lies about sizes, XML DTDs are
+  prohibited (no external entities), password-protected PDFs and Office
+  files, malformed files and a document whose bytes aren't what its
+  extension claims are skipped with a logged reason.
+- Not supported: legacy `.doc`/`.xls`/`.ppt`, `pptx`, OCR.
 
 **`old_path`** is set only from a real Windows rename notification, so
 it's present on `rename` (and `move`) rows and null on everything else.

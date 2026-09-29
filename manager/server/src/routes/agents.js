@@ -11,6 +11,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HEARTBEAT_INTERVAL_SECONDS = Number(process.env.HEARTBEAT_INTERVAL_SECONDS || 30);
 const POLICY_POLL_INTERVAL_SECONDS = Number(process.env.POLICY_POLL_INTERVAL_SECONDS || 60);
 
+// What an agent may report. 'copy' is deliberately absent: it's derived by
+// the database from file_hash + history (migration 0027), never claimed by
+// an agent.
 const VALID_FILE_EVENT_TYPES = new Set(['create', 'delete', 'rename', 'modify', 'move']);
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
 // Hard cap on events accepted per call -- the agent is expected to flush
@@ -361,14 +364,48 @@ function validateFileEventItem(item, index) {
       return `events[${index}].old_path is only allowed for rename/move events`;
     }
   }
+  // file_hash (migration 0026) is optional too: older agents omit it, and
+  // the agent sends null whenever a file couldn't be hashed. Mirrors
+  // file_events_file_hash_check: SHA-256 as 64 lowercase hex characters,
+  // and never on a delete (the file is gone, so any value would be invented).
+  if (item.file_hash !== undefined && item.file_hash !== null) {
+    if (typeof item.file_hash !== 'string' || !SHA256_HEX.test(item.file_hash)) {
+      return `events[${index}].file_hash must be a SHA-256 as 64 lowercase hex characters, or null`;
+    }
+    if (eventType === 'delete') {
+      return `events[${index}].file_hash is not allowed on a delete event`;
+    }
+  }
+  // detected_file_type (migration 0029): optional; exactly the set the
+  // agent's FileTypeDetector can report, and never on a delete.
+  if (item.detected_file_type !== undefined && item.detected_file_type !== null) {
+    if (typeof item.detected_file_type !== 'string' || !VALID_DETECTED_FILE_TYPES.has(item.detected_file_type)) {
+      return `events[${index}].detected_file_type must be one of: ${[...VALID_DETECTED_FILE_TYPES].join(', ')}, or null`;
+    }
+    if (eventType === 'delete') {
+      return `events[${index}].detected_file_type is not allowed on a delete event`;
+    }
+  }
+  // source_path is set only by the database's copy classification
+  // (migration 0027) -- an agent supplying one is claiming a copy it can't.
+  if (item.source_path !== undefined && item.source_path !== null) {
+    return `events[${index}].source_path is derived by the manager and must not be sent`;
+  }
 
   return null;
 }
 
 const OLD_PATH_EVENT_TYPES = new Set(['rename', 'move']);
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+// Mirrors file_events_detected_file_type_check (migration 0029).
+const VALID_DETECTED_FILE_TYPES = new Set([
+  'empty', 'text', 'csv', 'json', 'pdf', 'png', 'jpeg', 'gif',
+  'zip', 'docx', 'xlsx', 'pptx', 'ole2', 'exe', 'dll', 'unknown',
+]);
 
 // POST /api/agents/file-events -- body shape unchanged from main apart
-// from the optional user_name/old_path fields (migration 0023).
+// from the optional user_name/old_path fields (migration 0023) and
+// file_hash (migration 0026).
 router.post('/file-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -402,6 +439,8 @@ router.post('/file-events', async (req, res) => {
     occurred_at: item.occurred_at,
     user_name: item.user_name ?? null,
     old_path: item.old_path ?? null,
+    file_hash: item.file_hash ?? null,
+    detected_file_type: item.detected_file_type ?? null,
   }));
 
   const { error } = await supabase.from('file_events').insert(rows);
@@ -568,9 +607,16 @@ function validatePiiScanEventItem(item, index) {
   if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
     return `events[${index}].occurred_at must be a valid timestamp`;
   }
+  // content_source (migration 0030) is optional: older agents omit it.
+  if (item.content_source !== undefined && item.content_source !== null && !VALID_PII_CONTENT_SOURCES.has(item.content_source)) {
+    return `events[${index}].content_source must be one of: ${[...VALID_PII_CONTENT_SOURCES].join(', ')}, or null`;
+  }
 
   return null;
 }
+
+// Mirrors pii_scan_events_content_source_check (migration 0030).
+const VALID_PII_CONTENT_SOURCES = new Set(['text', 'docx', 'xlsx', 'pdf']);
 
 // POST /api/agents/print-events -- UNCHANGED from main.
 router.post('/print-events', async (req, res) => {
@@ -718,6 +764,7 @@ router.post('/pii-scan-events', async (req, res) => {
     location_type: item.location_type,
     policy_id: item.policy_id || null,
     occurred_at: item.occurred_at,
+    content_source: item.content_source ?? null,
   }));
 
   const { error } = await supabase.from('pii_scan_events').insert(rows);
@@ -1127,4 +1174,4 @@ router.post('/updates/:buildId/status', async (req, res) => {
   return res.status(200).json(data);
 });
 
-module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem };
+module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem, VALID_DETECTED_FILE_TYPES };

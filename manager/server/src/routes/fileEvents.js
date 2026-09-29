@@ -5,7 +5,8 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_EVENT_TYPES = new Set(['create', 'delete', 'rename', 'modify', 'move']);
+// 'copy' rows are classified by the database (migration 0027).
+const VALID_EVENT_TYPES = new Set(['create', 'delete', 'rename', 'modify', 'move', 'copy']);
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
 
 router.use(requireAuth);
@@ -50,6 +51,9 @@ router.get('/file-events', requireRole(null), async (req, res) => {
   let query = supabase
     .from('file_events')
     .select('*, endpoints(hostname, display_name, logged_in_user)', { count: 'exact' })
+    // A delete that's the origin half of a correlated move (migration
+    // 0028) is represented by the move row itself -- shown once, not twice.
+    .is('superseded_by', null)
     .order('occurred_at', { ascending: false })
     .range(from, to);
 
@@ -70,3 +74,5 @@ router.get('/file-events', requireRole(null), async (req, res) => {
 });
 
 module.exports = router;
+// For tests (test/fileEventsQuery.test.js); the router is still the default export.
+module.exports.VALID_EVENT_TYPES = VALID_EVENT_TYPES;

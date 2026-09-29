@@ -97,7 +97,10 @@ public class AgentOptions
     // partial implementation (see PiiScanExtensions and
     // FileActivityWatcher's discovery-scan hook). Stored without leading
     // dots, same convention as file_events.extension.
-    public string[] PiiScanAllowedExtensions { get; set; } = { "txt", "csv", "log", "json" };
+    // docx/xlsx/pdf go through text extraction (DocumentTextExtractors) --
+    // same detector, same policy gating. Legacy .doc/.xls and PPTX are not
+    // extracted.
+    public string[] PiiScanAllowedExtensions { get; set; } = { "txt", "csv", "log", "json", "docx", "xlsx", "pdf" };
 
     // Files over this size are skipped (and logged as skipped -- see
     // FileActivityWatcher) rather than read. 5MB default: large enough
@@ -105,6 +108,21 @@ public class AgentOptions
     // fast on the poll loop's timescale. Adjustable per-deployment without
     // a code change if 5MB turns out wrong for a given environment.
     public long PiiScanMaxFileSizeBytes { get; set; } = 5 * 1024 * 1024;
+
+    // The same cap for DOCX/XLSX/PDF, which are mostly structure, images and
+    // compression rather than text. Their extraction is bounded separately
+    // (TextExtractionLimits: extracted characters, parts, cells, pages).
+    public long PiiDocumentMaxFileSizeBytes { get; set; } = 25 * 1024 * 1024;
+
+    // Files over this size get file_hash = null (logged as skipped) instead
+    // of a SHA-256 -- never a hash of just the first N bytes. Create/rename
+    // are hashed on the FileSystemWatcher's own callback thread, and while
+    // that callback runs Windows is filling the watcher's 64KB notification
+    // buffer; hashing a multi-GB file there (tens of seconds on a USB 2
+    // drive) would risk overflowing it and losing events. 100MB covers
+    // ordinary documents/archives while bounding that stall to roughly a
+    // second on local disks. 0 or less disables file hashing entirely.
+    public long FileHashMaxFileSizeBytes { get; set; } = 100 * 1024 * 1024;
 
     // Same flush/batch pair shape as FileActivity/BrowserUpload above,
     // applied to PiiScanEventQueue (POST /api/agents/pii-scan-events).

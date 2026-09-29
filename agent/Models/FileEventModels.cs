@@ -18,7 +18,20 @@ namespace EndpointDlp.Agent.Models;
 // the watcher attributes the activity to -- see FileActivityWatcher for
 // exactly how, and why that is attribution, not proof of who acted.
 //
-// Both are trailing and optional so events queued on disk by an older
+// FileHash: SHA-256 of the file's bytes, as 64 lowercase hex characters
+// (see FileContentHasher), taken when the event is recorded -- for a
+// modify, when the debounced event is emitted. Null for a delete, and
+// whenever the file couldn't be hashed (gone, locked, over
+// AgentOptions.FileHashMaxFileSizeBytes, changed while being read) --
+// never a partial or guessed value. Metadata only, never file content.
+//
+// DetectedFileType: the file's type as identified from its bytes (see
+// FileTypeDetector -- e.g. "exe" for a renamed executable whose Extension
+// says "txt"), taken alongside FileHash. Extension is unchanged and still
+// recorded. "unknown" = inspected but unrecognized; null = not inspected
+// (a delete, an older agent, or the file couldn't be read).
+//
+// All four are trailing and optional so events queued on disk by an older
 // agent build (which lack them) still deserialize, as null.
 public record FileEventItem(
     [property: JsonPropertyName("event_type")] string EventType,
@@ -29,7 +42,9 @@ public record FileEventItem(
     [property: JsonPropertyName("file_size_bytes")] long? FileSizeBytes,
     [property: JsonPropertyName("occurred_at")] string OccurredAt,
     [property: JsonPropertyName("old_path")] string? OldPath = null,
-    [property: JsonPropertyName("user_name")] string? UserName = null);
+    [property: JsonPropertyName("user_name")] string? UserName = null,
+    [property: JsonPropertyName("file_hash")] string? FileHash = null,
+    [property: JsonPropertyName("detected_file_type")] string? DetectedFileType = null);
 
 public record PrintEventItem(
     [property: JsonPropertyName("outcome")] string Outcome,

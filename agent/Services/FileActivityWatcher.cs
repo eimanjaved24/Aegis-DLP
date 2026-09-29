@@ -154,6 +154,79 @@ public class FileActivityWatcher : BackgroundService
     // in production, so there it is always null and does nothing.
     internal Action<string>? ScheduledPiiScanCompleted { get; set; }
 
+    // "modify" file-event debounce -- the same FileSystemWatcher behavior
+    // described above for the PII scan (several Changed notifications for
+    // one logical save) also multiplied the plain file-activity record: each
+    // notification was queued as its own "modify" event. Now a Changed
+    // notification (re)starts a per-path timer instead, and only the burst's
+    // last notification is queued, once ModifyDebounceWindow passes with no
+    // further Changed for that path -- or ModifyDebounceMaxWait after the
+    // burst began, so a file written continuously (e.g. a log) still yields
+    // a modify at least that often rather than none at all. Keyed by
+    // e.FullPath, same as the PII debounce; create/delete/rename are never
+    // debounced.
+    //
+    // Metadata (size, time, user) is still captured at each notification,
+    // exactly as before, not re-read when the timer fires -- so a file
+    // deleted or renamed mid-burst is reported as it was when it last
+    // changed, never with a fabricated state. Any other event for the same
+    // path (create, delete, or a rename from/to it) first emits that path's
+    // pending modify, so per-path order stays e.g. modify -> delete. On
+    // shutdown pending modifies are queued, not dropped (see
+    // StopModifyDebounce).
+    //
+    // The same entry also holds a DEFERRED CREATE: a create whose file_hash
+    // attempt failed while the file still exists -- almost always because
+    // it's still being written (a copy engine holds the destination until
+    // the copy finishes; verified on Windows: even 64KB copies usually lose
+    // that race). Rather than record null, the create waits for its burst
+    // to settle, is hashed once more then, and is queued ahead of the
+    // burst's modify, both sharing that one hash. At most one extra attempt,
+    // bounded by the same window/max-wait -- no retry loop. This is what
+    // gives copies a real hash for copy detection (migration 0027).
+    private sealed class PendingModify
+    {
+        public required string Path { get; init; }
+        public required DateTime FirstSeenUtc { get; init; }
+        public FileEventItem? DeferredCreate { get; init; }
+        public FileEventItem? Latest { get; set; }
+        public Timer? Timer { get; set; }
+    }
+
+    private readonly object _modifyDebounceLock = new();
+    private readonly Dictionary<string, PendingModify> _pendingModifies = new();
+    private bool _modifyDebounceStopped;
+
+    // Same window as the PII scan debounce, so one save settles into one
+    // modify event and one scan at about the same time.
+    internal static readonly TimeSpan DefaultModifyDebounceWindow = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan DefaultModifyDebounceMaxWait = TimeSpan.FromSeconds(10);
+
+    // Per instance so tests can widen/narrow them; production always uses
+    // the defaults above.
+    internal TimeSpan ModifyDebounceWindow { get; set; } = DefaultModifyDebounceWindow;
+    internal TimeSpan ModifyDebounceMaxWait { get; set; } = DefaultModifyDebounceMaxWait;
+
+    // Test synchronization only: invoked after each event queued from a
+    // settled burst (a modify, or a deferred create). Nothing sets it in
+    // production.
+    internal Action<FileEventItem>? DebouncedEventEmitted { get; set; }
+
+    // How file_hash is computed; tests swap it to count calls. Always
+    // HashFileForEvent in production.
+    internal Func<string, string?> FileHasher { get; set; }
+
+    internal int PendingModifyCount
+    {
+        get
+        {
+            lock (_modifyDebounceLock)
+            {
+                return _pendingModifies.Count;
+            }
+        }
+    }
+
     public FileActivityWatcher(
         ILogger<FileActivityWatcher> logger,
         ManagerApiClient api,
@@ -170,11 +243,44 @@ public class FileActivityWatcher : BackgroundService
         _policyStore = policyStore;
         _piiScanQueue = piiScanQueue;
         _options = options;
+        FileHasher = HashFileForEvent;
+    }
+
+    // SHA-256 of the file's bytes for file_events.file_hash, or null if it
+    // can't be hashed (see FileContentHasher) -- the event is still recorded.
+    private string? HashFileForEvent(string path)
+    {
+        var result = FileContentHasher.TryHashFile(path, _options.CurrentValue.FileHashMaxFileSizeBytes);
+        if (result.Sha256Hex is null)
+        {
+            _logger.LogDebug("[FILE-HASH] No hash recorded for {Path}: {Reason}.", path, result.SkipReason);
+        }
+        return result.Sha256Hex;
+    }
+
+    // Never throws, whatever FileHasher is: a hashing failure must never
+    // cost the activity event itself.
+    private string? SafeFileHash(string path)
+    {
+        try
+        {
+            return FileHasher(path);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "[FILE-HASH] Hashing threw for {Path}; recording the event without a hash.", path);
+            return null;
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("File activity monitoring starting (detection/logging only -- no operation is ever blocked).");
+
+        lock (_modifyDebounceLock)
+        {
+            _modifyDebounceStopped = false;
+        }
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -349,8 +455,10 @@ public class FileActivityWatcher : BackgroundService
     // answer "is this the exact same content I just scanned", not
     // withstand adversarial collision, so SHA256 (already available,
     // no extra package) is simply the most convenient correct tool, not
-    // a security choice.
-    private static string ComputeContentHash(string text)
+    // a security choice. Fingerprints the DECODED TEXT the PII scan read,
+    // for its dedupe cache only -- it is not the file's hash and is never
+    // sent anywhere; file_events.file_hash comes from FileContentHasher.
+    private static string ComputePiiScanFingerprint(string text)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
         return Convert.ToHexString(bytes);
@@ -404,7 +512,30 @@ public class FileActivityWatcher : BackgroundService
                 OldPath: null, // create/modify/delete carry no previous path
                 UserName: userName);
 
-            _queue.Enqueue(item);
+            if (eventType == "modify")
+            {
+                // Hashed once, when the debounced event is emitted
+                // (EmitPending) -- not on every raw notification.
+                DebounceModify(item);
+            }
+            else if (eventType == "create")
+            {
+                FlushPendingModify(e.FullPath);
+                var hash = SafeFileHash(e.FullPath);
+                if (hash is null && IsWorthRetryingAtSettle(item) && TryDeferCreate(item))
+                {
+                    // Queued once its burst settles -- see PendingModify.
+                }
+                else
+                {
+                    _queue.Enqueue(item with { FileHash = hash, DetectedFileType = FileTypeDetector.Detect(e.FullPath) });
+                }
+            }
+            else
+            {
+                FlushPendingModify(e.FullPath);
+                _queue.Enqueue(item); // a deleted file has nothing left to hash: always null
+            }
 
             // PII discovery: only ever considered for create/modify --
             // deletes have nothing left to read, and rename/move is a
@@ -447,8 +578,12 @@ public class FileActivityWatcher : BackgroundService
                 TryGetFileSize(e.FullPath),
                 DateTimeOffset.UtcNow.ToString("O"),
                 OldPath: e.OldFullPath,
-                UserName: userName);
+                UserName: userName,
+                FileHash: SafeFileHash(e.FullPath),
+                DetectedFileType: FileTypeDetector.Detect(e.FullPath));
 
+            FlushPendingModify(e.OldFullPath);
+            FlushPendingModify(e.FullPath);
             _queue.Enqueue(item);
 
             // PII discovery on rename/move: NOT a blanket re-scan of every
@@ -488,6 +623,182 @@ public class FileActivityWatcher : BackgroundService
         {
             _logger.LogWarning(ex, "Failed to record a rename/move file event for {Path}.", e.FullPath);
         }
+    }
+
+    // --- "modify" event debounce (see the field comment above) ------------
+
+    private void DebounceModify(FileEventItem item)
+    {
+        var now = DateTime.UtcNow;
+        lock (_modifyDebounceLock)
+        {
+            if (!_modifyDebounceStopped)
+            {
+                if (_pendingModifies.TryGetValue(item.FilePath, out var pending))
+                {
+                    pending.Latest = item;
+                    pending.Timer!.Change(ModifyDueTime(pending.FirstSeenUtc, now), Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                var created = new PendingModify { Path = item.FilePath, FirstSeenUtc = now, Latest = item };
+                // Armed only once it's in the dictionary, so the callback
+                // always finds its own entry.
+                created.Timer = new Timer(OnModifyDebounceElapsed, created, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                _pendingModifies[item.FilePath] = created;
+                created.Timer.Change(ModifyDueTime(now, now), Timeout.InfiniteTimeSpan);
+                return;
+            }
+        }
+
+        // Stopped (service shutting down): nothing may be left pending, so
+        // a late notification is queued directly.
+        EmitSettled(item with { FileHash = SafeFileHash(item.FilePath), DetectedFileType = FileTypeDetector.Detect(item.FilePath) });
+    }
+
+    // A failed create-time hash is worth one more attempt only if the file
+    // is still there and hashing could succeed at all (enabled, not already
+    // over the limit) -- i.e. it was most likely just still being written.
+    private bool IsWorthRetryingAtSettle(FileEventItem create)
+    {
+        var limit = _options.CurrentValue.FileHashMaxFileSizeBytes;
+        return limit > 0 && (create.FileSizeBytes ?? 0) <= limit && File.Exists(create.FilePath);
+    }
+
+    // Holds a create until its burst settles. False once stopped (the caller
+    // then queues it straight away, with the null hash it has).
+    private bool TryDeferCreate(FileEventItem create)
+    {
+        var now = DateTime.UtcNow;
+        lock (_modifyDebounceLock)
+        {
+            if (_modifyDebounceStopped)
+            {
+                return false;
+            }
+
+            // Any earlier entry for this path was flushed just before.
+            var entry = new PendingModify { Path = create.FilePath, FirstSeenUtc = now, DeferredCreate = create };
+            entry.Timer = new Timer(OnModifyDebounceElapsed, entry, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _pendingModifies[create.FilePath] = entry;
+            entry.Timer.Change(ModifyDueTime(now, now), Timeout.InfiniteTimeSpan);
+            return true;
+        }
+    }
+
+    private TimeSpan ModifyDueTime(DateTime firstSeenUtc, DateTime now)
+    {
+        var untilMaxWait = firstSeenUtc + ModifyDebounceMaxWait - now;
+        var due = untilMaxWait < ModifyDebounceWindow ? untilMaxWait : ModifyDebounceWindow;
+        return due < TimeSpan.Zero ? TimeSpan.Zero : due;
+    }
+
+    // Timer callback (ThreadPool thread). Emits only if its own entry is
+    // still the pending one -- a flush may already have emitted it, and a
+    // newer burst for the same path may have taken the slot since.
+    private void OnModifyDebounceElapsed(object? state)
+    {
+        var pending = (PendingModify)state!;
+        lock (_modifyDebounceLock)
+        {
+            if (!_pendingModifies.TryGetValue(pending.Path, out var current) || !ReferenceEquals(current, pending))
+            {
+                return;
+            }
+            _pendingModifies.Remove(pending.Path);
+            pending.Timer!.Dispose();
+        }
+
+        EmitPending(pending);
+    }
+
+    // Emits a path's pending modify now, ahead of another event for the
+    // same path, so the queue keeps that path's events in order.
+    private void FlushPendingModify(string path)
+    {
+        PendingModify? pending;
+        lock (_modifyDebounceLock)
+        {
+            if (!_pendingModifies.Remove(path, out pending))
+            {
+                return;
+            }
+            pending.Timer!.Dispose();
+        }
+
+        EmitPending(pending);
+    }
+
+    // Service stop / dispose: disposes every pending timer and queues what
+    // they were holding (already-captured metadata, no file access), so a
+    // save shortly before shutdown is still recorded. Idempotent.
+    private void StopModifyDebounce()
+    {
+        List<PendingModify> pending;
+        lock (_modifyDebounceLock)
+        {
+            _modifyDebounceStopped = true;
+            pending = _pendingModifies.Values.ToList();
+            foreach (var p in pending)
+            {
+                p.Timer!.Dispose();
+            }
+            _pendingModifies.Clear();
+        }
+
+        foreach (var p in pending)
+        {
+            EmitPending(p);
+        }
+    }
+
+    // Queues a settled entry: the deferred create (if any), then the modify
+    // (if any). ONE hash of the file as it is now (null if it's gone, e.g. a
+    // delete flushed this out), however many notifications the burst had,
+    // shared by both. A deferred create's size is re-read alongside it, so
+    // size and hash describe the same moment.
+    private void EmitPending(PendingModify pending)
+    {
+        var hash = SafeFileHash(pending.Path);
+        var type = FileTypeDetector.Detect(pending.Path);
+        if (pending.DeferredCreate is { } create)
+        {
+            EmitSettled(create with { FileHash = hash, DetectedFileType = type, FileSizeBytes = TryGetFileSize(pending.Path) ?? create.FileSizeBytes });
+        }
+        if (pending.Latest is { } modify)
+        {
+            EmitSettled(modify with { FileHash = hash, DetectedFileType = type });
+        }
+    }
+
+    // Never throws: this also runs on a Timer callback, where an escaping
+    // exception would take down the process.
+    private void EmitSettled(FileEventItem item)
+    {
+        try
+        {
+            _queue.Enqueue(item);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to record a {EventType} file event for {Path}.", item.EventType, item.FilePath);
+            return;
+        }
+
+        try
+        {
+            DebouncedEventEmitted?.Invoke(item);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Debounced-event callback threw for {Path}.", item.FilePath);
+        }
+    }
+
+    public override void Dispose()
+    {
+        StopModifyDebounce();
+        base.Dispose();
     }
 
     // --- PII / sensitive-data discovery scan hook -----------------------
@@ -608,11 +919,16 @@ public class FileActivityWatcher : BackgroundService
                 return;
             }
 
-            if (size > opts.PiiScanMaxFileSizeBytes)
+            // Documents (DOCX/XLSX/PDF) have their own, larger cap: their
+            // text is a fraction of their size, and extraction is bounded
+            // separately (TextExtractionLimits). Plain text keeps its cap.
+            var isDocument = DocumentTextExtractors.IsDocument(extension);
+            var sizeCap = isDocument ? opts.PiiDocumentMaxFileSizeBytes : opts.PiiScanMaxFileSizeBytes;
+            if (size > sizeCap)
             {
                 _logger.LogInformation(
                     "[PII] Skipped {Path}: size {Size} bytes exceeds the {Cap} byte cap.",
-                    path, size, opts.PiiScanMaxFileSizeBytes);
+                    path, size, sizeCap);
                 return;
             }
 
@@ -620,17 +936,42 @@ public class FileActivityWatcher : BackgroundService
             // one and only place file content is read for discovery, and
             // it only executes once every gate above has passed.
             string text;
-            try
+            string contentSource;
+            if (isDocument)
             {
-                text = File.ReadAllText(path);
+                // Extract the document's text for the same detector. Any
+                // failure (encrypted, malformed, hostile, oversized) just
+                // means no scan: the file event is already recorded.
+                var extraction = DocumentTextExtractors.Extract(path, extension!);
+                if (extraction.Status != TextExtractionStatus.Extracted)
+                {
+                    _logger.LogInformation("[PII] Could not extract text from {Path} ({Status}): {Reason}. Not scanned.",
+                        path, extraction.Status, extraction.Reason);
+                    return;
+                }
+                if (extraction.Truncated)
+                {
+                    _logger.LogInformation("[PII] {Path}: text extraction stopped at a limit; scanning the first {Chars} characters.",
+                        path, extraction.Text.Length);
+                }
+                text = extraction.Text;
+                contentSource = DocumentTextExtractors.SourceFor(extension)!;
             }
-            catch (Exception ex)
+            else
             {
-                // Locked/transient -- common for a file mid-write when
-                // "modify" fires. Not scanned this pass; a subsequent
-                // modify event (if any) gets another chance.
-                _logger.LogDebug(ex, "[PII] Could not read {Path} for scanning (likely still open by the writer).", path);
-                return;
+                try
+                {
+                    text = File.ReadAllText(path);
+                }
+                catch (Exception ex)
+                {
+                    // Locked/transient -- common for a file mid-write when
+                    // "modify" fires. Not scanned this pass; a subsequent
+                    // modify event (if any) gets another chance.
+                    _logger.LogDebug(ex, "[PII] Could not read {Path} for scanning (likely still open by the writer).", path);
+                    return;
+                }
+                contentSource = "text";
             }
 
             // De-dupe check (see field doc comment above) -- must happen
@@ -638,7 +979,7 @@ public class FileActivityWatcher : BackgroundService
             // BEFORE running the detector, so a confirmed duplicate skips
             // the (admittedly cheap) Scan() call too, not just the
             // reporting step.
-            var contentHash = ComputeContentHash(text);
+            var contentHash = ComputePiiScanFingerprint(text);
             lock (_piiDedupeLock)
             {
                 if (_recentPiiScans.TryGetValue(path, out var last)
@@ -674,7 +1015,8 @@ public class FileActivityWatcher : BackgroundService
                     extension,
                     locationType,
                     piiPolicy.Id,
-                    DateTimeOffset.UtcNow.ToString("O"));
+                    DateTimeOffset.UtcNow.ToString("O"),
+                    ContentSource: contentSource);
 
                 _piiScanQueue.Enqueue(item);
             }
@@ -960,6 +1302,11 @@ public class FileActivityWatcher : BackgroundService
             }
             _pendingPiiScanTimers.Clear();
         }
+
+        // Unlike a pending scan, a pending modify IS a recorded event (its
+        // metadata is already captured), so it's queued rather than dropped.
+        // After the watchers above are disposed, so nothing new arrives.
+        StopModifyDebounce();
     }
 
     private SecurityIdentifier? ResolveSid(string user)

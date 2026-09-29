@@ -29,7 +29,11 @@ public record PiiScanEventItem(
     // sources could in principle do the same but currently don't (see
     // migration 0013's note on policy_id being reserved/unused there).
     [property: JsonPropertyName("policy_id")] string PolicyId,
-    [property: JsonPropertyName("occurred_at")] string OccurredAt);
+    [property: JsonPropertyName("occurred_at")] string OccurredAt,
+    // Where the scanned text came from: "text" (read as-is) or the document
+    // extractor -- "docx", "xlsx", "pdf" (migration 0030). Trailing and
+    // optional so detections queued by an older agent still deserialize.
+    [property: JsonPropertyName("content_source")] string? ContentSource = null);
 
 public record PiiScanEventBatchRequest(
     [property: JsonPropertyName("events")] List<PiiScanEventItem> Events);
