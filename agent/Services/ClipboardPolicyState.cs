@@ -1,0 +1,77 @@
+using EndpointDlp.Agent.Models;
+
+namespace EndpointDlp.Agent.Services;
+
+// The two clipboard policy switches, resolved together into one immutable
+// value so a reader can never observe monitor_clipboard from one policy
+// set and block_sensitive_clipboard from the next.
+//
+// block_sensitive_clipboard depends on monitoring: a paste can only be
+// suppressed for clipboard content that monitoring has already scanned
+// and found sensitive (see ClipboardSensitivityTracker). Same rule as
+// fix/clipboard-monitoring-gate: blocking enabled on its own turns
+// monitoring on too (MonitoringActive), rather than letting an admin
+// enable blocking, see it synced, and have it never block anything.
+// MonitoringImpliedByBlocking lets PolicyWorker say so in the log instead
+// of doing it silently.
+public sealed record ClipboardPolicySnapshot(bool MonitorClipboardPolicy, bool BlockSensitiveClipboardPolicy)
+{
+    public const string MonitorClipboardType = "monitor_clipboard";
+    public const string BlockSensitiveClipboardType = "block_sensitive_clipboard";
+
+    // Off by default: nothing clipboard-related runs until a policy asks.
+    public static readonly ClipboardPolicySnapshot Off = new(false, false);
+
+    // Whether clipboard content may be read and scanned at all.
+    public bool MonitoringActive => MonitorClipboardPolicy || BlockSensitiveClipboardPolicy;
+
+    // Whether paste interception (and so the keyboard hook) is needed.
+    public bool BlockingActive => BlockSensitiveClipboardPolicy;
+
+    public bool MonitoringImpliedByBlocking => BlockSensitiveClipboardPolicy && !MonitorClipboardPolicy;
+
+    // A type that is absent, or present but disabled, is off -- same
+    // "missing means off" rule PolicyWorker applies to every other type.
+    public static ClipboardPolicySnapshot FromPolicies(IEnumerable<PolicyItem> policies)
+    {
+        var monitor = false;
+        var block = false;
+        foreach (var p in policies)
+        {
+            if (p.Type == MonitorClipboardType) monitor |= p.Enabled;
+            else if (p.Type == BlockSensitiveClipboardType) block |= p.Enabled;
+        }
+        return new ClipboardPolicySnapshot(monitor, block);
+    }
+}
+
+// The in-memory clipboard switch PolicyWorker sets and the clipboard
+// pipeline reads -- a DI singleton per host, never static, so two agent
+// hosts (or two tests) never share it. Same shape as
+// PhishingDetectionState: no OS action happens here, so nothing can fail.
+public class ClipboardPolicyState
+{
+    private ClipboardPolicySnapshot _current = ClipboardPolicySnapshot.Off;
+
+    public ClipboardPolicySnapshot Current => Volatile.Read(ref _current);
+
+    // Returns true when the effective value actually changed.
+    public bool Apply(ClipboardPolicySnapshot next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        var previous = Interlocked.Exchange(ref _current, next);
+        return previous != next;
+    }
+}
+
+// detect_screen_text: the only thing that allows screen capture and OCR.
+// Off by default; when off, no capture, OCR, PII scan or URL check runs.
+public class ScreenTextPolicyState
+{
+    public const string DetectScreenTextType = "detect_screen_text";
+
+    public volatile bool Enabled;
+
+    public static bool IsEnabledIn(IEnumerable<PolicyItem> policies) =>
+        policies.Any(p => p.Type == DetectScreenTextType && p.Enabled);
+}

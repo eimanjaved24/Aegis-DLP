@@ -97,6 +97,8 @@ builder.Services.AddHostedService<RemoteCommandWorker>();
 builder.Services.AddSingleton<IPrintEnforcer, WindowsPrintEnforcer>();
 builder.Services.AddSingleton<PrintEventQueue>();
 builder.Services.AddSingleton<PhishingDetectionState>();
+builder.Services.AddSingleton<ClipboardPolicyState>();
+builder.Services.AddSingleton<ScreenTextPolicyState>();
 builder.Services.AddSingleton<PhishingBlocklistFeed>();
 builder.Services.AddSingleton<PhishingUrlEventQueue>();
 builder.Services.AddHostedService<Worker>();

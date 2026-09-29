@@ -28,6 +28,8 @@ public class PolicyWorker : BackgroundService
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly IPrintEnforcer _printEnforcer;
     private readonly PhishingDetectionState _phishingDetectionState;
+    private readonly ClipboardPolicyState _clipboardPolicyState;
+    private readonly ScreenTextPolicyState _screenTextPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -39,6 +41,8 @@ public class PolicyWorker : BackgroundService
         IFileCopyEnforcer fileCopyEnforcer,
         IPrintEnforcer printEnforcer,
         PhishingDetectionState phishingDetectionState,
+        ClipboardPolicyState clipboardPolicyState,
+        ScreenTextPolicyState screenTextPolicyState,
         IOptionsMonitor<AgentOptions> options)
     {
         _logger = logger;
@@ -49,6 +53,8 @@ public class PolicyWorker : BackgroundService
         _fileCopyEnforcer = fileCopyEnforcer;
         _printEnforcer = printEnforcer;
         _phishingDetectionState = phishingDetectionState;
+        _clipboardPolicyState = clipboardPolicyState;
+        _screenTextPolicyState = screenTextPolicyState;
         _options = options;
     }
 
@@ -264,9 +270,32 @@ public class PolicyWorker : BackgroundService
         _phishingDetectionState.Enabled = shouldDetectPhishing;
         _logger.LogInformation("[POLICY] detect_phishing_url = {ShouldDetect}.", shouldDetectPhishing);
 
+        // Clipboard and screen-text switches: in-memory flags only, like
+        // detect_phishing_url above, so nothing here can fail. The
+        // clipboard/screen pipelines read them before touching the
+        // clipboard or the screen at all.
+        var clipboard = ClipboardPolicySnapshot.FromPolicies(policy.Policies);
+        _clipboardPolicyState.Apply(clipboard);
+        _logger.LogInformation(
+            "[POLICY] monitor_clipboard = {Monitor}, block_sensitive_clipboard = {Block} (clipboard monitoring active = {Active}).",
+            clipboard.MonitorClipboardPolicy, clipboard.BlockSensitiveClipboardPolicy, clipboard.MonitoringActive);
+        if (clipboard.MonitoringImpliedByBlocking)
+        {
+            _logger.LogWarning(
+                "[POLICY] block_sensitive_clipboard is enabled without monitor_clipboard -- clipboard monitoring is turned on anyway, " +
+                "because paste blocking can only act on clipboard content monitoring has scanned.");
+        }
+
+        var detectScreenText = ScreenTextPolicyState.IsEnabledIn(policy.Policies);
+        _screenTextPolicyState.Enabled = detectScreenText;
+        _logger.LogInformation("[POLICY] detect_screen_text = {Enabled}.", detectScreenText);
+
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing" && item.Type != "detect_phishing_url")
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing" && item.Type != "detect_phishing_url"
+                && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
+                && item.Type != ClipboardPolicySnapshot.BlockSensitiveClipboardType
+                && item.Type != ScreenTextPolicyState.DetectScreenTextType)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",
