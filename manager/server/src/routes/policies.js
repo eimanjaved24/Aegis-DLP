@@ -10,7 +10,12 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Every policy type the manager accepts; must match the policies_type_check
 // constraint (latest restatement: migrations 0024/0025).
-const VALID_TYPES = new Set(['block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery', 'detect_phishing_url']);
+const VALID_TYPES = new Set([
+  'block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery', 'detect_phishing_url',
+  // Migration 0031. None of these carry config; block_sensitive_clipboard
+  // implies clipboard monitoring on the agent.
+  'monitor_clipboard', 'block_sensitive_clipboard', 'detect_screen_text',
+]);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);

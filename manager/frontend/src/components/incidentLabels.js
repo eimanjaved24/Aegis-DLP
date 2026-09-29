@@ -11,6 +11,7 @@ export const SOURCE_LABELS = {
   printing: 'Printing',
   browser_upload: 'Browser upload',
   phishing_url: 'Phishing URL',
+  screen_text: 'Screen text',
 };
 
 export const STATUS_LABELS = {

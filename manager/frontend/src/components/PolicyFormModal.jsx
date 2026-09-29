@@ -10,6 +10,9 @@ const POLICY_TYPES = [
   { value: 'block_printing', label: 'Block printing' },
   { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
   { value: 'detect_phishing_url', label: 'Detect phishing URLs (browser)' },
+  { value: 'monitor_clipboard', label: 'Monitor clipboard' },
+  { value: 'block_sensitive_clipboard', label: 'Block pasting sensitive clipboard data (best effort; also turns on clipboard monitoring)' },
+  { value: 'detect_screen_text', label: 'Detect sensitive data / phishing URLs on screen (OCR)' },
 ];
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express

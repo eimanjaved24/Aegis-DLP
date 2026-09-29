@@ -4,6 +4,13 @@ const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
+const {
+  MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
+  validateClipboardEventItem,
+  validateScreenTextEventItem,
+  toClipboardRow,
+  toScreenTextRow,
+} = require('../lib/textFindingEvents');
 
 const router = express.Router();
 
@@ -897,6 +904,67 @@ router.post('/phishing-url-events', async (req, res) => {
 
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
+
+// Shared batch-ingest body for the two text-finding sources below. Same
+// shape as every other event route: authenticate, validate the whole batch
+// first (all-or-nothing), insert, return the count.
+async function ingestTextFindingBatch(req, res, { table, validate, toRow }) {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_TEXT_FINDING_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_TEXT_FINDING_EVENTS_PER_BATCH} per batch` });
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validate(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => toRow(endpoint.id, item));
+  const { error } = await supabase.from(table).insert(rows);
+  if (error) {
+    console.error(`[${table}] batch insert failed:`, error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  return res.status(200).json({ ok: true, inserted: rows.length });
+}
+
+// POST /api/agents/clipboard-events
+// Requires "Authorization: Bearer <token>". Clipboard findings (migration
+// 0031): a sensitive or flagged-URL copy, or a paste of content already
+// found sensitive (paste / paste_blocked). Only detector output reaches
+// this route -- masked PII values and URL hosts, never clipboard text.
+// Every row is converted to an incident + alert by
+// incidentize_clipboard_event.
+router.post('/clipboard-events', (req, res) =>
+  ingestTextFindingBatch(req, res, {
+    table: 'clipboard_events',
+    validate: validateClipboardEventItem,
+    toRow: toClipboardRow,
+  }));
+
+// POST /api/agents/screen-text-events
+// Requires "Authorization: Bearer <token>". Findings from OCR of the
+// foreground window (migration 0031). Same privacy rule as above: masked
+// PII values and URL hosts only, never OCR text or screenshots. Every row
+// is converted by incidentize_screen_text_event.
+router.post('/screen-text-events', (req, res) =>
+  ingestTextFindingBatch(req, res, {
+    table: 'screen_text_events',
+    validate: validateScreenTextEventItem,
+    toRow: toScreenTextRow,
+  }));
 
 const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
 
