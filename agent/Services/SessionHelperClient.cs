@@ -69,7 +69,8 @@ public sealed class SessionHelperClient : ISessionHelperChannel
         int expectedServerSessionId,
         Func<ISessionHelperChannel, IHelperSensors> createSensors,
         CancellationToken ct,
-        TimeSpan? connectTimeout = null)
+        TimeSpan? connectTimeout = null,
+        Task? sessionEnding = null)
     {
         if (!SessionHelperPipe.IsValidPipeName(pipeName))
         {
@@ -100,9 +101,27 @@ public sealed class SessionHelperClient : ISessionHelperChannel
             using var self = Process.GetCurrentProcess();
             await client.SendAsync(new HelperHello(Environment.ProcessId, self.SessionId), ct);
 
+            Task<HelperMessage?>? pendingRead = null;
             while (!ct.IsCancellationRequested)
             {
-                var message = await SessionHelperProtocol.ReadAsync(pipe, SessionHelperProtocol.Direction.ServiceToHelper, ct);
+                pendingRead ??= SessionHelperProtocol.ReadAsync(pipe, SessionHelperProtocol.Direction.ServiceToHelper, ct);
+                if (sessionEnding is not null && !pendingRead.IsCompleted
+                    && await Task.WhenAny(pendingRead, sessionEnding) != pendingRead)
+                {
+                    // Say why before going, so the service doesn't take this
+                    // exit for a crash and relaunch into a closing session.
+                    try
+                    {
+                        await client.SendAsync(new SessionEnding(), ct);
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+                    {
+                    }
+                    return SessionHelperExitCodes.Normal;
+                }
+
+                var message = await pendingRead;
+                pendingRead = null;
                 switch (message)
                 {
                     case null:
@@ -150,8 +169,12 @@ public static class SessionHelperHost
             }
         }
 
+        // Without the window the helper still runs; it just can't tell the
+        // service that a logoff (rather than a crash) ended it.
+        using var window = HelperMessageWindow.TryCreate(out _);
         return SessionHelperClient
-            .RunAsync(pipeName, expectedServerSessionId: 0, createSensors ?? (_ => new InactiveHelperSensors()), CancellationToken.None)
+            .RunAsync(pipeName, expectedServerSessionId: 0, createSensors ?? (_ => new InactiveHelperSensors()), CancellationToken.None,
+                sessionEnding: window?.SessionEnding)
             .GetAwaiter().GetResult();
     }
 }

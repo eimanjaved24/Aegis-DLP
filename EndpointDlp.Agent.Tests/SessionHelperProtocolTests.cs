@@ -39,6 +39,7 @@ public class SessionHelperProtocolTests
         new object[] { new PasteAttempted(9, "slack.exe", true) },
         new object[] { new ScreenTextCaptured("text", false, "excel.exe") },
         new object[] { new HelperStatus(true, false, false, "hook failed") },
+        new object[] { new SessionEnding() },
     };
 
     public static IEnumerable<object[]> ServiceMessages() => new[]
@@ -128,6 +129,7 @@ public class SessionHelperProtocolTests
     [InlineData("""{"v":1,"type":"clipboard_changed","body":{"sequence":1,"kind":"files","text_truncated":false,"files":[]}}""")]
     [InlineData("""{"v":1,"type":"clipboard_changed","body":{"sequence":1,"kind":"other","text":"x","text_truncated":false}}""")]
     [InlineData("""{"v":1,"type":"paste_attempted","body":{"sequence":1,"destination_process":"","intercepted":true}}""")]
+    [InlineData("""{"v":1,"type":"session_ending","body":{"reason":"x"}}""")]                  // carries nothing
     public async Task MalformedOrInvalidMessages_Throw(string json) =>
         await Assert.ThrowsAsync<SessionHelperProtocolException>(() => ReadJson(json, ToService));
 

@@ -49,6 +49,7 @@ public static class SessionHelperProtocol
         [PasteAttempted.TypeName] = typeof(PasteAttempted),
         [ScreenTextCaptured.TypeName] = typeof(ScreenTextCaptured),
         [HelperStatus.TypeName] = typeof(HelperStatus),
+        [SessionEnding.TypeName] = typeof(SessionEnding),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -304,6 +305,18 @@ public sealed record HelperStatus(bool ClipboardWatching, bool PasteHookInstalle
     public const string TypeName = "status";
     [JsonIgnore] public override string Type => TypeName;
     public override string? Validate() => SessionHelperProtocol.CheckText(Reason, SessionHelperProtocol.MaxReasonChars, "reason", false);
+}
+
+// Windows told the helper its session is ending (logoff or shutdown); the
+// helper is about to exit. Lets the service tell this exit apart from a
+// crash, so it doesn't relaunch a helper into a session that is closing.
+// The service treats it as a hint with a time limit, not a command -- see
+// SessionHelperSupervisor.SessionEndingGrace.
+public sealed record SessionEnding() : HelperMessage
+{
+    public const string TypeName = "session_ending";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() => null;
 }
 
 // --- service -> helper --------------------------------------------------

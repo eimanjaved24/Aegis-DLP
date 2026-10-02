@@ -51,6 +51,7 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
     private readonly TimeSpan _helloTimeout;
 
     private HelperPolicy _policy;
+    private bool _sessionEndingReported;
     private double _tokens = BurstMessages;
     private DateTime _lastRefill;
 
@@ -76,6 +77,9 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
     }
 
     public HelperPolicy CurrentPolicy => Volatile.Read(ref _policy);
+
+    // The helper said its session is ending (logoff/shutdown) before it went.
+    public bool SessionEndingReported => Volatile.Read(ref _sessionEndingReported);
 
     // Completes when the helper disconnects cleanly. Throws
     // SessionHelperProtocolException on any violation.
@@ -211,6 +215,14 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
 
             case HelperStatus status:
                 _handler.OnStatus(_session, status);
+                return Task.CompletedTask;
+
+            case SessionEnding:
+                if (!SessionEndingReported)
+                {
+                    Volatile.Write(ref _sessionEndingReported, true);
+                    _logger.LogInformation("[HELPER] Session {Session}: helper reports the session is ending.", _session.SessionId);
+                }
                 return Task.CompletedTask;
 
             default:

@@ -1,0 +1,206 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace EndpointDlp.Agent.Services;
+
+// The helper's hidden window and the thread that pumps its messages. Windows
+// announces a logoff/shutdown to a process by sending WM_QUERYENDSESSION /
+// WM_ENDSESSION to its top-level windows -- a windowless (or message-only,
+// HWND_MESSAGE) process isn't asked, and once user32 is loaded the console
+// CTRL_LOGOFF_EVENT isn't delivered either. So the helper keeps one hidden,
+// top-level, never-shown window whose only job here is to notice that.
+//
+// Never shown, never activated, no taskbar entry (WS_EX_TOOLWINDOW), never
+// reads anything.
+[SupportedOSPlatform("windows")]
+public sealed class HelperMessageWindow : IDisposable
+{
+    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly TaskCompletionSource _sessionEnding = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<IntPtr> _created = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Thread _thread;
+    private readonly WndProcDelegate _wndProc; // kept alive for as long as the window exists
+    private IntPtr _hwnd;
+
+    private HelperMessageWindow()
+    {
+        _wndProc = WndProc;
+        _thread = new Thread(Pump) { IsBackground = true, Name = "helper-window" };
+        _thread.SetApartmentState(ApartmentState.STA);
+    }
+
+    // Completes once when Windows says the session is ending.
+    public Task SessionEnding => _sessionEnding.Task;
+
+    internal IntPtr Handle => _hwnd;
+
+    // Null (with the reason) if the window can't be created; the helper then
+    // still works, it just can't announce a logoff.
+    public static HelperMessageWindow? TryCreate(out string? error)
+    {
+        var window = new HelperMessageWindow();
+        window._thread.Start();
+        try
+        {
+            if (!window._created.Task.Wait(StartTimeout))
+            {
+                error = "The helper window thread did not start in time.";
+                return null;
+            }
+            window._hwnd = window._created.Task.Result;
+            error = null;
+            return window;
+        }
+        catch (AggregateException ex) when (ex.InnerException is Win32Exception w)
+        {
+            error = $"Could not create the helper window (Win32 error {w.NativeErrorCode}).";
+            return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            PostMessageW(_hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+        }
+        _thread.Join(StopTimeout);
+    }
+
+    private void Pump()
+    {
+        var className = "AegisDlpSessionHelper." + Guid.NewGuid().ToString("N");
+        var wc = new WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc),
+            hInstance = GetModuleHandleW(null),
+            lpszClassName = className,
+        };
+        if (RegisterClassExW(ref wc) == 0)
+        {
+            _created.TrySetException(new Win32Exception(Marshal.GetLastWin32Error()));
+            return;
+        }
+
+        // Top-level (no parent) so it receives the end-session broadcast;
+        // no WS_VISIBLE, so it is never shown.
+        var hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, className, "", WS_POPUP, 0, 0, 0, 0,
+            IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        if (hwnd == IntPtr.Zero)
+        {
+            _created.TrySetException(new Win32Exception(Marshal.GetLastWin32Error()));
+            UnregisterClassW(className, wc.hInstance);
+            return;
+        }
+        _created.TrySetResult(hwnd);
+
+        while (GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessageW(ref msg);
+        }
+        UnregisterClassW(className, wc.hInstance);
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case WM_QUERYENDSESSION:
+                _sessionEnding.TrySetResult();
+                return new IntPtr(1); // never block the logoff
+            case WM_ENDSESSION:
+                if (wParam != IntPtr.Zero)
+                {
+                    _sessionEnding.TrySetResult();
+                }
+                return IntPtr.Zero;
+            case WM_CLOSE:
+                DestroyWindow(hwnd);
+                return IntPtr.Zero;
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return IntPtr.Zero;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    internal const uint WM_DESTROY = 0x0002;
+    internal const uint WM_CLOSE = 0x0010;
+    internal const uint WM_QUERYENDSESSION = 0x0011;
+    internal const uint WM_ENDSESSION = 0x0016;
+    private const uint WS_POPUP = 0x80000000;
+    private const uint WS_EX_TOOLWINDOW = 0x00000080;
+
+    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEXW
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool UnregisterClassW(string className, IntPtr hInstance);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessageW(out MSG msg, IntPtr hwnd, uint min, uint max);
+
+    [DllImport("user32.dll")]
+    private static extern bool TranslateMessage(ref MSG msg);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessageW(ref MSG msg);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string? moduleName);
+}

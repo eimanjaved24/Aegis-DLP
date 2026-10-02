@@ -456,6 +456,78 @@ public class SessionHelperIpcTests
     }
 
     [Fact]
+    public async Task Client_SessionEnding_SaysSoStopsSensorsAndExits()
+    {
+        var name = SessionHelperPipe.NewPipeName(CurrentSession);
+        using var server = SessionHelperPipe.CreateServer(name, CurrentUser);
+        var sensors = new RecordingSensors();
+        var ending = new TaskCompletionSource();
+        var run = SessionHelperClient.RunAsync(name, CurrentSession, _ => sensors, default, sessionEnding: ending.Task);
+
+        await server.WaitForConnectionAsync().WaitAsync(Wait);
+        await ReadFromHelper(server);
+        await Send(server, Everything);
+        await ReadFromHelper(server);
+
+        ending.SetResult(); // Windows: WM_QUERYENDSESSION
+        Assert.IsType<SessionEnding>(await ReadFromHelper(server));
+        Assert.Equal(SessionHelperExitCodes.Normal, await run.WaitAsync(Wait));
+        Assert.Null(await ReadFromHelper(server)); // then the pipe closes
+        Assert.Equal(HelperPolicy.AllOff, sensors.Applied.Last());
+    }
+
+    [Fact]
+    public async Task Connection_RecordsSessionEnding()
+    {
+        var (server, client) = await PipePair();
+        using (server)
+        using (client)
+        {
+            var handler = new RecordingHandler();
+            var connection = Connection(server, handler, ClipboardOnly);
+            var run = connection.RunAsync(default);
+
+            await Send(client, new HelperHello(4242, 2));
+            await ReadFromService(client);
+            Assert.False(connection.SessionEndingReported);
+
+            await Send(client, new SessionEnding());
+            client.Dispose();
+            await run.WaitAsync(Wait);
+            Assert.True(connection.SessionEndingReported);
+        }
+    }
+
+    [Fact]
+    public void HelperWindow_ReportsTheSessionEnding()
+    {
+        using var window = HelperMessageWindow.TryCreate(out var error);
+        Assert.True(window is not null, error);
+        Assert.False(window!.SessionEnding.IsCompleted);
+
+        // WM_ENDSESSION with wParam=FALSE means the logoff was cancelled.
+        HelperMessageWindow.SendMessageW(window.Handle, HelperMessageWindow.WM_ENDSESSION, IntPtr.Zero, IntPtr.Zero);
+        Assert.False(window.SessionEnding.IsCompleted);
+
+        const long ENDSESSION_LOGOFF = 0x80000000;
+        var answer = HelperMessageWindow.SendMessageW(window.Handle, HelperMessageWindow.WM_QUERYENDSESSION, IntPtr.Zero, new IntPtr(ENDSESSION_LOGOFF));
+        Assert.Equal(new IntPtr(1), answer); // never blocks the logoff
+        Assert.True(window.SessionEnding.IsCompleted);
+    }
+
+    [Fact]
+    public void HelperWindow_DisposesCleanly()
+    {
+        var window = HelperMessageWindow.TryCreate(out _)!;
+        var handle = window.Handle;
+        window.Dispose();
+        Assert.False(IsWindow(handle));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hwnd);
+
+    [Fact]
     public async Task Client_BadArgumentsAndMissingPipe()
     {
         Assert.Equal(SessionHelperExitCodes.BadArguments,
@@ -525,6 +597,7 @@ public class SessionHelperIpcTests
         public RecordingSensors Sensors { get; } = new();
         public Fake? Last { get; private set; }
         public bool FailLaunch { get; set; }
+        public TaskCompletionSource SessionEnding { get; } = new();
 
         public SecurityIdentifier? GetSessionUserSid(int sessionId, out string? error)
         {
@@ -537,7 +610,7 @@ public class SessionHelperIpcTests
             error = FailLaunch ? "simulated failure" : null;
             if (FailLaunch) return null;
             var cts = new CancellationTokenSource();
-            var run = SessionHelperClient.RunAsync(pipeName, CurrentSession, _ => Sensors, cts.Token);
+            var run = SessionHelperClient.RunAsync(pipeName, CurrentSession, _ => Sensors, cts.Token, sessionEnding: SessionEnding.Task);
             return Last = new Fake(ReportedProcessId, run, cts);
         }
 
@@ -623,5 +696,20 @@ public class SessionHelperIpcTests
         launcher.Last!.Terminate(); // helper process dies
         await instance.Completion.WaitAsync(Wait);
         Assert.True(handler.Disconnected.Task.IsCompleted);
+        Assert.False(instance.SessionEndingReported); // a crash, as far as the service knows
+    }
+
+    [Fact]
+    public async Task Instance_HelperExitsForSessionEnd_ReportsIt()
+    {
+        var launcher = new InProcessLauncher();
+        var handler = new RecordingHandler();
+        var instance = PipeHelperInstance.Start(ThisSession, ClipboardOnly, launcher, handler, NullLogger.Instance);
+        await Eventually(() => handler.Statuses.Count == 1);
+
+        launcher.SessionEnding.SetResult();
+        await instance.Completion.WaitAsync(Wait);
+        Assert.True(instance.SessionEndingReported);
+        Assert.Equal(SessionHelperExitCodes.Normal, await launcher.Last!.Run.WaitAsync(Wait));
     }
 }

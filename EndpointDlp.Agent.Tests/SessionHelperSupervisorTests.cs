@@ -37,6 +37,14 @@ public class SessionHelperSupervisorTests
         public List<HelperPolicy> Updates { get; } = new();
         public bool Stopped { get; private set; }
         public bool FailUpdates { get; set; }
+        public bool SessionEndingReported { get; set; }
+
+        // The helper noticed its session ending, said so, and exited.
+        public void ExitForSessionEnd()
+        {
+            SessionEndingReported = true;
+            Done.SetResult();
+        }
 
         public Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct)
         {
@@ -230,6 +238,174 @@ public class SessionHelperSupervisorTests
         h.Now += TimeSpan.FromSeconds(1);
         await h.Tick();
         Assert.Equal(3, h.Factory.Started.Count);
+    }
+
+    [Fact]
+    public async Task UnexpectedExit_WhileSessionStaysActive_IsRestarted()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].Done.SetResult(); // killed / crashed, no session_ending
+        await h.Tick();
+        h.Now += SessionHelperSupervisor.MinBackoff;
+        await h.Tick();
+
+        Assert.Equal(2, h.Factory.Started.Count);
+        Assert.Equal(Alice, h.Factory.Started[1].Session);
+        Assert.Equal(new[] { 2 }, h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task IntentionalStop_PolicyOff_IsNotRestarted()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Clipboard.Apply(ClipboardPolicySnapshot.Off);
+        for (var i = 0; i < 5; i++)
+        {
+            await h.Tick();
+            h.Now += SessionHelperSupervisor.MaxBackoff;
+        }
+
+        Assert.True(Assert.Single(h.Factory.Started).Stopped);
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task IntentionalStop_ServiceShutdown_IsNotRestarted()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        await h.Supervisor.StopAllAsync("agent stopping");
+
+        Assert.True(Assert.Single(h.Factory.Started).Stopped);
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    // The installed-service logoff: the helper exits (having said why) while
+    // Windows still lists the session as active for a few seconds.
+    [Fact]
+    public async Task SessionEnding_NoRestartIntoTheClosingSession()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].ExitForSessionEnd();
+        for (var i = 0; i < 6; i++) // 30 s with the session still listed
+        {
+            await h.Tick();
+            h.Now += TimeSpan.FromSeconds(5);
+        }
+
+        Assert.Single(h.Factory.Started);
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task SessionEnding_ThenLogoffAndNewLogon_OnlyTheNewSessionGetsAHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].ExitForSessionEnd();
+        await h.Tick();
+        h.Now += TimeSpan.FromSeconds(5);
+        h.Sessions.Active.Clear();                 // logoff finished
+        await h.Tick();
+        var aliceAgain = new InteractiveSessionInfo(4, "CORP\\alice");
+        h.Sessions.Active.Add(aliceAgain);         // logged back on: new session id
+        await h.Tick();
+
+        Assert.Equal(2, h.Factory.Started.Count);
+        Assert.Equal(aliceAgain, h.Factory.Started[1].Session);
+        Assert.Equal(new[] { 4 }, h.Supervisor.RunningSessions); // nothing left for session 2
+    }
+
+    [Fact]
+    public async Task SessionEnding_ButSessionStillActiveAfterGrace_IsRestarted()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].ExitForSessionEnd(); // claimed, but the session never ends
+        await h.Tick();
+        h.Now += SessionHelperSupervisor.SessionEndingGrace - TimeSpan.FromSeconds(1);
+        await h.Tick();
+        Assert.Single(h.Factory.Started);
+
+        h.Now += TimeSpan.FromSeconds(1);
+        await h.Tick();
+        Assert.Equal(2, h.Factory.Started.Count);
+        Assert.Equal(new[] { 2 }, h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task SessionEnding_ThenAnotherUserGetsTheSameSessionId_StartsImmediately()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].ExitForSessionEnd();
+        await h.Tick();
+        var mallory = new InteractiveSessionInfo(2, "CORP\\mallory");
+        h.Sessions.Active[0] = mallory;
+        await h.Tick();
+
+        Assert.Equal(mallory, h.Factory.Started[1].Session);
+    }
+
+    [Fact]
+    public async Task SessionEnding_ReportIsForgottenWhenPolicyGoesOff()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+        h.Factory.Started[0].ExitForSessionEnd();
+        await h.Tick();
+
+        h.Clipboard.Apply(ClipboardPolicySnapshot.Off);
+        await h.Tick();
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        Assert.Equal(2, h.Factory.Started.Count);
+    }
+
+    [Fact]
+    public async Task SessionSwitch_LeavesNoStaleHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        // Fast user switch: alice's session disconnects, bob's becomes active.
+        h.Sessions.Active.Clear();
+        h.Sessions.Active.Add(Bob);
+        await h.Tick();
+        await h.Tick();
+
+        Assert.True(h.Factory.Started[0].Stopped);
+        Assert.Equal(Bob, h.Factory.Started[1].Session);
+        Assert.Equal(new[] { 3 }, h.Supervisor.RunningSessions);
     }
 
     [Fact]

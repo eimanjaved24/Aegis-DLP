@@ -169,6 +169,7 @@ public sealed class PipeHelperInstance : IHelperInstance
 
     private HelperPolicy _policy;
     private SessionHelperConnection? _connection;
+    private bool _sessionEndingReported;
 
     private PipeHelperInstance(
         InteractiveSessionInfo session, HelperPolicy policy, ISessionHelperProcessLauncher launcher,
@@ -194,6 +195,7 @@ public sealed class PipeHelperInstance : IHelperInstance
     public InteractiveSessionInfo Session { get; }
     public Task Completion { get; private set; }
     public HelperPolicy Policy => Volatile.Read(ref _policy);
+    public bool SessionEndingReported => Volatile.Read(ref _sessionEndingReported);
 
     public async Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct)
     {
@@ -229,6 +231,7 @@ public sealed class PipeHelperInstance : IHelperInstance
     {
         NamedPipeServerStream? server = null;
         ILaunchedHelperProcess? process = null;
+        SessionHelperConnection? connection = null;
         var sessionId = Session.SessionId;
         try
         {
@@ -273,7 +276,7 @@ public sealed class PipeHelperInstance : IHelperInstance
                 return;
             }
 
-            var connection = new SessionHelperConnection(server, Session, process.ProcessId, Policy, _handler, _logger);
+            connection = new SessionHelperConnection(server, Session, process.ProcessId, Policy, _handler, _logger);
             Volatile.Write(ref _connection, connection);
             _logger.LogInformation("[HELPER] Session {Session}: helper connected (pid {Pid}).", sessionId, process.ProcessId);
             await connection.RunAsync(_cts.Token);
@@ -297,6 +300,12 @@ public sealed class PipeHelperInstance : IHelperInstance
         }
         finally
         {
+            // Set before Completion finishes, so the supervisor sees it when
+            // it notices the helper has ended.
+            if (connection?.SessionEndingReported == true)
+            {
+                Volatile.Write(ref _sessionEndingReported, true);
+            }
             Volatile.Write(ref _connection, null);
             server?.Dispose();
             if (process is not null)

@@ -14,6 +14,10 @@ public interface IHelperInstance
 
     HelperPolicy Policy { get; }
 
+    // The helper reported that its session is ending (logoff/shutdown)
+    // before it went. Meaningful once Completion has finished.
+    bool SessionEndingReported { get; }
+
     Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct);
 
     // Asks the helper to shut down, then terminates it if it doesn't.
@@ -45,6 +49,14 @@ public interface IInteractiveSessionSource
 //     go with it -- nothing stale can remain).
 //   * Helper failure: restarted with exponential backoff, so a helper that
 //     crashes on start can't spin.
+//   * Session ending: Windows keeps listing a session as active for a few
+//     seconds while it logs off, after its helper has already gone. A helper
+//     that reported session_ending before exiting is not restarted while
+//     that session (same user) is still listed, for at most
+//     SessionEndingGrace. Past that, a session that is somehow still active
+//     gets its helper back -- a helper (or anything that took it over) can't
+//     use the message to keep monitoring off for longer than the restart
+//     backoff already allows.
 //   * Service stop: every helper is stopped.
 // Polls rather than subscribing to SERVICE_CONTROL_SESSIONCHANGE: the
 // generic host's WindowsServiceLifetime doesn't surface session-change
@@ -58,6 +70,11 @@ public sealed class SessionHelperSupervisor : BackgroundService
     // worked; its next restart starts from MinBackoff again.
     public static readonly TimeSpan HealthyRunTime = TimeSpan.FromMinutes(1);
 
+    // How long a session whose helper reported session_ending is left
+    // without one while it is still listed as active. A real logoff drops it
+    // from the list well within this.
+    public static readonly TimeSpan SessionEndingGrace = TimeSpan.FromSeconds(60);
+
     private readonly ClipboardPolicyState _clipboardPolicy;
     private readonly ScreenTextPolicyState _screenPolicy;
     private readonly IInteractiveSessionSource _sessions;
@@ -67,6 +84,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     private readonly Dictionary<int, (IHelperInstance Instance, DateTime StartedAt)> _running = new();
     private readonly Dictionary<int, (int Failures, DateTime NextAttempt)> _backoff = new();
+    private readonly Dictionary<int, (string? UserName, DateTime Until)> _ending = new();
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -149,6 +167,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
                 await StopAllAsync("no clipboard or screen-text policy is enabled");
             }
             _backoff.Clear();
+            _ending.Clear();
             return;
         }
 
@@ -170,6 +189,13 @@ public sealed class SessionHelperSupervisor : BackgroundService
             if (instance.Completion.IsCompleted)
             {
                 _running.Remove(sessionId);
+                if (instance.SessionEndingReported)
+                {
+                    _ending[sessionId] = (instance.Session.UserName, now + SessionEndingGrace);
+                    _backoff.Remove(sessionId);
+                    _logger.LogInformation("[HELPER] Session {Session}: helper exited because the session is ending; not restarting it.", sessionId);
+                    continue;
+                }
                 var healthy = now - startedAt >= HealthyRunTime;
                 var failures = healthy ? 1 : (_backoff.TryGetValue(sessionId, out var b) ? b.Failures + 1 : 1);
                 var delay = BackoffFor(failures);
@@ -202,6 +228,20 @@ public sealed class SessionHelperSupervisor : BackgroundService
             {
                 continue;
             }
+            if (_ending.TryGetValue(sessionId, out var ending))
+            {
+                if (ending.UserName == session.UserName && now < ending.Until)
+                {
+                    continue;
+                }
+                _ending.Remove(sessionId);
+                if (ending.UserName == session.UserName)
+                {
+                    _logger.LogWarning(
+                        "[HELPER] Session {Session}: helper reported the session was ending, but it is still active after {Grace}; restarting the helper.",
+                        sessionId, SessionEndingGrace);
+                }
+            }
 
             _logger.LogInformation("[HELPER] Session {Session}: starting helper.", sessionId);
             _running[sessionId] = (_factory.Start(session, policy), now);
@@ -210,6 +250,10 @@ public sealed class SessionHelperSupervisor : BackgroundService
         foreach (var stale in _backoff.Keys.Where(id => !active.ContainsKey(id)).ToList())
         {
             _backoff.Remove(stale);
+        }
+        foreach (var gone in _ending.Keys.Where(id => !active.ContainsKey(id)).ToList())
+        {
+            _ending.Remove(gone); // the session has actually closed
         }
     }
 
