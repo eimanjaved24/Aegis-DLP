@@ -92,6 +92,31 @@ public class ClipboardPolicyStateTests
     }
 
     [Fact]
+    public void BlockingGeneration_ChangesOnlyWhenBlockingTurnsOnOrOff()
+    {
+        var s = new ClipboardPolicyState();
+        Assert.False(s.BlockingActive(out var g0));
+
+        s.Apply(new ClipboardPolicySnapshot(true, false));   // monitoring only
+        Assert.False(s.BlockingActive(out var g1));
+        Assert.Equal(g0, g1);
+
+        s.Apply(new ClipboardPolicySnapshot(true, true));    // blocking on
+        Assert.True(s.BlockingActive(out var g2));
+        Assert.NotEqual(g1, g2);
+
+        s.Apply(new ClipboardPolicySnapshot(false, true));   // monitor flag changes, blocking stays on
+        s.Apply(new ClipboardPolicySnapshot(false, true));   // same again
+        Assert.True(s.BlockingActive(out var g3));
+        Assert.Equal(g2, g3);
+
+        s.Apply(ClipboardPolicySnapshot.Off);                // off...
+        s.Apply(new ClipboardPolicySnapshot(true, true));    // ...and on: a new period
+        Assert.True(s.BlockingActive(out var g4));
+        Assert.NotEqual(g3, g4);
+    }
+
+    [Fact]
     public void ScreenText_OnlyEnabledByItsOwnEnabledPolicy()
     {
         Assert.False(ScreenTextPolicyState.IsEnabledIn(Array.Empty<PolicyItem>()));

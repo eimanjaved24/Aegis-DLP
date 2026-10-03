@@ -236,6 +236,9 @@ public sealed class ClipboardHelperSensors : IHelperSensors
         {
             if (_hook is null)
             {
+                // Verdicts from before blocking was switched on are never
+                // enforced (the service would not accept the report either).
+                _tracker.Clear();
                 var hook = _createHook(_tracker, _reader.CurrentSequence, OnPasteBlocked);
                 if (hook.TryStart(out hookError))
                 {
@@ -271,8 +274,13 @@ public sealed class ClipboardHelperSensors : IHelperSensors
     private void RemoveHook()
     {
         var hook = _hook;
+        if (hook is null)
+        {
+            return;
+        }
         _hook = null;
-        hook?.Dispose();
+        hook.Dispose();
+        _tracker.Clear(); // a later blocking period starts with no verdicts
     }
 
     // Hook thread: must not block -- a lock-free enqueue and a kernel event

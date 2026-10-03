@@ -396,6 +396,48 @@ public sealed class ClipboardPipelineTests : IDisposable
         Assert.Empty(PasteEvents());
     }
 
+    // The trust gap: a finding from an earlier blocking period must never
+    // back a report after blocking was switched off and on again.
+    [Fact]
+    public async Task PasteReport_AfterBlockingToggledOffAndOn_IsDropped_UntilNewContent()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        _clipboard.Apply(new ClipboardPolicySnapshot(true, false)); // blocking off
+        _clipboard.Apply(new ClipboardPolicySnapshot(true, true));  // and on again
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+
+        await Scan(Text(11, "Card 4111 1111 1111 1111"), handler); // copied in this period
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(11, "notepad.exe", true), default);
+        Assert.Single(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_ForAFindingMadeWhileOnlyMonitoring_IsDropped()
+    {
+        var handler = Handler(); // monitor_clipboard only
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        BlockingOn();
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task MonitoringToggled_WhileBlockingStaysOn_DoesNotInvalidate()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        _clipboard.Apply(new ClipboardPolicySnapshot(false, true)); // monitor_clipboard off, blocking still on
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Single(PasteEvents());
+    }
+
     [Fact]
     public async Task PasteReport_AfterHelperReconnect_IsDropped()
     {

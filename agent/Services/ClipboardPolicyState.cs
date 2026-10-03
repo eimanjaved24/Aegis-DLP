@@ -51,7 +51,9 @@ public sealed record ClipboardPolicySnapshot(bool MonitorClipboardPolicy, bool B
 // PhishingDetectionState: no OS action happens here, so nothing can fail.
 public class ClipboardPolicyState
 {
+    private readonly object _lock = new();
     private ClipboardPolicySnapshot _current = ClipboardPolicySnapshot.Off;
+    private long _blockingGeneration;
 
     public ClipboardPolicySnapshot Current => Volatile.Read(ref _current);
 
@@ -59,8 +61,28 @@ public class ClipboardPolicyState
     public bool Apply(ClipboardPolicySnapshot next)
     {
         ArgumentNullException.ThrowIfNull(next);
-        var previous = Interlocked.Exchange(ref _current, next);
-        return previous != next;
+        lock (_lock)
+        {
+            var previous = _current;
+            if (previous.BlockingActive != next.BlockingActive)
+            {
+                _blockingGeneration++;
+            }
+            Volatile.Write(ref _current, next);
+            return previous != next;
+        }
+    }
+
+    // Whether paste blocking is on, and which "blocking period" this is: the
+    // generation changes every time blocking turns on or off, so anything
+    // recorded in one period can be told apart from the next.
+    public bool BlockingActive(out long generation)
+    {
+        lock (_lock)
+        {
+            generation = _blockingGeneration;
+            return _current.BlockingActive;
+        }
     }
 }
 

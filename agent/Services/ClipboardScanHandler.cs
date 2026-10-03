@@ -31,7 +31,10 @@ namespace EndpointDlp.Agent.Services;
 // finding. Any newer clipboard change from that session forgets it at once.
 // A paste report from the helper is accepted only if blocking is on, the
 // helper says it intercepted the paste, and the sequence is exactly that
-// remembered one; the paste_blocked event is built from the service's own
+// remembered one, recorded in the CURRENT blocking period (see
+// ClipboardPolicyState.BlockingActive(out generation)): turning blocking off
+// and on again, or a finding made while only monitoring, never backs a
+// report. The paste_blocked event is built from the service's own
 // finding -- nothing about sensitivity is taken from the helper, which
 // supplies only the sequence and the destination executable name. One
 // event per session+sequence per PasteEventInterval. Screen-text reports
@@ -54,7 +57,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
     private readonly object _sequenceLock = new();
     private readonly Dictionary<int, uint> _lastSequence = new();
     // Per session: the clipboard sequence found sensitive, with the finding.
-    private readonly Dictionary<int, (uint Sequence, TextFinding Finding)> _sensitive = new();
+    private readonly Dictionary<int, (uint Sequence, TextFinding Finding, long BlockingGeneration)> _sensitive = new();
     private readonly Dictionary<int, (uint Sequence, DateTimeOffset At)> _lastPasteEvent = new();
 
     public ClipboardScanHandler(
@@ -152,11 +155,12 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         // the finding for a later paste_blocked event.
         if (piiMatches.Count > 0)
         {
+            _clipboardPolicy.BlockingActive(out var generation);
             lock (_sequenceLock)
             {
                 if (_lastSequence.TryGetValue(session.SessionId, out var latest) && latest == message.Sequence)
                 {
-                    _sensitive[session.SessionId] = (message.Sequence, TextFinding.FromPii(piiMatches[0]));
+                    _sensitive[session.SessionId] = (message.Sequence, TextFinding.FromPii(piiMatches[0]), generation);
                 }
             }
         }
@@ -165,7 +169,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 
     public override Task OnPasteAttemptedAsync(InteractiveSessionInfo session, PasteAttempted message, CancellationToken ct)
     {
-        if (!_clipboardPolicy.Current.BlockingActive)
+        if (!_clipboardPolicy.BlockingActive(out var currentGeneration))
         {
             _logger.LogDebug("[CLIPBOARD] Session {Session}: paste report dropped -- block_sensitive_clipboard is off.", session.SessionId);
             return Task.CompletedTask;
@@ -185,6 +189,13 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             {
                 _logger.LogWarning(
                     "[CLIPBOARD] Session {Session}: paste report for clipboard change {Sequence}, which the service has not found sensitive; ignored.",
+                    session.SessionId, message.Sequence);
+                return Task.CompletedTask;
+            }
+            if (sensitive.BlockingGeneration != currentGeneration)
+            {
+                _logger.LogWarning(
+                    "[CLIPBOARD] Session {Session}: paste report for clipboard change {Sequence}, judged before paste blocking was last switched on; ignored.",
                     session.SessionId, message.Sequence);
                 return Task.CompletedTask;
             }

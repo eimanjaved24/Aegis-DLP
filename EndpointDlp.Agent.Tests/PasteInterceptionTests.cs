@@ -301,6 +301,35 @@ public class PasteInterceptionTests
     }
 
     [Fact]
+    public async Task VerdictFromBeforeBlockingWasOn_IsNotEnforced()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(Monitor);
+        s.Instance.Tracker.ObserveChange(5);
+        s.Instance.OnVerdict(new ClipboardVerdict(5, true)); // judged while only monitoring
+
+        s.Instance.Apply(Block);
+        Assert.False(s.Instance.Tracker.IsSensitiveNow(5));
+
+        s.Instance.Tracker.ObserveChange(6); // new content in the blocking period
+        s.Instance.OnVerdict(new ClipboardVerdict(6, true));
+        Assert.True(s.Instance.Tracker.IsSensitiveNow(6));
+    }
+
+    [Fact]
+    public async Task BlockingOffThenOn_StartsWithNoVerdicts()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(Block);
+        s.Instance.Tracker.ObserveChange(5);
+        s.Instance.OnVerdict(new ClipboardVerdict(5, true));
+
+        s.Instance.Apply(Monitor); // hook removed, watching continues
+        s.Instance.Apply(Block);
+        Assert.False(s.Instance.Tracker.IsSensitiveNow(5));
+    }
+
+    [Fact]
     public async Task PolicyOff_ClearsVerdicts()
     {
         await using var s = new Sensors();
