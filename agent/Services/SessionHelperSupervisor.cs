@@ -50,13 +50,17 @@ public interface IInteractiveSessionSource
 //   * Helper failure: restarted with exponential backoff, so a helper that
 //     crashes on start can't spin.
 //   * Session ending: Windows keeps listing a session as active for a few
-//     seconds while it logs off, after its helper has already gone. A helper
-//     that reported session_ending before exiting is not restarted while
-//     that session (same user) is still listed, for at most
-//     SessionEndingGrace. Past that, a session that is somehow still active
-//     gets its helper back -- a helper (or anything that took it over) can't
-//     use the message to keep monitoring off for longer than the restart
-//     backoff already allows.
+//     seconds while it logs off, after its helper has already gone. Two
+//     signals mark a session as ending:
+//       - Windows itself (SessionLogoffNotifications, from the SCM): the
+//         session's helper is stopped at once. Authoritative.
+//       - The helper's session_ending message before it exits. Best effort:
+//         Windows can end the helper before it gets to say so.
+//     An ending session (same user) gets no new helper while it is still
+//     listed, for at most SessionEndingGrace. Past that, a session that is
+//     somehow still active gets its helper back -- a helper (or anything
+//     that took it over) can't use session_ending to keep monitoring off
+//     longer than the restart backoff already allows.
 //   * Service stop: every helper is stopped.
 // Polls rather than subscribing to SERVICE_CONTROL_SESSIONCHANGE: the
 // generic host's WindowsServiceLifetime doesn't surface session-change
@@ -84,7 +88,11 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     private readonly Dictionary<int, (IHelperInstance Instance, DateTime StartedAt)> _running = new();
     private readonly Dictionary<int, (int Failures, DateTime NextAttempt)> _backoff = new();
+    // UserName null: Windows reported the logoff before a user was known
+    // for it here; matches whoever is listed under that id.
     private readonly Dictionary<int, (string? UserName, DateTime Until)> _ending = new();
+    private readonly SessionLogoffNotifications? _logoffs;
+    private readonly SemaphoreSlim _wake = new(0);
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -94,8 +102,14 @@ public sealed class SessionHelperSupervisor : BackgroundService
         IInteractiveSessionSource sessions,
         IHelperInstanceFactory factory,
         IOptionsMonitor<AgentOptions> options,
-        ILogger<SessionHelperSupervisor> logger)
+        ILogger<SessionHelperSupervisor> logger,
+        SessionLogoffNotifications? logoffs = null)
     {
+        _logoffs = logoffs;
+        if (_logoffs is not null)
+        {
+            _logoffs.Reported += () => _wake.Release();
+        }
         _clipboardPolicy = clipboardPolicy;
         _screenPolicy = screenPolicy;
         _sessions = sessions;
@@ -140,7 +154,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _options.CurrentValue.SessionHelperPollIntervalSeconds)), stoppingToken);
+                    // Woken early by a logoff report.
+                    await _wake.WaitAsync(TimeSpan.FromSeconds(Math.Max(1, _options.CurrentValue.SessionHelperPollIntervalSeconds)), stoppingToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -159,6 +174,17 @@ public sealed class SessionHelperSupervisor : BackgroundService
         var policy = CurrentHelperPolicy();
         var wanted = policy.WatchClipboard || policy.CaptureScreenText;
         var now = UtcNow();
+
+        while (_logoffs?.TryTake(out var loggedOff) == true)
+        {
+            string? user = _running.TryGetValue(loggedOff, out var entry) ? entry.Instance.Session.UserName : null;
+            await StopOneAsync(loggedOff, "Windows reports the session logged off");
+            _backoff.Remove(loggedOff);
+            if (wanted)
+            {
+                _ending[loggedOff] = (user, now + SessionEndingGrace);
+            }
+        }
 
         if (!wanted)
         {
@@ -230,12 +256,13 @@ public sealed class SessionHelperSupervisor : BackgroundService
             }
             if (_ending.TryGetValue(sessionId, out var ending))
             {
-                if (ending.UserName == session.UserName && now < ending.Until)
+                var sameUser = ending.UserName is null || ending.UserName == session.UserName;
+                if (sameUser && now < ending.Until)
                 {
                     continue;
                 }
                 _ending.Remove(sessionId);
-                if (ending.UserName == session.UserName)
+                if (sameUser)
                 {
                     _logger.LogWarning(
                         "[HELPER] Session {Session}: helper reported the session was ending, but it is still active after {Grace}; restarting the helper.",

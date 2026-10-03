@@ -81,12 +81,13 @@ public class SessionHelperSupervisorTests
         public FakeSessions Sessions { get; } = new();
         public FakeFactory Factory { get; } = new();
         public DateTime Now { get; set; } = new(2026, 9, 30, 10, 0, 0, DateTimeKind.Utc);
+        public SessionLogoffNotifications Logoffs { get; } = new();
         public SessionHelperSupervisor Supervisor { get; }
 
         public Harness()
         {
             Supervisor = new SessionHelperSupervisor(Clipboard, Screen, Sessions, Factory,
-                new StaticOptions(new AgentOptions { ScreenTextIntervalSeconds = 45 }), NullLogger<SessionHelperSupervisor>.Instance)
+                new StaticOptions(new AgentOptions { ScreenTextIntervalSeconds = 45 }), NullLogger<SessionHelperSupervisor>.Instance, Logoffs)
             {
                 UtcNow = () => Now,
             };
@@ -387,6 +388,99 @@ public class SessionHelperSupervisorTests
         await h.Tick();
 
         Assert.Equal(2, h.Factory.Started.Count);
+    }
+
+    // Windows' own logoff report (SCM session-change) -- the case the
+    // installed test hit: the helper was ended before it could say anything.
+    [Fact]
+    public async Task WindowsLogoff_StopsTheHelper_AndNothingIsRestartedIntoTheClosingSession()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Logoffs.ReportLoggedOff(2);
+        for (var i = 0; i < 6; i++) // still listed for 30 s
+        {
+            await h.Tick();
+            h.Now += TimeSpan.FromSeconds(5);
+        }
+
+        Assert.True(Assert.Single(h.Factory.Started).Stopped);
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task WindowsLogoff_AfterTheHelperAlreadyDied_NoRestart()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Factory.Started[0].Done.SetResult(); // killed by the logoff, said nothing
+        await h.Tick();                          // looks like a crash: backoff 5 s
+        h.Logoffs.ReportLoggedOff(2);            // ...then Windows reports the logoff
+        h.Now += SessionHelperSupervisor.MinBackoff;
+        await h.Tick();
+        h.Now += SessionHelperSupervisor.MinBackoff;
+        await h.Tick();
+
+        Assert.Single(h.Factory.Started);
+    }
+
+    [Fact]
+    public async Task WindowsLogoff_ArrivingAfterARelaunch_StopsTheRelaunchedHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+        h.Factory.Started[0].Done.SetResult();
+        await h.Tick();
+        h.Now += SessionHelperSupervisor.MinBackoff;
+        await h.Tick();                           // relaunched (logoff not reported yet)
+        Assert.Equal(2, h.Factory.Started.Count);
+
+        h.Logoffs.ReportLoggedOff(2);
+        await h.Tick();
+
+        Assert.True(h.Factory.Started[1].Stopped);
+        Assert.Empty(h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task WindowsLogoff_ThenNewLogon_GetsAHelper()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+
+        h.Logoffs.ReportLoggedOff(2);
+        await h.Tick();
+        h.Sessions.Active.Clear();
+        await h.Tick();
+        var again = new InteractiveSessionInfo(4, "CORPlice");
+        h.Sessions.Active.Add(again);
+        await h.Tick();
+
+        Assert.Equal(again, h.Factory.Started[1].Session);
+        Assert.Equal(new[] { 4 }, h.Supervisor.RunningSessions);
+    }
+
+    [Fact]
+    public async Task WindowsLogoff_WhilePoliciesAreOff_LeavesNoMark()
+    {
+        var h = new Harness();
+        h.Sessions.Active.Add(Alice);
+        h.Logoffs.ReportLoggedOff(2);
+        await h.Tick();
+
+        h.Clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await h.Tick();
+        Assert.Single(h.Factory.Started);
     }
 
     [Fact]

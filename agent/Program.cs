@@ -83,6 +83,13 @@ builder.Services.AddWindowsService(options =>
 {
     options.ServiceName = "EndpointDLP Agent";
 });
+// Same lifetime, plus session-change (logoff) notifications for
+// SessionHelperSupervisor -- see SessionLogoffNotifications.
+builder.Services.AddSingleton<SessionLogoffNotifications>();
+if (WindowsServiceHelpers.IsWindowsService())
+{
+    builder.Services.AddSingleton<IHostLifetime, SessionAwareWindowsServiceLifetime>();
+}
 
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection("Agent"));
 builder.Services.AddHttpClient<ManagerApiClient>();

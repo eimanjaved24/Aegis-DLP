@@ -350,6 +350,10 @@ public static class InteractiveSessionLauncher
 
     public static bool HasExited(SafeProcessHandle process) => WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
 
+    // The exit code once the process has exited; null while it runs.
+    public static int? TryGetExitCode(SafeProcessHandle process) =>
+        HasExited(process) && GetExitCodeProcess(process, out var code) ? code : null;
+
     public static void Terminate(SafeProcessHandle process) => TryTerminate(process);
 
     private static SafeEnvironmentBlockHandle? CreateUserEnvironmentBlock(SafeAccessTokenHandle token, out int win32Error)

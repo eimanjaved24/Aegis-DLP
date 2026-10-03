@@ -629,6 +629,7 @@ public class SessionHelperIpcTests
             public int ProcessId { get; }
             public bool Terminated { get; private set; }
             public bool HasExited => Run.IsCompleted;
+            public int? ExitCode => Run.IsCompletedSuccessfully ? Run.Result : null;
 
             public void Terminate()
             {

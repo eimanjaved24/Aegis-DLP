@@ -19,6 +19,7 @@ public interface ILaunchedHelperProcess : IDisposable
 {
     int ProcessId { get; }
     bool HasExited { get; }
+    int? ExitCode { get; } // null while running
     void Terminate();
 }
 
@@ -46,6 +47,7 @@ public sealed class WindowsSessionHelperProcessLauncher : ISessionHelperProcessL
 
         public int ProcessId { get; }
         public bool HasExited => _handle.IsClosed || InteractiveSessionLauncher.HasExited(_handle);
+        public int? ExitCode => _handle.IsClosed ? null : InteractiveSessionLauncher.TryGetExitCode(_handle);
         public void Terminate() => InteractiveSessionLauncher.Terminate(_handle);
         public void Dispose() => _handle.Dispose();
     }
@@ -310,7 +312,12 @@ public sealed class PipeHelperInstance : IHelperInstance
             server?.Dispose();
             if (process is not null)
             {
-                if (!process.HasExited)
+                if (process.ExitCode is { } code)
+                {
+                    // Diagnostics: how the helper ended on its own (0 = normal).
+                    _logger.LogInformation("[HELPER] Session {Session}: helper process exited (code 0x{Code:X8}).", sessionId, code);
+                }
+                else if (!process.HasExited)
                 {
                     process.Terminate();
                 }
