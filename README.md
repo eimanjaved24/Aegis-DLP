@@ -21,7 +21,8 @@ carefully:
 `block_file_copy` and `block_printing` are **reactive detect-and-
 delete/pause, not real-time prevention** -- see "block_file_copy: file copy
 blocking by extension" and "Printing control" below before assuming
-otherwise. Every other enforcement channel (clipboard, browser upload
+otherwise. Clipboard monitoring and best-effort keyboard-paste blocking
+are in section 14. Every other enforcement channel (browser upload
 blocking, network shares, etc.), sensitive data discovery (reading/
 classifying file *contents*, distinct from the file *metadata* this and the
 file-activity milestone log), and reports all come in later milestones.
@@ -315,6 +316,10 @@ the rest of the console) is where you create a policy:
      input -- type `pdf`, press Enter, repeat).
    - For `block_printing`: no extra fields for this version -- just name,
      enabled, target, and optionally an exclude group.
+   - For `monitor_clipboard` / `block_sensitive_clipboard`: no extra fields
+     -- see section 14; they find PII only through an enabled
+     `pii_discovery` policy and URLs only with `detect_phishing_url`.
+     `detect_screen_text` is not offered: OCR isn't implemented yet.
    - Optionally pick an **exclude group** -- see "Policy exceptions" below.
      Available for every policy type, not just `block_file_copy`.
 2. Save. Every endpoint matching that target picks it up on its next policy
@@ -1357,7 +1362,9 @@ monitoring/logging events:
 |---|---|---|---|
 | printing | `print_events` | `outcome` in (`blocked`, `attempted`) -- any enforcement action; `attempted` means the block may have failed and the job may have printed | `blocked` |
 | browser_upload | `browser_upload_events` | `confidence` in (`medium`, `high`) -- heuristic detection at or above the medium tier (the only tier the agent currently produces) | `logged` |
-| usb / file_copy / clipboard | -- | **Nothing in v1.** USB storage is a registry toggle with no event stream; `block_file_copy` deletions are agent-local logs only (never reported to the manager); clipboard isn't part of this branch. The `source` values are schema-valid so no migration is needed when those channels start reporting | -- |
+| clipboard | `clipboard_events` (migration 0031) | every row -- the agent only sends findings: a sensitive or flagged-URL copy, or a blocked paste of sensitive content (see section 14) | `blocked` for `paste_blocked`, otherwise `logged` |
+| screen_text | `screen_text_events` (migration 0031) | every row -- but nothing produces these yet (OCR isn't implemented) | `logged` |
+| usb / file_copy | -- | **Nothing in v1.** USB storage is a registry toggle with no event stream; `block_file_copy` deletions are agent-local logs only (never reported to the manager). The `source` values are schema-valid so no migration is needed when those channels start reporting | -- |
 
 The migration also backfills qualifying events that predate it, deduped
 on `(endpoint_id, source, created_at)`.
@@ -1409,7 +1416,7 @@ Emitted automatically for:
   report which policy (if any) was effective at the moment of the
   violation, and reconstructing that retroactively would need historical
   policy state that doesn't exist.
-- USB/file-copy/clipboard incidents -- and those Dashboard tiles -- wait
+- USB/file-copy incidents -- and those Dashboard tiles -- wait
   on those channels reporting violation events to the manager (see the
   qualifying table above).
 - `browser_upload` incidents are heuristic by design (see section 8) --
@@ -2388,11 +2395,169 @@ is unconditional, with no confidence-tier filter.
    `ReDetectionCooldown` (30 minutes) does not produce a second incident
    -- client-side dedup, not a database constraint.
 
+## 14. Clipboard monitoring and best-effort paste blocking
+
+Watches what users copy for sensitive data and suspicious URLs, and can
+block **keyboard** pastes of clipboard content the service has found
+sensitive. **This is best-effort enforcement, not comprehensive data-loss
+prevention**: it covers specific paths on a cooperating desktop and has
+known gaps (see "Limitations" below). Nothing runs unless a policy turns it
+on.
+
+### Policies
+
+| Type | What it does |
+|---|---|
+| `monitor_clipboard` | Scans text copied to the clipboard and reports findings (`copy` events). Never blocks anything. |
+| `block_sensitive_clipboard` | Everything `monitor_clipboard` does (it turns monitoring on by itself), **plus** blocks keyboard pastes of content found sensitive (`paste_blocked` events). |
+| `detect_screen_text` | **Not implemented yet** -- there is no screen capture or OCR in this build. The type exists in the database and API for the later OCR phase, but the console doesn't offer it (an existing one can only be kept disabled), and an agent that receives it only reports that screen capture is unavailable. |
+
+None of these carry configuration. Clipboard monitoring **doesn't decide by
+itself what is sensitive** -- it reuses the existing detectors and their
+policies:
+
+- **PII** is found only if an enabled `pii_discovery` policy applies to the
+  endpoint, using exactly its built-in detectors and custom regex/keyword
+  rules (its location scoping is about files and is ignored for the
+  clipboard). Without one, no PII is ever detected on the clipboard, so
+  nothing is ever blocked either.
+- **Suspicious URLs** are checked only while `detect_phishing_url` is on,
+  with the same live blocklist (URLhaus, refreshed by the browser detector
+  -- there is no second refresh loop) and typosquat heuristic as section
+  13. Only the host is kept. URL findings are reported but never block a
+  paste.
+
+### How it works: a helper in each user session
+
+The agent service runs as LocalSystem in **Session 0**, which has no access
+to a user's clipboard or keyboard. So while one of the policies above needs
+it, the service launches a **session helper** into each active interactive
+session: the same executable, started as that session's user, at
+below-normal priority. One helper per session; none at all when no policy
+needs one (sessions aren't even enumerated then).
+
+- **Restricted pipe.** The service and helper talk over a named pipe with a
+  random per-launch name, a single instance, and an ACL that admits only
+  SYSTEM and that session's user (network access denied). The service
+  accepts only the process it launched, in the expected session; the helper
+  accepts only a Session 0 server. Messages are a small versioned,
+  length-prefixed JSON protocol with a fixed set of message types and
+  bounded fields; anything malformed, oversized or unexpected ends the
+  connection. Rate-limited.
+- **The service stays authoritative.** The helper only reads the clipboard
+  and forwards text over the pipe; the **service** runs the detectors,
+  decides whether content is sensitive, and sends the helper a verdict for
+  that exact clipboard sequence number (sensitive yes/no -- no finding
+  details). The helper only enforces verdicts.
+- **Lifecycle.** Logon -> a helper starts (within a few seconds); logoff,
+  disconnect or fast user switch -> it is stopped; all clipboard policies
+  off or service stop -> every helper is stopped. A crashed helper is
+  restarted with backoff. At logoff the helper reports that its session is
+  ending so it isn't relaunched; Windows' own logoff notification is a
+  later backstop.
+- **What's read.** Plain text only, and only changes made after the helper
+  started (content already on the clipboard is never read). Content that
+  the source application marks for clipboard monitors to skip -- what
+  password managers do -- is never read. Copied files and images are not
+  scanned. Rapid changes are coalesced; each change is scanned once.
+
+### What's stored (migration `0031_clipboard_and_screen_text_events.sql`)
+
+Migration `0031` adds the three policy types, the `screen_text` incident
+source, and two event tables: `clipboard_events` (`copy`, `paste`,
+`paste_blocked`) and `screen_text_events` (no producer yet). Apply it like
+every other migration, **in order** -- it comes after
+`0023`-`0030` (file event user/old path, hashing, copy/move and type
+detection, PII content source); if your database skipped any of those,
+apply them first.
+
+Each row is **one finding**: for PII, the detector's masked value,
+detection type, rule name, confidence, risk score and checksum flags; for a
+URL, the host and which check matched. Plus provenance: Windows session id,
+user, the policy that applied, and for pastes the destination executable
+name (never a window title). **No clipboard text, full URL or screenshot is
+stored anywhere** -- there is no column that could hold one -- and the
+agent never logs clipboard content. Findings are queued locally in a
+DPAPI-encrypted queue (`clipboard-events-queue.jsonl`) until uploaded.
+Every row becomes an incident and alert (`source = clipboard`;
+`action_taken = blocked` for `paste_blocked`, otherwise `logged`). Both
+tables follow the same RLS pattern as the other event tables (authenticated
+read with role check, no client writes, anon/public grants revoked).
+
+### Paste blocking (`block_sensitive_clipboard`)
+
+While blocking is on, the helper installs a low-level keyboard hook on its
+own thread and blocks:
+
+- **Ctrl+V**
+- **Ctrl+Shift+V**
+- **Shift+Insert**
+
+-- only when the clipboard's **current** sequence number has a
+**sensitive** verdict from the service. No verdict, a pending verdict, a
+non-sensitive verdict, or a verdict for older content -> the paste goes
+through. Copying anything new immediately invalidates the old verdict. The
+hook is removed as soon as blocking is turned off (and with the helper
+process if it exits or crashes). Monitoring alone never installs it. The
+service records a `paste_blocked` event only for a report that matches its
+own record of what it found sensitive, in that session, since blocking was
+last switched on. Blocking is silent (no user notification yet).
+
+### Limitations
+
+Blocking is **best effort**. These are not blocked (verified on an
+installed agent where noted):
+
+- **Applications running as administrator** (verified): Windows doesn't
+  deliver keystrokes for elevated windows to the helper's hook.
+- **Context-menu, Edit-menu and toolbar paste** (verified) -- no keystroke
+  for the hook to see. Intercepting these would need code injected into
+  every application, which this product deliberately doesn't do.
+- **Drag-and-drop** -- doesn't use the clipboard at all.
+- **Remote desktop, VM and Citrix sessions** -- the remote side handles the
+  keys and clipboard.
+- **Win+V clipboard history -- partial.** Picking an item puts new content
+  on the clipboard and pastes it before the service has judged it.
+- **The pending-verdict window**: a paste within roughly 0.2-0.3 s of the
+  copy, before the service's verdict arrives, is not blocked.
+- **Content that predates a helper restart** (helper crash, service
+  restart, logon, blocking switched on): it isn't read, so it isn't
+  blocked until something is copied again.
+- Windows silently removes a low-level hook that keeps responding too
+  slowly; there is no notification if that happens. The hook does almost
+  nothing per keystroke to make this unlikely.
+- On logoff, if the helper is ended before it can report the session
+  ending, the service may relaunch it once into the closing session for a
+  few seconds (harmless: that desktop gets no more input).
+- Monitoring has the same "what's read" limits as above (plain text only,
+  skipped/excluded content, rapid changes coalesced).
+
+URL findings inherit the browser detector's blocklist behavior: URLhaus
+lists URLs, reduced to their host, so shared hosts (e.g. `github.com`,
+`drive.google.com`) can be flagged.
+
+### Verifying it's working
+
+`agent/tools/Verify-SessionHelper.ps1` checks the installed service and its
+helper from an elevated prompt in the user's session: service identity and
+session, helper session/user/parent, pipe naming and single-instance,
+restart after a kill, logoff/logon, and teardown when the policies are
+off. It changes nothing except killing the helper in `-Step Restart`; see
+the script's header for the steps. The agent log (`[HELPER]`,
+`[CLIPBOARD]` lines) shows helper status -- including whether the paste
+hook is installed -- and counts of findings, never content.
+
+Upgrading an installed agent in place: `install.ps1` copies the new files
+before stopping the old service, which fails while it runs. Stop it first
+(with the service's restart-on-stop recovery suspended), then run
+`install.ps1`, which re-applies the recovery settings.
+
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -2402,12 +2567,13 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 ## Out of scope for this milestone
 
 Enforcement for any channel other than USB mass storage, USB file-copy by
-extension, and printing (Bluetooth, clipboard, screenshot, email, browser
+extension, printing, and best-effort keyboard paste blocking (section 14)
+(Bluetooth, other clipboard paths, screenshot, email, browser
 upload blocking, cloud storage, FTP, network-share blocking -- each is a
 separate future milestone, adding its own policy `type` and its own
 enforcer implementation; browser upload *detection*, as opposed to
 blocking, is covered by the milestone below), device allowlisting by
-vendor/device ID, incident records for USB/file-copy/clipboard block events
+vendor/device ID, incident records for USB/file-copy block events
 (those channels don't report violation events to the manager yet -- see
 section 9; print and browser-upload incidents exist as of that milestone),
 sensitive data discovery and reports. Self-protection/tamper resistance is
