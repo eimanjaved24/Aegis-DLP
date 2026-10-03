@@ -12,8 +12,15 @@ const POLICY_TYPES = [
   { value: 'detect_phishing_url', label: 'Detect phishing URLs (browser)' },
   { value: 'monitor_clipboard', label: 'Monitor clipboard' },
   { value: 'block_sensitive_clipboard', label: 'Block pasting sensitive clipboard data (best effort; also turns on clipboard monitoring)' },
-  { value: 'detect_screen_text', label: 'Detect sensitive data / phishing URLs on screen (OCR)' },
 ];
+
+// Types the API and database accept but the agent does not implement yet
+// (detect_screen_text: no screen capture/OCR in this build). Not offered
+// for new policies; an existing one (only creatable via the API) can be
+// edited, but only ever saved disabled.
+const UNAVAILABLE_TYPES = {
+  detect_screen_text: 'Detect on-screen text (OCR) -- not available yet',
+};
 
 // "*.pdf", ".PDF", "pdf" all normalize to "pdf" for display -- Express
 // re-normalizes on submit regardless (see routes/policies.js), this is
@@ -54,6 +61,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [name, setName] = useState(policy?.name || '');
   const [type, setType] = useState(policy?.type || POLICY_TYPES[0].value);
   const [enabled, setEnabled] = useState(policy ? policy.enabled : true);
+  const unavailable = Object.prototype.hasOwnProperty.call(UNAVAILABLE_TYPES, type);
   const [targetType, setTargetType] = useState(policy?.target_type || 'all');
   const [targetId, setTargetId] = useState(policy?.target_type === 'all' ? '' : policy?.target_id || '');
   const [extensions, setExtensions] = useState(policy?.extensions || []);
@@ -230,7 +238,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
     const payload = {
       name: name.trim(),
       type,
-      enabled,
+      enabled: unavailable ? false : enabled,
       target_type: targetType,
       target_id: targetType === 'all' ? null : targetId,
       extensions: type === 'block_file_copy' ? extensions : null,
@@ -279,7 +287,17 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
                 {t.label}
               </option>
             ))}
+            {unavailable && (
+              <option value={type} disabled>
+                {UNAVAILABLE_TYPES[type]}
+              </option>
+            )}
           </select>
+          {unavailable && (
+            <p className="mt-1 text-xs text-slate-500">
+              This policy type is not implemented by the agent yet, so it can only be kept disabled.
+            </p>
+          )}
         </div>
 
         {type === 'block_file_copy' && (
@@ -444,7 +462,12 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         )}
 
         <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={enabled && !unavailable}
+            disabled={unavailable}
+            onChange={(e) => setEnabled(e.target.checked)}
+          />
           Enabled
         </label>
 
