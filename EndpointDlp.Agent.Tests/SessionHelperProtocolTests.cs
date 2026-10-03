@@ -45,8 +45,8 @@ public class SessionHelperProtocolTests
     public static IEnumerable<object[]> ServiceMessages() => new[]
     {
         new object[] { new HelperPolicy(true, true, false, 30) },
-        new object[] { new ClipboardVerdict(9, true, "card_number", "**** 1111") },
-        new object[] { new ClipboardVerdict(9, false, null, null) },
+        new object[] { new ClipboardVerdict(9, true) },
+        new object[] { new ClipboardVerdict(9, false) },
         new object[] { new HelperShutdown() },
     };
 
@@ -174,13 +174,11 @@ public class SessionHelperProtocolTests
         Assert.Null(HelperPolicy.AllOff.Validate());
     }
 
-    [Fact]
-    public void VerdictValidation()
-    {
-        Assert.NotNull(new ClipboardVerdict(1, true, null, "x").Validate());
-        Assert.NotNull(new ClipboardVerdict(1, false, "card_number", null).Validate());
-        Assert.NotNull(new ClipboardVerdict(1, true, "card_number", new string('*', 513)).Validate());
-    }
+    [Theory]
+    [InlineData("""{"v":1,"type":"clipboard_verdict","body":{"sequence":1,"sensitive":true,"masked_value":"**** 1111"}}""")]
+    [InlineData("""{"v":1,"type":"clipboard_verdict","body":{"sequence":1,"sensitive":true,"detection_type":"card_number"}}""")]
+    public async Task Verdict_CarriesNoFinding_AnyFindingFieldIsRejected(string json) =>
+        await Assert.ThrowsAsync<SessionHelperProtocolException>(() => ReadJson(json, ToHelper));
 
     [Fact]
     public void ProtocolErrors_NeverQuoteTheMessage()

@@ -30,8 +30,6 @@ public static class SessionHelperProtocol
     public const int MaxFiles = 32;
     public const int MaxPathChars = 1024;
     public const int MaxProcessNameChars = 260;
-    public const int MaxDetectionTypeChars = 64;
-    public const int MaxMaskedValueChars = 512;
     public const int MaxReasonChars = 256;
 
     internal static readonly JsonSerializerOptions JsonOptions = new()
@@ -336,16 +334,15 @@ public sealed record HelperPolicy(bool WatchClipboard, bool InterceptPaste, bool
         : null;
 }
 
-// The service's verdict for clipboard sequence Sequence. Sensitive=false
-// clears any earlier verdict. Only masked detector output is included.
-public sealed record ClipboardVerdict(uint Sequence, bool Sensitive, string? DetectionType, string? MaskedValue) : HelperMessage
+// The service's verdict for clipboard sequence Sequence: whether that exact
+// content is sensitive. Sensitive=false clears any earlier verdict. Carries
+// nothing about the finding -- the helper only enforces the verdict, and the
+// masked finding stays in the service for the audit event.
+public sealed record ClipboardVerdict(uint Sequence, bool Sensitive) : HelperMessage
 {
     public const string TypeName = "clipboard_verdict";
     [JsonIgnore] public override string Type => TypeName;
-    public override string? Validate() => Sensitive
-        ? SessionHelperProtocol.CheckText(DetectionType, SessionHelperProtocol.MaxDetectionTypeChars, "detection_type", true)
-          ?? SessionHelperProtocol.CheckText(MaskedValue, SessionHelperProtocol.MaxMaskedValueChars, "masked_value", true)
-        : DetectionType is not null || MaskedValue is not null ? "non-sensitive verdict carries a finding" : null;
+    public override string? Validate() => null;
 }
 
 public sealed record HelperShutdown() : HelperMessage

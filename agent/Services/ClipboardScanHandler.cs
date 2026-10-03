@@ -92,7 +92,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 
         if (message.Kind != ClipboardContent.Text || message.Text is null)
         {
-            await channel.SendAsync(new ClipboardVerdict(message.Sequence, false, null, null), ct);
+            await channel.SendAsync(new ClipboardVerdict(message.Sequence, false), ct);
             return;
         }
 
@@ -131,14 +131,10 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
                 message.TextTruncated ? " (text was cut at the size limit)" : "");
         }
 
-        // The verdict is for future paste handling; only PII makes content
-        // "sensitive" (clipboard_events allows paste rows for PII only).
-        var first = piiMatches.FirstOrDefault();
-        await channel.SendAsync(first is null
-            ? new ClipboardVerdict(message.Sequence, false, null, null)
-            : new ClipboardVerdict(message.Sequence, true,
-                TextLimits.Cap(first.DetectionType, SessionHelperProtocol.MaxDetectionTypeChars),
-                TextLimits.Cap(first.MaskedValue, SessionHelperProtocol.MaxMaskedValueChars)), ct);
+        // The verdict drives paste enforcement in the helper; only PII makes
+        // content "sensitive" (clipboard_events allows paste rows for PII
+        // only). It says nothing about the finding itself.
+        await channel.SendAsync(new ClipboardVerdict(message.Sequence, piiMatches.Count > 0), ct);
     }
 
     public override void OnDisconnected(InteractiveSessionInfo session)

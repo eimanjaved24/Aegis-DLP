@@ -318,7 +318,7 @@ public class SessionHelperIpcTests
         var (server, client) = await PipePair();
         var handler = new RecordingHandler
         {
-            OnClipboard = (m, channel) => channel.SendAsync(new ClipboardVerdict(m.Sequence, true, "card_number", "**** 1111"), default),
+            OnClipboard = (m, channel) => channel.SendAsync(new ClipboardVerdict(m.Sequence, true), default),
         };
         var run = Connection(server, handler, ClipboardOnly).RunAsync(default);
         await Send(client, new HelperHello(4242, 2));
@@ -394,7 +394,7 @@ public class SessionHelperIpcTests
         var status = Assert.IsType<HelperStatus>(await ReadFromHelper(server));
         Assert.True(status.PasteHookInstalled);
 
-        await Send(server, new ClipboardVerdict(3, false, null, null));
+        await Send(server, new ClipboardVerdict(3, false));
         await Send(server, new HelperShutdown());
 
         Assert.Equal(SessionHelperExitCodes.Normal, await run.WaitAsync(Wait));

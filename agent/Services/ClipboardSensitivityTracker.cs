@@ -2,8 +2,9 @@ namespace EndpointDlp.Agent.Services;
 
 // A sensitive verdict for one specific clipboard content, identified by
 // the Windows clipboard sequence number (GetClipboardSequenceNumber) it was
-// scanned at. Only the detector's masked value is held -- never the text.
-public sealed record ClipboardSensitivity(uint Sequence, string DetectionType, string MaskedValue);
+// scanned at. Holds nothing about the content itself -- the helper that
+// enforces it only needs to know "this sequence is sensitive".
+public sealed record ClipboardSensitivity(uint Sequence);
 
 // Hand-off between clipboard scanning (which decides whether the current
 // clipboard content is sensitive) and paste interception (which has to
@@ -37,6 +38,10 @@ public sealed class ClipboardSensitivityTracker
     private uint? _latestObserved;
     private ClipboardSensitivity? _sensitive;
 
+    // Lock-free copy of _sensitive?.Sequence (-1: none) for the paste hook,
+    // which must never wait on a lock. Written only under _lock.
+    private long _sensitiveSequence = -1;
+
     public void ObserveChange(uint sequence)
     {
         lock (_lock)
@@ -44,7 +49,7 @@ public sealed class ClipboardSensitivityTracker
             _latestObserved = sequence;
             if (_sensitive is not null && _sensitive.Sequence != sequence)
             {
-                _sensitive = null;
+                SetSensitive(null);
             }
         }
     }
@@ -64,7 +69,7 @@ public sealed class ClipboardSensitivityTracker
             {
                 return false;
             }
-            _sensitive = verdict;
+            SetSensitive(verdict);
             return true;
         }
     }
@@ -84,7 +89,18 @@ public sealed class ClipboardSensitivityTracker
         lock (_lock)
         {
             _latestObserved = null;
-            _sensitive = null;
+            SetSensitive(null);
         }
+    }
+
+    // For the paste hook: no lock, no allocation. True only if the verdict
+    // in force is a sensitive one for exactly currentSequence.
+    public bool IsSensitiveNow(uint currentSequence) =>
+        Volatile.Read(ref _sensitiveSequence) == currentSequence;
+
+    private void SetSensitive(ClipboardSensitivity? verdict)
+    {
+        _sensitive = verdict;
+        Volatile.Write(ref _sensitiveSequence, verdict is null ? -1 : verdict.Sequence);
     }
 }

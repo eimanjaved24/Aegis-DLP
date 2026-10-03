@@ -122,7 +122,7 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         var (events, verdict) = await Scan(Text(1, "Lunch at 1? The report is on the shared drive."));
         Assert.Empty(events);
-        Assert.Equal(new ClipboardVerdict(1, false, null, null), verdict);
+        Assert.Equal(new ClipboardVerdict(1, false), verdict);
     }
 
     [Fact]
@@ -158,9 +158,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         Assert.Null(e.Host);
         Assert.Equal((2, "CORP\\alice", MonitorId), (e.WindowsSessionId, e.UserName, e.PolicyId));
 
-        Assert.True(verdict!.Sensitive);
-        Assert.Equal(detector, verdict.DetectionType);
-        Assert.Equal(e.MaskedValue, verdict.MaskedValue);
+        Assert.Equal(new ClipboardVerdict(5, true), verdict); // nothing about the finding
     }
 
     [Fact]

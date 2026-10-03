@@ -218,7 +218,7 @@ public sealed class ClipboardHelperSensors : IHelperSensors
 
     public void OnVerdict(ClipboardVerdict verdict) =>
         _tracker.RecordVerdict(verdict.Sequence,
-            verdict.Sensitive ? new ClipboardSensitivity(verdict.Sequence, verdict.DetectionType!, verdict.MaskedValue!) : null);
+            verdict.Sensitive ? new ClipboardSensitivity(verdict.Sequence) : null);
 
     // Window thread.
     internal void OnClipboardSettled()

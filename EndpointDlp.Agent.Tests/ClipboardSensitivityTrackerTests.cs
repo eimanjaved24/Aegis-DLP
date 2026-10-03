@@ -5,7 +5,7 @@ namespace EndpointDlp.Agent.Tests;
 
 public class ClipboardSensitivityTrackerTests
 {
-    private static ClipboardSensitivity Card(uint seq) => new(seq, "card_number", "**** **** **** 1111");
+    private static ClipboardSensitivity Card(uint seq) => new(seq);
 
     [Fact]
     public void SensitiveCopy_IsActiveForThatSequence()
@@ -14,7 +14,8 @@ public class ClipboardSensitivityTrackerTests
         t.ObserveChange(10);
         Assert.True(t.RecordVerdict(10, Card(10)));
 
-        Assert.Equal("card_number", t.TryGetActive(10)?.DetectionType);
+        Assert.NotNull(t.TryGetActive(10));
+        Assert.True(t.IsSensitiveNow(10));
     }
 
     [Fact]
@@ -130,5 +131,41 @@ public class ClipboardSensitivityTrackerTests
         }
         writer.Wait();
         Assert.Equal(0, bad);
+    }
+
+    // The paste hook's lock-free read must follow exactly the same rules.
+    [Fact]
+    public void LockFreeRead_FollowsTheSameRules()
+    {
+        var t = new ClipboardSensitivityTracker();
+        Assert.False(t.IsSensitiveNow(10));          // no verdict -> allow
+
+        t.ObserveChange(10);
+        Assert.False(t.IsSensitiveNow(10));          // pending -> allow
+        t.RecordVerdict(10, Card(10));
+        Assert.True(t.IsSensitiveNow(10));
+        Assert.False(t.IsSensitiveNow(11));          // different (unobserved) content
+
+        t.ObserveChange(11);                          // new content
+        Assert.False(t.IsSensitiveNow(10));
+        Assert.False(t.IsSensitiveNow(11));
+        t.RecordVerdict(11, null);                    // non-sensitive
+        Assert.False(t.IsSensitiveNow(11));
+
+        t.ObserveChange(12);
+        t.RecordVerdict(12, Card(12));
+        t.Clear();                                    // policy off / restart
+        Assert.False(t.IsSensitiveNow(12));
+    }
+
+    [Fact]
+    public void LockFreeRead_StaleVerdictNeverActivates()
+    {
+        var t = new ClipboardSensitivityTracker();
+        t.ObserveChange(10);
+        t.ObserveChange(11);
+        Assert.False(t.RecordVerdict(10, Card(10)));
+        Assert.False(t.IsSensitiveNow(10));
+        Assert.False(t.IsSensitiveNow(11));
     }
 }
