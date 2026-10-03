@@ -52,19 +52,25 @@ public interface IInteractiveSessionSource
 //   * Session ending: Windows keeps listing a session as active for a few
 //     seconds while it logs off, after its helper has already gone. Two
 //     signals mark a session as ending:
-//       - Windows itself (SessionLogoffNotifications, from the SCM): the
-//         session's helper is stopped at once. Authoritative.
-//       - The helper's session_ending message before it exits. Best effort:
+//       - The helper's session_ending message before it exits. This is what
+//         prevents a relaunch into the closing session. Best effort:
 //         Windows can end the helper before it gets to say so.
+//       - Windows itself (SessionLogoffNotifications, from the SCM): trusted
+//         but late (measured ~13 s after the helper exited, after the
+//         restart backoff), so it is a backstop: it stops a helper that was
+//         relaunched because session_ending was lost.
+//     Known remaining race: if session_ending is lost, one relaunch can
+//     happen before either the Windows report or the session leaving the
+//     active list stops it -- no earlier reliable signal exists here.
 //     An ending session (same user) gets no new helper while it is still
 //     listed, for at most SessionEndingGrace. Past that, a session that is
 //     somehow still active gets its helper back -- a helper (or anything
 //     that took it over) can't use session_ending to keep monitoring off
 //     longer than the restart backoff already allows.
 //   * Service stop: every helper is stopped.
-// Polls rather than subscribing to SERVICE_CONTROL_SESSIONCHANGE: the
-// generic host's WindowsServiceLifetime doesn't surface session-change
-// notifications, and a few seconds' latency on logon is acceptable here.
+// Logon/session changes are found by polling (a few seconds' latency is
+// acceptable); only logoff reports arrive as SCM notifications, via
+// SessionAwareWindowsServiceLifetime, and they wake the poll early.
 public sealed class SessionHelperSupervisor : BackgroundService
 {
     public static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(5);

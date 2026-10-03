@@ -8,9 +8,12 @@ namespace EndpointDlp.Agent.Services;
 
 // Logoffs as Windows reports them to the service (SERVICE_CONTROL_
 // SESSIONCHANGE / WTS_SESSION_LOGOFF), handed to SessionHelperSupervisor.
-// This -- not anything the helper says -- is the authoritative "this session
-// is ending" signal: it comes from the Service Control Manager, so nothing
-// in the user's session can forge or suppress it.
+// Trusted (it comes from the Service Control Manager, so nothing in the
+// user's session can forge or suppress it) but LATE: on the installed
+// service it arrived ~13 s after the helper had already exited, i.e. after
+// the crash-restart backoff. It is a backstop -- it stops a helper that was
+// relaunched into a closing session -- not what prevents the relaunch; the
+// helper's session_ending message is what does that, when it gets through.
 public sealed class SessionLogoffNotifications
 {
     private readonly ConcurrentQueue<int> _loggedOff = new();
