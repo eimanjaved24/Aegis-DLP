@@ -24,8 +24,18 @@ namespace EndpointDlp.Agent.Services;
 //
 // The clipboard text exists only for the duration of the scan: it is never
 // logged, stored, queued, put in an exception, or sent anywhere. Logs carry
-// counts and types only. Paste and screen-text reports are not accepted in
-// this build (nothing produces them) and are dropped by the base class.
+// counts and types only.
+//
+// Blocked pastes (block_sensitive_clipboard): the service remembers, per
+// session, the one clipboard sequence it found sensitive and its own masked
+// finding. Any newer clipboard change from that session forgets it at once.
+// A paste report from the helper is accepted only if blocking is on, the
+// helper says it intercepted the paste, and the sequence is exactly that
+// remembered one; the paste_blocked event is built from the service's own
+// finding -- nothing about sensitivity is taken from the helper, which
+// supplies only the sequence and the destination executable name. One
+// event per session+sequence per PasteEventInterval. Screen-text reports
+// are not accepted in this build and are dropped by the base class.
 public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 {
     public const string PiiDiscoveryType = "pii_discovery";
@@ -39,8 +49,13 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
     private readonly ILogger _logger;
     private readonly Func<DateTimeOffset> _now;
     private readonly PiiDetectorConfigCache _detectorConfigs;
+    public static readonly TimeSpan PasteEventInterval = TimeSpan.FromSeconds(2);
+
     private readonly object _sequenceLock = new();
     private readonly Dictionary<int, uint> _lastSequence = new();
+    // Per session: the clipboard sequence found sensitive, with the finding.
+    private readonly Dictionary<int, (uint Sequence, TextFinding Finding)> _sensitive = new();
+    private readonly Dictionary<int, (uint Sequence, DateTimeOffset At)> _lastPasteEvent = new();
 
     public ClipboardScanHandler(
         ClipboardPolicyState clipboardPolicy,
@@ -133,8 +148,67 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 
         // The verdict drives paste enforcement in the helper; only PII makes
         // content "sensitive" (clipboard_events allows paste rows for PII
-        // only). It says nothing about the finding itself.
+        // only). It says nothing about the finding itself; the service keeps
+        // the finding for a later paste_blocked event.
+        if (piiMatches.Count > 0)
+        {
+            lock (_sequenceLock)
+            {
+                if (_lastSequence.TryGetValue(session.SessionId, out var latest) && latest == message.Sequence)
+                {
+                    _sensitive[session.SessionId] = (message.Sequence, TextFinding.FromPii(piiMatches[0]));
+                }
+            }
+        }
         await channel.SendAsync(new ClipboardVerdict(message.Sequence, piiMatches.Count > 0), ct);
+    }
+
+    public override Task OnPasteAttemptedAsync(InteractiveSessionInfo session, PasteAttempted message, CancellationToken ct)
+    {
+        if (!_clipboardPolicy.Current.BlockingActive)
+        {
+            _logger.LogDebug("[CLIPBOARD] Session {Session}: paste report dropped -- block_sensitive_clipboard is off.", session.SessionId);
+            return Task.CompletedTask;
+        }
+        if (!message.Intercepted)
+        {
+            // This build's helper only reports pastes it blocked.
+            _logger.LogWarning("[CLIPBOARD] Session {Session}: helper reported a paste it did not block; ignored.", session.SessionId);
+            return Task.CompletedTask;
+        }
+
+        TextFinding finding;
+        var now = _now();
+        lock (_sequenceLock)
+        {
+            if (!_sensitive.TryGetValue(session.SessionId, out var sensitive) || sensitive.Sequence != message.Sequence)
+            {
+                _logger.LogWarning(
+                    "[CLIPBOARD] Session {Session}: paste report for clipboard change {Sequence}, which the service has not found sensitive; ignored.",
+                    session.SessionId, message.Sequence);
+                return Task.CompletedTask;
+            }
+            if (_lastPasteEvent.TryGetValue(session.SessionId, out var last) && last.Sequence == message.Sequence && now - last.At < PasteEventInterval)
+            {
+                return Task.CompletedTask;
+            }
+            _lastPasteEvent[session.SessionId] = (message.Sequence, now);
+            finding = sensitive.Finding;
+        }
+
+        var destination = SanitizeForLog(message.DestinationProcess);
+        if (destination.Length == 0)
+        {
+            destination = ClipboardHelperSensors.UnknownProcess;
+        }
+        var policyId = _loadPolicy()?.Policies
+            .FirstOrDefault(p => p.Type == ClipboardPolicySnapshot.BlockSensitiveClipboardType && p.Enabled)?.Id;
+        var provenance = new TextFindingProvenance(session.SessionId, session.UserName, policyId, now);
+
+        _queue.Enqueue(ClipboardEventItem.Paste(finding, provenance, blocked: true, destination, destinationLabel: null));
+        _logger.LogInformation("[CLIPBOARD] Session {Session}: blocked a paste of sensitive clipboard content (change {Sequence}) into {Process}.",
+            session.SessionId, message.Sequence, destination);
+        return Task.CompletedTask;
     }
 
     public override void OnDisconnected(InteractiveSessionInfo session)
@@ -142,6 +216,8 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         lock (_sequenceLock)
         {
             _lastSequence.Remove(session.SessionId);
+            _sensitive.Remove(session.SessionId);
+            _lastPasteEvent.Remove(session.SessionId);
         }
     }
 
@@ -177,6 +253,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
                 return false;
             }
             _lastSequence[sessionId] = sequence;
+            _sensitive.Remove(sessionId); // new content: whatever was sensitive is no longer on the clipboard
             return true;
         }
     }

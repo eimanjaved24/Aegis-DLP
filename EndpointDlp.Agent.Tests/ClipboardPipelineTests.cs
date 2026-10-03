@@ -73,9 +73,10 @@ public sealed class ClipboardPipelineTests : IDisposable
         return new PolicyResponse(items, "hash-" + Guid.NewGuid().ToString("N"), 60);
     }
 
+    private DateTimeOffset _clock = new(2026, 10, 3, 12, 0, 0, TimeSpan.Zero);
+
     private ClipboardScanHandler Handler() =>
-        new(_clipboard, _phishing, h => _blocklist.Contains(h), () => _policy, _queue, _log,
-            () => new DateTimeOffset(2026, 10, 3, 12, 0, 0, TimeSpan.Zero));
+        new(_clipboard, _phishing, h => _blocklist.Contains(h), () => _policy, _queue, _log, () => _clock);
 
     internal sealed class RecordingChannel : ISessionHelperChannel
     {
@@ -287,12 +288,153 @@ public sealed class ClipboardPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task PasteAndScreenReports_AreNotAcceptedInThisBuild()
+    public async Task ScreenReports_AreNotAcceptedInThisBuild()
     {
         var handler = Handler();
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(1, "notepad.exe", true), default);
         await handler.OnScreenTextAsync(Alice, new ScreenTextCaptured("Card 4111 1111 1111 1111", false, "x.exe"), default);
         Assert.Equal(0, _queue.Count());
+    }
+
+    // ------------------------------------------------------------------
+    // Blocked pastes: validated against the service's own record
+    // ------------------------------------------------------------------
+
+    private void BlockingOn()
+    {
+        _clipboard.Apply(new ClipboardPolicySnapshot(true, true));
+        _policy = Policies(monitor: true, block: true, detectors: AllDetectors);
+    }
+
+    private List<ClipboardEventItem> PasteEvents() =>
+        _queue.PeekBatch(10_000).Where(e => e.EventType != ClipboardEventType.Copy).ToList();
+
+    [Fact]
+    public async Task BlockedPaste_OfTheServicesSensitiveSequence_BecomesAPasteBlockedEvent()
+    {
+        BlockingOn();
+        var handler = Handler();
+        var (copies, _) = await Scan(Text(10, Canary + " Card 4111 1111 1111 1111"), handler);
+
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+
+        var e = Assert.Single(PasteEvents());
+        Assert.Equal((ClipboardEventType.PasteBlocked, TextFindingKind.Pii, "card_number", "notepad.exe"),
+            (e.EventType, e.FindingKind, e.DetectionType, e.DestinationProcess));
+        Assert.Equal(copies.Single().MaskedValue, e.MaskedValue); // the service's own finding
+        Assert.Equal((2, "CORP\\alice", BlockId), (e.WindowsSessionId, e.UserName, e.PolicyId));
+        Assert.Null(e.DestinationLabel);
+        var json = JsonSerializer.Serialize(e);
+        Assert.DoesNotContain(Canary, json);
+        Assert.DoesNotContain("4111 1111 1111 1111", json);
+        Assert.DoesNotContain(Canary, string.Join("\n", _log.Lines));
+    }
+
+    [Fact]
+    public async Task PasteReport_WhileOnlyMonitoring_IsDropped()
+    {
+        var handler = Handler(); // monitor_clipboard only
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_ForContentNotFoundSensitive_IsDropped()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "nothing sensitive here"), handler);
+
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default); // not sensitive
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(99, "notepad.exe", true), default); // never seen
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_ForReplacedSensitiveContent_IsDropped()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(11, "plain text"), handler); // replaced
+
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(11, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_IsSessionBound()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        await handler.OnPasteAttemptedAsync(new InteractiveSessionInfo(3, "CORP\\bob"), new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_NotIntercepted_IsDropped()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", false), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_AfterBlockingTurnedOff_IsDropped()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        _clipboard.Apply(new ClipboardPolicySnapshot(true, false));
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task PasteReport_AfterHelperReconnect_IsDropped()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        handler.OnDisconnected(Alice); // helper restarted: nothing carried over
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task RepeatedReports_AreOneEventPerInterval()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        }
+        Assert.Single(PasteEvents());
+
+        _clock += ClipboardScanHandler.PasteEventInterval;
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        Assert.Equal(2, PasteEvents().Count);
+    }
+
+    [Fact]
+    public async Task DestinationName_FromTheHelper_IsSanitized()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "bad\r\nname.exe", true), default);
+        Assert.Equal("badname.exe", Assert.Single(PasteEvents()).DestinationProcess);
     }
 
     // ------------------------------------------------------------------
