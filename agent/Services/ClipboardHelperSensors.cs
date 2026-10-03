@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading.Channels;
+using EndpointDlp.Agent.Models;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -121,7 +124,8 @@ public sealed class WindowsClipboardReader : IClipboardReader
     private static extern UIntPtr GlobalSize(IntPtr handle);
 }
 
-// The helper's sensors for this phase: clipboard observation only.
+// The helper's sensors: clipboard observation, and keyboard-paste blocking
+// that enforces the service's verdicts.
 //
 //   * Nothing is read until the service's policy says WatchClipboard, and
 //     turning it off removes the listener before Apply returns.
@@ -133,15 +137,27 @@ public sealed class WindowsClipboardReader : IClipboardReader
 //   * Plain text only (see ClipboardSnapshot). Files copied in Explorer are
 //     reported as Other: scanning them would mean the SYSTEM service opening
 //     paths the helper names, which this phase deliberately doesn't do.
-//   * Paste interception and screen capture are NOT implemented: the status
-//     says so, whatever the policy asks.
+//   * Paste blocking (PasteKeyHook) exists only while the policy asks for
+//     both clipboard watching and paste interception (block_sensitive_
+//     clipboard), and is removed as soon as either goes off. It blocks only
+//     Ctrl+V / Ctrl+Shift+V / Shift+Insert, and only when the clipboard's
+//     current sequence has a sensitive verdict from the service. Blocks are
+//     reported to the service off the hook thread -- sequence number and
+//     destination executable name only -- bounded and rate-limited.
+//   * Screen capture is NOT implemented: the status says so.
 //   * The helper never logs, stores or interprets clipboard text; it only
 //     forwards it over the restricted pipe to the service, which scans it.
 [SupportedOSPlatform("windows")]
 public sealed class ClipboardHelperSensors : IHelperSensors
 {
-    public const string NoPasteInterception = "Paste interception is not available in this build.";
     public const string NoScreenCapture = "Screen text capture is not available in this build.";
+
+    // Blocked-paste reporting: at most MaxPendingReports waiting (more are
+    // dropped in the hook), the same clipboard sequence at most once per
+    // SameSequenceReportInterval (holding Ctrl+V auto-repeats).
+    internal const int MaxPendingReports = 16;
+    internal static readonly TimeSpan SameSequenceReportInterval = TimeSpan.FromSeconds(2);
+    internal const string UnknownProcess = "unknown";
 
     private readonly ISessionHelperChannel _channel;
     private readonly HelperMessageWindow _window;
@@ -155,14 +171,27 @@ public sealed class ClipboardHelperSensors : IHelperSensors
     private bool _watching;
     private uint? _lastSent;
 
-    public ClipboardHelperSensors(ISessionHelperChannel channel, HelperMessageWindow window, IClipboardReader? reader = null)
+    private readonly Func<ClipboardSensitivityTracker, Func<uint>, Action<uint, uint>, IPasteHook> _createHook;
+    private IPasteHook? _hook; // pipe-loop thread only (Apply / DisposeAsync)
+    private readonly ConcurrentQueue<(uint Sequence, uint ProcessId)> _blocked = new();
+    private readonly AutoResetEvent _blockedSignal = new(false);
+    private readonly Task _reporter;
+    private int _pendingReports;
+
+    public ClipboardHelperSensors(
+        ISessionHelperChannel channel, HelperMessageWindow window, IClipboardReader? reader = null,
+        Func<ClipboardSensitivityTracker, Func<uint>, Action<uint, uint>, IPasteHook>? createHook = null)
     {
         _channel = channel;
         _window = window;
         _reader = reader ?? new WindowsClipboardReader();
+        _createHook = createHook ?? ((tracker, sequence, onBlocked) => new PasteKeyHookAdapter(new PasteKeyHook(tracker, sequence, onBlocked)));
         _window.ClipboardSettled += OnClipboardSettled;
         _pump = Task.Run(PumpAsync);
+        _reporter = Task.Factory.StartNew(ReportBlockedPastes, TaskCreationOptions.LongRunning);
     }
+
+    internal ClipboardSensitivityTracker Tracker => _tracker;
 
     // Called from the pipe loop only (one at a time). The window is never
     // called while _lock is held: SetClipboardListening waits for the window
@@ -200,20 +229,116 @@ public sealed class ClipboardHelperSensors : IHelperSensors
             watching = _watching;
         }
 
+        // The hook exists only while blocking is asked for AND the clipboard
+        // is actually being watched (no watching -> no verdicts to enforce).
+        string? hookError = null;
+        if (policy.InterceptPaste && watching)
+        {
+            if (_hook is null)
+            {
+                var hook = _createHook(_tracker, _reader.CurrentSequence, OnPasteBlocked);
+                if (hook.TryStart(out hookError))
+                {
+                    _hook = hook;
+                }
+                else
+                {
+                    hook.Dispose();
+                }
+            }
+        }
+        else
+        {
+            RemoveHook();
+        }
+
         string? reason = null;
         if (policy.WatchClipboard && !watching)
         {
             reason = "Could not register the clipboard listener.";
         }
-        else if (policy.InterceptPaste)
+        else if (policy.InterceptPaste && _hook is null)
         {
-            reason = NoPasteInterception;
+            reason = "Could not install the paste hook" + (hookError is null ? "." : $": {hookError}");
         }
         else if (policy.CaptureScreenText)
         {
             reason = NoScreenCapture;
         }
-        return new HelperStatus(ClipboardWatching: watching, PasteHookInstalled: false, ScreenCaptureActive: false, reason);
+        return new HelperStatus(ClipboardWatching: watching, PasteHookInstalled: _hook?.IsInstalled == true, ScreenCaptureActive: false, reason);
+    }
+
+    private void RemoveHook()
+    {
+        var hook = _hook;
+        _hook = null;
+        hook?.Dispose();
+    }
+
+    // Hook thread: must not block -- a lock-free enqueue and a kernel event
+    // set, nothing else.
+    internal void OnPasteBlocked(uint sequence, uint processId)
+    {
+        if (Interlocked.Increment(ref _pendingReports) > MaxPendingReports)
+        {
+            Interlocked.Decrement(ref _pendingReports);
+            return;
+        }
+        _blocked.Enqueue((sequence, processId));
+        _blockedSignal.Set();
+    }
+
+    // Everything the hook must not do: process lookup and pipe I/O.
+    private void ReportBlockedPastes()
+    {
+        var lastReported = new Dictionary<uint, DateTime>();
+        while (!_cts.IsCancellationRequested)
+        {
+            _blockedSignal.WaitOne(TimeSpan.FromMilliseconds(500));
+            while (_blocked.TryDequeue(out var item))
+            {
+                Interlocked.Decrement(ref _pendingReports);
+                var now = DateTime.UtcNow;
+                if (lastReported.TryGetValue(item.Sequence, out var at) && now - at < SameSequenceReportInterval)
+                {
+                    continue;
+                }
+                if (lastReported.Count >= 64)
+                {
+                    lastReported.Clear();
+                }
+                lastReported[item.Sequence] = now;
+
+                try
+                {
+                    _channel.SendAsync(new PasteAttempted(item.Sequence, ProcessName(item.ProcessId), Intercepted: true), _cts.Token)
+                        .GetAwaiter().GetResult();
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+                {
+                    return; // stopping, or the pipe is gone
+                }
+            }
+        }
+    }
+
+    // Executable name only -- never a window title or a path.
+    internal static string ProcessName(uint processId)
+    {
+        if (processId == 0)
+        {
+            return UnknownProcess;
+        }
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            var name = process.ProcessName;
+            return string.IsNullOrEmpty(name) ? UnknownProcess : TextLimits.Cap(name + ".exe", SessionHelperProtocol.MaxProcessNameChars)!;
+        }
+        catch (Exception)
+        {
+            return UnknownProcess;
+        }
     }
 
     public void OnVerdict(ClipboardVerdict verdict) =>
@@ -270,6 +395,7 @@ public sealed class ClipboardHelperSensors : IHelperSensors
 
     public async ValueTask DisposeAsync()
     {
+        RemoveHook(); // first: nothing may be blocked once we're going
         _window.ClipboardSettled -= OnClipboardSettled;
         bool wasWatching;
         lock (_lock)
@@ -284,13 +410,33 @@ public sealed class ClipboardHelperSensors : IHelperSensors
         }
         _outbox.Writer.TryComplete();
         _cts.Cancel();
+        _blockedSignal.Set();
         try
         {
-            await _pump;
+            await Task.WhenAll(_pump, _reporter);
         }
         catch (Exception)
         {
         }
         _cts.Dispose();
+        _blockedSignal.Dispose();
     }
+}
+
+// What the sensors need from the hook -- a seam so tests can run the sensors
+// without installing a real system-wide keyboard hook.
+public interface IPasteHook : IDisposable
+{
+    bool IsInstalled { get; }
+    bool TryStart(out string? error);
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class PasteKeyHookAdapter : IPasteHook
+{
+    private readonly PasteKeyHook _hook;
+    public PasteKeyHookAdapter(PasteKeyHook hook) => _hook = hook;
+    public bool IsInstalled => _hook.IsInstalled;
+    public bool TryStart(out string? error) => _hook.TryStart(out error);
+    public void Dispose() => _hook.Dispose();
 }

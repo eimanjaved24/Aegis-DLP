@@ -538,15 +538,10 @@ public sealed class ClipboardPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Sensors_NeverInterceptPastesOrCaptureScreens_AndSaySo()
+    public async Task Sensors_NeverCaptureScreens_AndSaySo()
     {
         using var window = HelperMessageWindow.TryCreate(out _)!;
         await using var sensors = new ClipboardHelperSensors(new RecordingChannel(), window, new FakeReader());
-
-        var block = sensors.Apply(new HelperPolicy(true, true, false, 30));
-        Assert.True(block.ClipboardWatching);
-        Assert.False(block.PasteHookInstalled);
-        Assert.Equal(ClipboardHelperSensors.NoPasteInterception, block.Reason);
 
         var screen = sensors.Apply(new HelperPolicy(false, false, true, 30));
         Assert.False(screen.ScreenCaptureActive);
