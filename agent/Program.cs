@@ -126,7 +126,9 @@ builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();
 builder.Services.AddSingleton<ISessionHelperProcessLauncher, WindowsSessionHelperProcessLauncher>();
-builder.Services.AddSingleton<ISessionHelperMessageHandler, StatusOnlySessionHelperHandler>();
+builder.Services.AddSingleton<ClipboardEventQueue>();
+builder.Services.AddSingleton<ISessionHelperMessageHandler, ClipboardScanHandler>();
+builder.Services.AddHostedService<ClipboardEventUploader>();
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
 builder.Services.AddHostedService<SessionHelperSupervisor>();
 

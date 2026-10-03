@@ -11,8 +11,14 @@ namespace EndpointDlp.Agent.Services;
 // CTRL_LOGOFF_EVENT isn't delivered either. So the helper keeps one hidden,
 // top-level, never-shown window whose only job here is to notice that.
 //
-// Never shown, never activated, no taskbar entry (WS_EX_TOOLWINDOW), never
-// reads anything.
+// The same window is the clipboard listener while clipboard monitoring is
+// on (AddClipboardFormatListener). Clipboard updates are debounced on the
+// window thread: a burst of changes settles into one ClipboardSettled
+// callback, raised on this thread, after ClipboardSettleDelay of quiet.
+// The window itself never reads the clipboard -- ClipboardSettled's
+// handler decides that.
+//
+// Never shown, never activated, no taskbar entry (WS_EX_TOOLWINDOW).
 [SupportedOSPlatform("windows")]
 public sealed class HelperMessageWindow : IDisposable
 {
@@ -24,6 +30,7 @@ public sealed class HelperMessageWindow : IDisposable
     private readonly Thread _thread;
     private readonly WndProcDelegate _wndProc; // kept alive for as long as the window exists
     private IntPtr _hwnd;
+    private bool _listening; // window thread only
 
     private HelperMessageWindow()
     {
@@ -32,8 +39,14 @@ public sealed class HelperMessageWindow : IDisposable
         _thread.SetApartmentState(ApartmentState.STA);
     }
 
+    public static readonly TimeSpan ClipboardSettleDelay = TimeSpan.FromMilliseconds(150);
+
     // Completes once when Windows says the session is ending.
     public Task SessionEnding => _sessionEnding.Task;
+
+    // Raised on the window thread once the clipboard has stopped changing.
+    // A handler may open the clipboard with this window as owner (Handle).
+    public event Action? ClipboardSettled;
 
     internal IntPtr Handle => _hwnd;
 
@@ -60,6 +73,11 @@ public sealed class HelperMessageWindow : IDisposable
             return null;
         }
     }
+
+    // Turns the clipboard listener on or off (on the window thread).
+    // Returns false if Windows refused to register it.
+    public bool SetClipboardListening(bool on) =>
+        _hwnd != IntPtr.Zero && SendMessageW(_hwnd, WM_APP_SET_LISTENING, new IntPtr(on ? 1 : 0), IntPtr.Zero) != IntPtr.Zero;
 
     public void Dispose()
     {
@@ -119,7 +137,45 @@ public sealed class HelperMessageWindow : IDisposable
                     _sessionEnding.TrySetResult();
                 }
                 return IntPtr.Zero;
+            case WM_APP_SET_LISTENING:
+                if (wParam != IntPtr.Zero)
+                {
+                    return new IntPtr(_listening || (_listening = AddClipboardFormatListener(hwnd)) ? 1 : 0);
+                }
+                if (_listening)
+                {
+                    RemoveClipboardFormatListener(hwnd);
+                    _listening = false;
+                }
+                KillTimer(hwnd, ClipboardTimerId);
+                return new IntPtr(1);
+            case WM_CLIPBOARDUPDATE:
+                if (_listening)
+                {
+                    // (Re)start the quiet period: only the last change of a burst is read.
+                    SetTimer(hwnd, ClipboardTimerId, (uint)ClipboardSettleDelay.TotalMilliseconds, IntPtr.Zero);
+                }
+                return IntPtr.Zero;
+            case WM_TIMER when wParam == ClipboardTimerId:
+                KillTimer(hwnd, ClipboardTimerId);
+                if (_listening)
+                {
+                    try
+                    {
+                        ClipboardSettled?.Invoke();
+                    }
+                    catch (Exception)
+                    {
+                        // A handler failure must not take down the message pump.
+                    }
+                }
+                return IntPtr.Zero;
             case WM_CLOSE:
+                if (_listening)
+                {
+                    RemoveClipboardFormatListener(hwnd);
+                    _listening = false;
+                }
                 DestroyWindow(hwnd);
                 return IntPtr.Zero;
             case WM_DESTROY:
@@ -133,6 +189,10 @@ public sealed class HelperMessageWindow : IDisposable
     internal const uint WM_CLOSE = 0x0010;
     internal const uint WM_QUERYENDSESSION = 0x0011;
     internal const uint WM_ENDSESSION = 0x0016;
+    internal const uint WM_TIMER = 0x0113;
+    internal const uint WM_CLIPBOARDUPDATE = 0x031D;
+    private const uint WM_APP_SET_LISTENING = 0x8001;
+    private static readonly IntPtr ClipboardTimerId = new(1);
     private const uint WS_POPUP = 0x80000000;
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
 
@@ -200,6 +260,18 @@ public sealed class HelperMessageWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern void PostQuitMessage(int exitCode);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetTimer(IntPtr hwnd, IntPtr id, uint elapseMs, IntPtr timerProc);
+
+    [DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr hwnd, IntPtr id);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string? moduleName);

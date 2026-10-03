@@ -169,11 +169,15 @@ public static class SessionHelperHost
             }
         }
 
-        // Without the window the helper still runs; it just can't tell the
-        // service that a logoff (rather than a crash) ended it.
+        // The window is both the clipboard listener and how Windows tells
+        // the helper its session is ending. Without it the helper still runs
+        // and reports honestly that it can't watch anything.
         using var window = HelperMessageWindow.TryCreate(out _);
+        createSensors ??= window is null
+            ? _ => new InactiveHelperSensors()
+            : channel => new ClipboardHelperSensors(channel, window);
         return SessionHelperClient
-            .RunAsync(pipeName, expectedServerSessionId: 0, createSensors ?? (_ => new InactiveHelperSensors()), CancellationToken.None,
+            .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)
             .GetAwaiter().GetResult();
     }

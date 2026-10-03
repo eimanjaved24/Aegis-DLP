@@ -90,6 +90,10 @@ public class AgentOptions
     // policy is enabled, never merely because the agent is running.
     public int ScreenTextIntervalSeconds { get; set; } = 30;
 
+    // Upload cadence for ClipboardEventQueue (POST /api/agents/clipboard-events):
+    // a flush happens once this has elapsed since the last attempt.
+    public int ClipboardEventFlushIntervalSeconds { get; set; } = 15;
+
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has
     // to consciously set this, it's never silently assumed.

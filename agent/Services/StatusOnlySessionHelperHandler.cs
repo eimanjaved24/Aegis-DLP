@@ -4,9 +4,11 @@ namespace EndpointDlp.Agent.Services;
 // what each helper says it is doing and discards any content unscanned.
 public class StatusOnlySessionHelperHandler : ISessionHelperMessageHandler
 {
-    private readonly ILogger<StatusOnlySessionHelperHandler> _logger;
+    private readonly ILogger _logger;
 
-    public StatusOnlySessionHelperHandler(ILogger<StatusOnlySessionHelperHandler> logger) => _logger = logger;
+    public StatusOnlySessionHelperHandler(ILogger<StatusOnlySessionHelperHandler> logger) : this((ILogger)logger) { }
+
+    protected StatusOnlySessionHelperHandler(ILogger logger) => _logger = logger;
 
     public virtual Task OnClipboardChangedAsync(InteractiveSessionInfo session, ClipboardChanged message, ISessionHelperChannel channel, CancellationToken ct) =>
         Task.CompletedTask;
