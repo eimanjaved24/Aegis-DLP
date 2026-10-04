@@ -2475,7 +2475,10 @@ Each row is **one finding**: for PII, the detector's masked value,
 detection type, rule name, confidence, risk score and checksum flags; for a
 URL, the host and which check matched. Plus provenance: Windows session id,
 user, the policy that applied, and for pastes the destination executable
-name (never a window title). **No clipboard text, full URL or screenshot is
+name (never a window title) plus, for a few well-known apps, a readable
+label derived from that executable name alone (e.g. `slack.exe` -> "Slack",
+`chrome.exe` -> "Browser (chrome)"; unknown apps get none), which the
+incident summary uses. **No clipboard text, full URL or screenshot is
 stored anywhere** -- there is no column that could hold one -- and the
 agent never logs clipboard content. Findings are queued locally in a
 DPAPI-encrypted queue (`clipboard-events-queue.jsonl`) until uploaded.

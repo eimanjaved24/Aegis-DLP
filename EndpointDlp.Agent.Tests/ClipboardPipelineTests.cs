@@ -468,6 +468,40 @@ public sealed class ClipboardPipelineTests : IDisposable
         Assert.Equal(2, PasteEvents().Count);
     }
 
+    [Theory]
+    [InlineData("slack.exe", "Slack")]
+    [InlineData("SLACK.EXE", "Slack")]
+    [InlineData("ms-teams.exe", "Microsoft Teams")]
+    [InlineData("Teams.exe", "Microsoft Teams")]
+    [InlineData("WhatsApp.exe", "WhatsApp Desktop")]
+    [InlineData("OUTLOOK.EXE", "Outlook")]
+    [InlineData("Telegram.exe", "Telegram Desktop")]
+    [InlineData("chrome.exe", "Browser (chrome)")]
+    [InlineData("msedge.exe", "Browser (msedge)")]
+    [InlineData("firefox", "Browser (firefox)")]
+    [InlineData("notepad.exe", null)]           // unknown: no label, the process name stays
+    [InlineData("notslack.exe", null)]          // exact match only, never a substring
+    [InlineData("slackware-tool.exe", null)]
+    [InlineData("unknown", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void DestinationLabel_ComesFromTheExecutableNameOnly(string? process, string? expected) =>
+        Assert.Equal(expected, PasteDestinationLabels.ForProcess(process));
+
+    [Fact]
+    public async Task BlockedPaste_IntoAKnownApp_CarriesItsLabel()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+
+        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "slack.exe", true), default);
+
+        var e = Assert.Single(PasteEvents());
+        Assert.Equal(("slack.exe", "Slack"), (e.DestinationProcess, e.DestinationLabel));
+        Assert.Contains("\"destination_label\":\"Slack\"", JsonSerializer.Serialize(e));
+    }
+
     [Fact]
     public async Task DestinationName_FromTheHelper_IsSanitized()
     {

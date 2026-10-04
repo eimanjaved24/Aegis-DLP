@@ -216,7 +216,8 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             .FirstOrDefault(p => p.Type == ClipboardPolicySnapshot.BlockSensitiveClipboardType && p.Enabled)?.Id;
         var provenance = new TextFindingProvenance(session.SessionId, session.UserName, policyId, now);
 
-        _queue.Enqueue(ClipboardEventItem.Paste(finding, provenance, blocked: true, destination, destinationLabel: null));
+        _queue.Enqueue(ClipboardEventItem.Paste(finding, provenance, blocked: true, destination,
+            destinationLabel: PasteDestinationLabels.ForProcess(destination)));
         _logger.LogInformation("[CLIPBOARD] Session {Session}: blocked a paste of sensitive clipboard content (change {Sequence}) into {Process}.",
             session.SessionId, message.Sequence, destination);
         return Task.CompletedTask;
