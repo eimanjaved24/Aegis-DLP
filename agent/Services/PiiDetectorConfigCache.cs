@@ -37,7 +37,7 @@ public sealed class PiiDetectorConfigCache
             }
 
             var customRegexRules = new List<PiiDiscoveryDetector.CustomRegexRule>();
-            foreach (var rule in config.CustomRegexRules)
+            foreach (var rule in config.CustomRegexRules ?? new List<CustomRegexRuleConfig>())
             {
                 try
                 {
@@ -50,18 +50,26 @@ public sealed class PiiDetectorConfigCache
                 }
             }
 
-            var customKeywordRules = config.CustomKeywordRules
+            var customKeywordRules = (config.CustomKeywordRules ?? new List<CustomKeywordRuleConfig>())
                 .Select(r => new PiiDiscoveryDetector.CustomKeywordRule(r.Name, r.Keywords))
                 .ToList();
 
+            var detectors = config.Detectors ?? new List<string>();
             var detectorConfig = new PiiDiscoveryDetector.DetectorConfig(
-                CardNumber: config.Detectors.Contains("card_number"),
-                Iban: config.Detectors.Contains("iban"),
-                NationalId: config.Detectors.Contains("national_id"),
-                Phone: config.Detectors.Contains("phone"),
-                PassportNumber: config.Detectors.Contains("passport_number"),
+                CardNumber: detectors.Contains(PiiDetectionTypes.CardNumber),
+                Iban: detectors.Contains(PiiDetectionTypes.Iban),
+                NationalId: detectors.Contains(PiiDetectionTypes.NationalId),
+                Phone: detectors.Contains(PiiDetectionTypes.Phone),
+                PassportNumber: detectors.Contains(PiiDetectionTypes.PassportNumber),
                 CustomRegexRules: customRegexRules,
-                CustomKeywordRules: customKeywordRules);
+                CustomKeywordRules: customKeywordRules,
+                Email: detectors.Contains(PiiDetectionTypes.Email),
+                BankAccount: detectors.Contains(PiiDetectionTypes.BankAccount),
+                CustomerId: detectors.Contains(PiiDetectionTypes.CustomerId),
+                OrderId: detectors.Contains(PiiDetectionTypes.OrderId),
+                Address: detectors.Contains(PiiDetectionTypes.Address),
+                DateOfBirth: detectors.Contains(PiiDetectionTypes.DateOfBirth),
+                MinConfidence: NormalizeMinConfidence(config.MinConfidence));
 
             _cachedForHash = resolvedHash;
             _cachedPolicyId = policyId;
@@ -69,6 +77,12 @@ public sealed class PiiDetectorConfigCache
             return detectorConfig;
         }
     }
+
+    // The manager validates min_confidence to [0, 1]; a stale or hand-edited
+    // policy.json is clamped rather than trusted. Absent/NaN = 0 (report
+    // everything -- the behavior before the threshold existed).
+    internal static double NormalizeMinConfidence(double? value) =>
+        value is { } v && !double.IsNaN(v) ? Math.Clamp(v, 0.0, 1.0) : 0.0;
 }
 
 public static class PiiMatchReporting

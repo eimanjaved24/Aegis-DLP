@@ -37,12 +37,21 @@ const LOCATION_TYPES = [
   { value: 'usb', label: 'USB drives' },
 ];
 
+// Must list exactly the manager's BUILT_IN_DETECTORS
+// (manager/server/src/lib/piiDetectionTypes.js) -- the server test
+// piiDetectionTypesConsistency.test.js checks this list against it.
 const DETECTORS = [
-  { value: 'card_number', label: 'Credit/debit card numbers' },
-  { value: 'iban', label: 'IBAN' },
+  { value: 'card_number', label: 'Credit/debit card numbers', hint: 'checksum-verified' },
+  { value: 'iban', label: 'IBAN', hint: 'checksum-verified' },
+  { value: 'bank_account', label: 'Bank account numbers', hint: 'only after a label like "Account no:"' },
   { value: 'national_id', label: 'CNIC (national ID)' },
-  { value: 'phone', label: 'Phone numbers' },
+  { value: 'phone', label: 'Phone numbers', hint: 'Pakistani and +international' },
+  { value: 'email', label: 'Email addresses' },
   { value: 'passport_number', label: 'Passport numbers' },
+  { value: 'customer_id', label: 'Customer IDs', hint: 'only after a label like "Customer ID:"' },
+  { value: 'order_id', label: 'Order IDs', hint: 'only after a label like "Order #:"' },
+  { value: 'address', label: 'Postal addresses', hint: 'heuristic: house/street/sector + city' },
+  { value: 'date_of_birth', label: 'Dates of birth', hint: 'only after a label like "DOB:"' },
 ];
 
 function emptyRegexRule() {
@@ -79,6 +88,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [unmatchedClassification, setUnmatchedClassification] = useState(
     policy?.discovery_config?.unmatched_classification || 'internal'
   );
+  // Minimum detection confidence, 0-1 (migration 0034). 0 reports every
+  // detection, which is also what a policy without the setting does.
+  const [minConfidence, setMinConfidence] = useState(String(policy?.discovery_config?.min_confidence ?? 0));
   const [customRegexRules, setCustomRegexRules] = useState(
     policy?.discovery_config?.custom_regex_rules?.length
       ? policy.discovery_config.custom_regex_rules.map((r) => ({ name: r.name, pattern: r.pattern }))
@@ -225,6 +237,12 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         return;
       }
 
+      const threshold = minConfidence.trim() === '' ? 0 : Number(minConfidence);
+      if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+        setError('Minimum confidence must be a number between 0 and 1.');
+        return;
+      }
+
       discoveryConfig = {
         location_types: locationTypes,
         detectors,
@@ -235,6 +253,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         // since there's nothing else to choose.
         trigger: 'on_change',
         unmatched_classification: unmatchedClassification,
+        min_confidence: threshold,
       };
     }
 
@@ -395,9 +414,32 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
                       onChange={() => toggleDetector(d.value)}
                     />
                     {d.label}
+                    {d.hint && <span className="text-xs text-slate-400">({d.hint})</span>}
                   </label>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="min-confidence">
+                Minimum confidence
+              </label>
+              <input
+                id="min-confidence"
+                type="number"
+                min="0"
+                max="1"
+                step="0.05"
+                value={minConfidence}
+                onChange={(e) => setMinConfidence(e.target.value)}
+                className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+              />
+              <p className="mt-1 text-xs text-slate-400">
+                Detections scoring below this (0-1) are ignored: no incident, no alert, no effect on the file&apos;s
+                classification. The score is a rule-based evidence score, not a probability: checksum-verified
+                card/IBAN numbers score 0.95+, labeled values like a DOB 0.75-0.85, a bare numeric ID or a weak
+                address match 0.6-0.7, custom keywords 0.5. 0 reports everything.
+              </p>
             </div>
 
             <div>

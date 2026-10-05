@@ -26,7 +26,7 @@ covers the full data model), and the existing ingest route
 | Column | Notes |
 |---|---|
 | `type` | now includes `'pii_discovery'` |
-| `discovery_config` | `jsonb`, required (and must be a JSON object) when `type = 'pii_discovery'`. Shape (validated in `routes/policies.js`, not by a DB check): `{ location_types: [...], detectors: [...], custom_regex_rules: [{name, pattern}], custom_keyword_rules: [{name, keywords}], trigger: "on_change" }` |
+| `discovery_config` | `jsonb`, required (and must be a JSON object) when `type = 'pii_discovery'`. Shape (validated in `routes/policies.js`, not by a DB check): `{ location_types: [...], detectors: [...], custom_regex_rules: [{name, pattern}], custom_keyword_rules: [{name, keywords}], trigger: "on_change", unmatched_classification?: "public"\|"internal", min_confidence?: 0..1 }`. `detectors` takes any of `manager/server/src/lib/piiDetectionTypes.js`'s `BUILT_IN_DETECTORS`. `min_confidence` (migration 0034, also range-checked by the table) drops detections below it on the agent; absent = 0 |
 
 `pii_scan_events` (migration 0022) — one row per agent-reported detection:
 
@@ -34,10 +34,10 @@ covers the full data model), and the existing ingest route
 |---|---|---|
 | `id` | uuid | PK |
 | `endpoint_id` | uuid | FK → `endpoints.id`, resolved server-side from the agent's bearer token — **never sent in the request body** |
-| `detection_type` | text | one of `card_number`, `iban`, `national_id`, `phone`, `passport_number`, `custom_regex`, `custom_keyword` |
+| `detection_type` | text | one of `card_number`, `iban`, `bank_account`, `national_id`, `phone`, `email`, `passport_number`, `customer_id`, `order_id`, `address`, `date_of_birth`, `custom_regex`, `custom_keyword` (widened by migration 0034; same list on `clipboard_events`/`screen_text_events`) |
 | `rule_name` | text, nullable | required (non-null string) when `detection_type` is `custom_regex`/`custom_keyword`; the admin-defined rule name |
 | `masked_value` | text | **the only form of the sensitive value that ever reaches this table** — the agent's detector masks before a match object is even constructed, so there is no code path for a raw value to arrive here |
-| `confidence` | numeric(3,2) | 0.00–1.00, detector's deterministic scoring (checksum-backed 0.95, shape-only 0.65, custom_regex 0.60, custom_keyword 0.50) |
+| `confidence` | numeric(3,2) | 0.00–1.00, the detector's deterministic evidence score (not a probability; see README "Detectors, confidence and threshold"). Only checksum-validated matches reach 0.90+ |
 | `risk_score` | int | 0–100 |
 | `has_checksum` / `checksum_valid` | boolean | whether the detector applies a checksum (Luhn/IBAN mod-97) to this type, and whether it passed |
 | `file_path` | text | raw path, **not hashed** — RLS + role/MFA gating is the access control on this table, not path hashing |
@@ -46,6 +46,7 @@ covers the full data model), and the existing ingest route
 | `location_type` | text | one of `desktop`, `downloads`, `documents`, `network_drive`, `usb` |
 | `policy_id` | uuid, nullable | FK → `policies.id`, set null on policy delete |
 | `occurred_at` | timestamptz | when the agent detected it |
+| `event_id` | uuid, nullable, unique | agent-generated idempotency key (migration 0034); null from older agents |
 | `content_source` | text, nullable | where the scanned text came from: `text` (file read as text) or the document extractor `docx` / `xlsx` / `pdf` (migration 0030); null from older agents |
 | `created_at` | timestamptz | when the row was inserted |
 
@@ -96,16 +97,19 @@ is rejected (`400`) on the first invalid item, nothing partially inserted.
 the message), `401` (bad/missing token), `500` (`{ "error": "internal error" }`,
 no internals leaked).
 
-**Idempotency:** there is no `event_id` and no server-side dedup on this
-route. Duplicate suppression happens one layer up, on the agent: a
-5-second content-hash cache in `FileActivityWatcher` prevents the same
-file-write from producing multiple reported detections (this was a real
-bug found and fixed during verification — `FileSystemWatcher` can raise
-multiple `Changed` events for one logical save). A network-level retry of
-an already-accepted batch is not currently deduplicated by this route; if
-that's a real risk for your traffic pattern, it would need a genuinely new
-addition (an `event_id` column + unique constraint), not something folded
-into the existing verified schema on faith.
+**Idempotency** (migration 0034): each item may carry `event_id` (a UUID
+the agent generates once, when it queues the detection). The route inserts
+with `ON CONFLICT (event_id) DO NOTHING` (supabase-js
+`upsert(..., { onConflict: 'event_id', ignoreDuplicates: true })`), so a
+batch the manager stored but whose response the agent never received is
+not stored -- or turned into incidents/alerts -- a second time when the
+agent re-sends it. Items without `event_id` (older agents) are inserted as
+before. An `event_id` that isn't a UUID rejects the batch (400). Separately,
+the agent's 5-second content-hash cache in `FileActivityWatcher` still keeps
+one logical file save from being scanned twice.
+
+**Deployment order:** apply migration 0034 before deploying this server
+version -- the insert names the `event_id` column.
 
 **Security rules:** service-role Supabase client only; no
 insert/update/delete RLS policy exists for `anon`/`authenticated` on this
@@ -211,8 +215,6 @@ curl -G https://manager.example.com/api/pii-scan-events \
 
 ## Known gaps (by design, not oversight)
 
-- No `event_id`/idempotency key on the ingest route — see
-  [Idempotency](#endpoint-1-existing-post-apiagentspii-scan-events) above.
 - No route-level (HTTP) test coverage for either endpoint — this repo has
   none for any agent-facing insert route (`print-events`,
   `browser-upload-events`, `file-events` included) or console list route;

@@ -973,7 +973,7 @@ summary of the existing detector's findings, not a second classifier:
 
 | Level | When |
 |---|---|
-| `restricted` | a checksum-verified finding (Luhn-valid card, mod-97-valid IBAN: risk 95), or bulk (10+ instances of one detector/rule in the file) |
+| `restricted` | a checksum-verified finding (Luhn-valid card, mod-97-valid IBAN: risk 95-98 -- only these can reach 90), or bulk (10+ instances of one detector/rule in the file) |
 | `confidential` | any other finding (pattern-only built-ins, custom regex/keyword rules) |
 | `internal` / `public` | no findings: the policy's **Files with no findings are classified as** setting (`unmatched_classification`, default `internal` -- finding nothing doesn't prove a file is public) |
 
@@ -1002,11 +1002,56 @@ raises no file activity events. Results are ordinary `pii_scan_events`
 (so findings become incidents exactly as on-change ones do) and
 `file_classifications` rows, both marked `scan_trigger = 'on_demand'`.
 
+**Detectors, confidence and threshold** (migration 0034). The detection
+engine (`agent/Services/PiiDiscoveryDetector.cs`) is local and offline --
+regexes, checksums, label rules and one small heuristic; no ML model or
+external service. A `pii_discovery` policy enables any of these built-ins
+(names as stored in `detection_type`; the one list is
+`manager/server/src/lib/piiDetectionTypes.js` = `agent/Services/PiiDetectionTypes.cs`,
+checked against each other, the console and the database by
+`test/piiDetectionTypesConsistency.test.js`):
+
+| Detector | Finds | Precision lever |
+|---|---|---|
+| `card_number` | 13-19 digits, spaces/dashes allowed | Luhn checksum |
+| `iban` | IBAN, any case | mod-97 checksum |
+| `bank_account` | 8-20 digits **only after an account label** (`Account number:`, `A/C No`, `Bank account #`, `account_number=`) | label required; dashed CNICs, Pakistani mobiles and filler (`00000000`) are left to their own detectors |
+| `national_id` | Pakistani CNIC (5-7-1) | shape + context |
+| `phone` | Pakistani mobile (03xx / +92 3xx), any `+`-prefixed international number (8-15 digits), local numbers after `Tel:`/`Phone:`/`Mobile:` | `+` or a label required for non-Pakistani formats |
+| `email` | common addresses (`user@example.com`, `first.last@example.co.uk`, `user+tag@...`) | structure checks; asset names like `logo@2x.png` rejected |
+| `passport_number` | Pakistani passport shape (2 letters + 7 digits) | context |
+| `customer_id` / `order_id` | an identifier **only after a customer/order label** (`Customer ID: CUST-12345`, `Order #: 12345`, `order_id=ORD-2026-00123`) | label required; bare numbers need 4+ digits |
+| `address` | addresses with house/street/sector/city/postal parts (`House 12, Street 4, F-8, Islamabad`, `123 Main Street, Lahore`) | heuristic: needs a house, street or area part and 3+ part types (2+ with an `Address:` label) on one line |
+| `date_of_birth` | a real, past, plausible date **only after a birth-date label** (`DOB:`, `Date of Birth:`, `date_of_birth=`, `Born on`) | impossible (31/02), future or 130+-year-old dates rejected |
+
+Plus the policy's custom regex rules (500 ms match timeout each) and
+keyword rules. Values near `test`, `sample`, `example`, `dummy`... are
+suppressed as placeholders. Every reported value is masked on the agent
+(`4111 **** **** 1111`, `a***@contoso.com`, `**/**/2002`, `****, Lahore`).
+
+`confidence` is a deterministic **evidence score** (0-1, two decimals), not
+a probability: a base per kind of evidence plus named signals --
+checksum-validated 0.95 (+0.03 with context words), email 0.80 (+0.08),
+labeled DOB 0.85 (`born` 0.75; -0.05 for a two-digit year or a day/month
+ambiguity), labeled bank account 0.70-0.75 (+0.10 bank context),
+customer/order id 0.60 (+0.10 letter prefix, +0.10 explicit `ID`/`Number`
+label), shape-only CNIC/phone/passport 0.65 (+0.15-0.20 context),
+international phone 0.60, address 0.40 + 0.10 per part type (+0.10 label,
+max 0.80), custom regex 0.60, keyword 0.50. Anything without a passing
+checksum is capped at 0.89. `risk_score` is confidence x 100, raised to 100
+for bulk (10+ of one type in a file).
+
+**Minimum confidence** (`discovery_config.min_confidence`, the policy
+form's *Minimum confidence*): detections scoring below it are dropped on
+the agent -- no event, incident, alert, or effect on classification or
+bulk counts. Validated 0-1 by the API (and a table check); absent = 0,
+which reports everything, as before the setting existed.
+
 **Sensitive-data discovery in documents.** Besides `txt`, `csv`, `log`
 and `json`, the PII scan (still gated by an active `pii_discovery` policy,
 location and extension exactly as before) now reads `docx`, `xlsx` and
 `pdf`: their text is extracted and run through the *same* detectors
-(card/Luhn, IBAN/mod-97, CNIC, phone, passport, custom rules) with the
+(see **Detectors, confidence and threshold** below) with the
 same confidence/risk scoring, and each detection records its
 `content_source` (`text`, `docx`, `xlsx` or `pdf`, migration 0030). Only
 masked values are ever stored; extracted text never leaves the scan.

@@ -75,7 +75,11 @@ describe('validateClipboardEventItem', () => {
   });
 
   test('a PII finding needs detector output and must not carry URL fields', () => {
-    assert.match(validateClipboardEventItem(copy({ detection_type: 'email' }), 0), /detection_type must be one of/);
+    assert.match(validateClipboardEventItem(copy({ detection_type: 'ssn' }), 0), /detection_type must be one of/);
+    // The types added in migration 0034 are accepted like the original ones.
+    for (const t of ['email', 'bank_account', 'customer_id', 'order_id', 'address', 'date_of_birth']) {
+      assert.equal(validateClipboardEventItem(copy({ detection_type: t }), 0), null, t);
+    }
     assert.match(validateClipboardEventItem(copy({ masked_value: '' }), 0), /masked_value is required/);
     assert.match(validateClipboardEventItem(copy({ masked_value: 'x'.repeat(513) }), 0), /masked_value is required/);
     assert.match(validateClipboardEventItem(copy({ confidence: 1.5 }), 0), /confidence/);

@@ -1102,7 +1102,8 @@ public class FileActivityWatcher : BackgroundService
                     piiPolicy.Id,
                     now,
                     ContentSource: contentSource,
-                    ScanTrigger: scanTrigger);
+                    ScanTrigger: scanTrigger,
+                    EventId: Guid.NewGuid().ToString());
 
                 _piiScanQueue.Enqueue(item);
             }
@@ -1202,7 +1203,8 @@ public class FileActivityWatcher : BackgroundService
         }
     }
 
-    private async Task MaybeFlushPiiScanAsync(CancellationToken ct)
+    // Internal for EndpointDlp.Agent.Tests (PiiScanEventQueueTests) -- see InternalsVisibleTo.cs.
+    internal async Task MaybeFlushPiiScanAsync(CancellationToken ct)
     {
         var queued = _piiScanQueue.Count();
         if (queued == 0)
@@ -1228,16 +1230,22 @@ public class FileActivityWatcher : BackgroundService
             return;
         }
 
-        var batch = _piiScanQueue.PeekBatch(batchSize);
+        var batch = _piiScanQueue.PeekBatch(batchSize, out var linesRead);
         if (batch.Count == 0)
         {
+            // Nothing sendable at the head: only unreadable lines. Drop them
+            // so they can't block the queue forever.
+            if (linesRead > 0)
+            {
+                _piiScanQueue.RemoveFlushed(linesRead);
+            }
             return;
         }
 
         try
         {
             var response = await _api.UploadPiiScanEventsAsync(identity.ApiToken, new PiiScanEventBatchRequest(batch), ct);
-            _piiScanQueue.RemoveFlushed(batch.Count);
+            _piiScanQueue.RemoveFlushed(linesRead);
             _lastPiiScanFlush = DateTime.UtcNow;
             _logger.LogInformation(
                 "Flushed {Sent} PII scan event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",

@@ -10,93 +10,240 @@ namespace EndpointDlp.Agent.Services;
 // trained ML.NET classifier (PiiClassifierService) that every candidate
 // funneled through, plus OCR-tolerance normalization (dash/letter-digit
 // lookalike handling) tuned for noisy screen-OCR input. Both are out of
-// scope for this feature (real file content reads, not OCR): this file
-// keeps only the parts that are genuinely data-source-agnostic --
-// checksum validators (Luhn, IBAN mod-97), the 5 in-scope regex shapes,
-// and the masking helpers -- and replaces the ML scoring stage with a
-// deterministic checksum + negative-keyword heuristic so detection stays
-// fully explainable and testable against known vectors, per this round's
-// scope ("regex + checksum only, ML.NET stage deferred").
+// scope here: detection is local, offline and deterministic -- checksum
+// validators (Luhn, IBAN mod-97), bounded regex shapes, label/context
+// rules and a small address heuristic -- so every result is explainable
+// and testable against known vectors. No external service or ML model is
+// involved anywhere in this file.
 //
-// Scope: card_number, iban, national_id (CNIC), phone, passport_number,
-// plus admin-defined custom regex and custom keyword rules. Nothing else
-// -- no email/IP/cloud-credential/e-commerce/insider-threat types from
-// the source branch; those were out of scope for this round and are not
-// reproduced here even partially.
+// Detection types (wire names in PiiDetectionTypes):
+//   card_number     -- 13-19 digits, Luhn-validated
+//   iban            -- IBAN shape, mod-97-validated
+//   bank_account    -- 8-20 digits, ONLY right after an account label
+//                      ("Account number:", "A/C No", "bank account #" ...)
+//   national_id     -- Pakistani CNIC (5-7-1 digits)
+//   phone           -- Pakistani mobile (03xx / +92 3xx), any '+'-prefixed
+//                      international number (E.164 length), or a local
+//                      number right after a phone label ("Tel:", "Mobile:")
+//   email           -- RFC-5322-style common addresses
+//   passport_number -- Pakistani passport shape (2 letters + 7 digits)
+//   customer_id     -- an identifier right after a customer label
+//   order_id        -- an identifier right after an order label
+//   address         -- a heuristic over address components (see
+//                      DetectAddresses for exactly what counts)
+//   date_of_birth   -- a real, plausible past date right after a
+//                      birth-date label
+//   custom_regex / custom_keyword -- admin-defined rules from the policy
+//
+// Confidence: see ComputeConfidence. It is a deterministic EVIDENCE SCORE in
+// [0, 1], not a statistical probability -- nothing here is trained.
 public static class PiiDiscoveryDetector
 {
+    // Built-in patterns are linear by construction, but every one still
+    // gets a match timeout as a backstop: scanning runs on endpoints, and a
+    // pathological input must never hang a scan. A detector that times out
+    // is skipped (see RunDetector); the others still run.
+    private static readonly TimeSpan BuiltInTimeout = TimeSpan.FromSeconds(2);
+
+    private const RegexOptions Opts = RegexOptions.Compiled | RegexOptions.CultureInvariant;
+    private const RegexOptions OptsI = Opts | RegexOptions.IgnoreCase;
+
     // --- Built-in detector patterns (from split/pii-detection, OCR
     // tolerance stripped) --------------------------------------------
 
     private static readonly Regex CardNumberPattern =
-        new(@"\b(?:\d[ -]?){13,19}\b", RegexOptions.Compiled);
+        new(@"\b(?:\d[ -]?){13,19}\b", Opts, BuiltInTimeout);
 
     // Case-insensitive: real IBANs are printed in caps, but plenty of
     // people type them lowercase (e.g. "gb29nwbk..."), and the shape
     // check has no reason to reject that -- the checksum below is the
     // real validation gate either way.
     private static readonly Regex IbanPattern =
-        new(@"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new(@"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", OptsI, BuiltInTimeout);
 
     // Pakistani CNIC: 5 digits - 7 digits - 1 digit, dash optional.
-    // Source branch also tolerated a set of OCR-confusable letters
-    // (O/o, I/l, S/s, B/b, Z/z, U/u) in digit positions and normalized
-    // them back to digits before masking -- that's OCR-noise tolerance,
-    // dropped here since real file reads don't have that noise source.
-    // Strictly digits only.
+    // Strictly digits only (the source branch's OCR-confusable letter
+    // tolerance is dropped -- real file reads don't have that noise).
     private static readonly Regex NationalIdPattern =
-        new(@"\b\d{5}-?\d{7}-?\d{1}\b", RegexOptions.Compiled);
+        new(@"\b\d{5}-?\d{7}-?\d{1}\b", Opts, BuiltInTimeout);
 
     // Pakistani mobile format: +92 or 0, then 3xx, then 7 digits, with
-    // optional space/dash separators.
-    //
-    // FIXED from source branch's pattern (a bug found by
-    // PiiDiscoveryDetectorTests.Phone_InternationalFormat_IsDetected,
-    // not present in the split/pii-detection original either): a single
-    // leading \b before "(?:\+92|0)" cannot correctly bound both
-    // alternatives. \b requires a word/non-word transition; '0' is a
-    // word character, so \b0 behaves as expected, but '+' is NOT a word
-    // character, so \b immediately before '+92' requires the preceding
-    // character to also be a word character -- which is never true when
-    // a phone number follows whitespace, punctuation, or the start of a
-    // string (i.e. essentially every real case). The +92 branch was
-    // effectively unreachable in practice. Fixed by giving each
-    // alternative its own boundary: \b0 for the digit-led branch
-    // (unchanged behavior -- still correctly rejects a bare '0' embedded
-    // mid-word, e.g. doesn't match inside "no03001234567"), and a
-    // negative lookbehind for a digit, (?<!\d)\+92, for the plus-led
-    // branch (allows '+92' after whitespace/punctuation/string-start,
-    // still blocks matching mid-digit-run).
-    //
-    // SECOND FIX (found manually, not by a failing test this time): the
-    // pattern above only allowed a separator between the "3xx" exchange
-    // and the last 7 digits, never between the country code and the
-    // exchange -- so "+923001234567" and "+92300-1234567" matched, but
-    // the equally common "+92 300 1234567" or "+92-300-1234567" (a
-    // separator right after the country code) did not, silently.
-    // Verified with a small script against both the old and new pattern
-    // before changing this, to confirm the fix closes exactly this gap
-    // without opening up new false positives on unrelated digit runs. A
-    // second optional [- ]? after the (?:\b0|(?<!\d)\+92) group closes
-    // it for both branches -- harmless for the "0" branch too (a bare
-    // local number essentially never has a separator directly after the
-    // leading 0, so this doesn't meaningfully loosen that branch).
+    // optional space/dash separators. Each alternative has its own
+    // boundary: \b0 for the digit-led branch, (?<!\d)\+92 for the plus-led
+    // one ('+' is not a word character, so a shared leading \b made the
+    // +92 branch unreachable after whitespace/punctuation -- the bug
+    // PiiDiscoveryDetectorTests.Phone_InternationalFormat_IsDetected
+    // found). The [- ]? after the prefix allows "+92 300 1234567" and
+    // "+92-300-1234567" as well as the compact form.
     private static readonly Regex PhonePattern =
-        new(@"(?:\b0|(?<!\d)\+92)[- ]?3\d{2}[- ]?\d{7}\b", RegexOptions.Compiled);
+        new(@"(?:\b0|(?<!\d)\+92)[- ]?3\d{2}[- ]?\d{7}\b", Opts, BuiltInTimeout);
+
+    // International numbers: a '+' and country code, then 2-5 digit groups
+    // with optional single separators / parentheses. The groups are atomic
+    // so a long digit run fails fast instead of trying every split; the
+    // E.164 length rule (8-15 digits in total) is checked after matching.
+    // A '+' is required: a bare digit run without one is far too ambiguous
+    // to call a phone number (see LabeledPhonePattern for the labeled case).
+    private static readonly Regex InternationalPhonePattern =
+        new(@"(?<![\w+])\+[1-9]\d{0,2}(?>(?:[ .-]?\(?\d{1,4}\)?){2,5})(?![\d\w])", Opts, BuiltInTimeout);
+
+    // A local number with no '+', but only right after a phone label.
+    private static readonly Regex LabeledPhonePattern =
+        new(@"\b(?:phone|tel|telephone|mobile|cell|cellphone|landline|fax|whatsapp)(?:[ \t]*(?:no\.?|number|#))?[ \t]*[:#=.-]?[ \t]*" +
+            @"(?<value>\(?\d{2,5}\)?[ .-]?\d{3,4}[ .-]?\d{3,5})(?![\d\w])", OptsI, BuiltInTimeout);
 
     // Pakistani passport format: 2 letters + 7 digits (e.g. AB1234567).
-    // No checksum digit exists for this format -- same honest limitation
-    // as the source branch; context (negative keywords) is the only
-    // lever available to cut false positives here.
+    // No checksum digit exists for this format; context words are the
+    // only lever (see the confidence model).
     private static readonly Regex PassportPattern =
-        new(@"\b[A-Z]{2}\d{7}\b", RegexOptions.Compiled);
+        new(@"\b[A-Z]{2}\d{7}\b", Opts, BuiltInTimeout);
 
-    // Negative keywords: the same false-positive signal the source
-    // branch used (a structurally/checksum-valid value that's obviously
-    // a documentation/test placeholder, e.g. Visa's own public test
-    // number 4111111111111111 is genuinely Luhn-valid). Carried forward
-    // as-is since it's data-source-agnostic and doesn't depend on the ML
-    // stage at all.
+    // Email: local part of the common unquoted form (no leading/trailing or
+    // doubled dot -- checked after matching), '@', 1-8 dot-separated domain
+    // labels and an alphabetic TLD. The lookbehind keeps it from starting
+    // mid-token, the lookahead from stopping mid-domain. Quoted local parts
+    // and IP-literal domains (legal per RFC 5322, vanishingly rare in real
+    // documents) are deliberately not matched.
+    private static readonly Regex EmailPattern =
+        new(@"(?<![\w.%+-])(?<local>[A-Za-z0-9_%+-](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9_%+-])?)@" +
+            @"(?<domain>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,8}(?<tld>[A-Za-z]{2,24}))(?![\w-]|\.[A-Za-z0-9])",
+            Opts, BuiltInTimeout);
+
+    // "logo@2x.png", "icon@3x.svg" -- asset names that look exactly like
+    // an address. A TLD that is a common file extension is never an email.
+    private static readonly HashSet<string> FileExtensionTlds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico", "tif", "tiff", "js", "mjs", "ts", "css",
+        "txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "json", "xml", "html", "htm",
+        "log", "csv", "exe", "dll", "md",
+    };
+
+    // --- Labeled identifiers --------------------------------------------
+    //
+    // Customer IDs, order IDs and bank account numbers have no shape of
+    // their own -- "12345" is everything and nothing. These detectors only
+    // ever fire on a value that directly follows a label naming what it is,
+    // and the confidence model scores how specific that label and value are.
+    // Every quantifier is bounded, and labels/separators are disjoint
+    // character sets, so these stay linear.
+
+    // Shared "label ... value" separator: up to a few spaces, an optional
+    // ':', '=', '#', '-' or "is", up to a few more spaces, optional '#'.
+    private const string LabelSeparator = @"[ \t]{0,3}(?:[:=#-]|is\b)?[ \t]{0,3}#?[ \t]{0,2}";
+
+    // Optional letter prefix (CUST-, C, ORD), a digit run, optional extra
+    // segments (ORD-2026-00123). Pure-digit values need at least 4 digits
+    // -- enforced after matching, so "Order #1" never counts.
+    private const string IdentifierValue =
+        @"(?<value>(?<prefix>[A-Za-z]{1,6}[-_]?)?\d{3,12}(?:[-_/][A-Za-z0-9]{1,10}){0,3})(?![\w-])";
+
+    private static readonly Regex CustomerIdPattern =
+        new(@"\b(?<label>(?:customer|client|cust\.?)[ \t_-]{0,2}(?<kind>id(?:entifier)?|number|num|no\.?|#|ref(?:erence)?|code))" +
+            LabelSeparator + IdentifierValue, OptsI, BuiltInTimeout);
+
+    private static readonly Regex OrderIdPattern =
+        new(@"\b(?<label>(?:purchase[ \t]+order|order|ord\.?)[ \t_-]{0,2}(?<kind>id(?:entifier)?|number|num|no\.?|#|ref(?:erence)?|code))" +
+            LabelSeparator + IdentifierValue, OptsI, BuiltInTimeout);
+
+    // Account labels, most specific first. "account number" on its own is
+    // accepted (the classic "Account number: ...") -- the bank-context
+    // bonus is what lifts a bare one higher.
+    private static readonly Regex BankAccountPattern =
+        new(@"(?<label>\bbank[ \t]+(?:account|acct\.?|a/c)(?:[ \t_-]{0,2}(?:number|num|no\.?|#))?" +
+            @"|\b(?:account|acct\.?)[ \t_-]{0,2}(?:number|num|no\.?|#)" +
+            @"|(?<![\w/])a/c(?:[ \t]{0,2}(?:number|num|no\.?|#))?)" +
+            LabelSeparator + @"(?<value>\d(?:[ -]?\d){7,19})(?![\d\w-])", OptsI, BuiltInTimeout);
+
+    // --- Date of birth ---------------------------------------------------
+
+    private const string MonthNames =
+        "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+
+    // A birth-date label, then one of four date forms (named groups say
+    // which; the *y groups are the year, kept visible when masking):
+    //   2002-05-12 (ISO)   12/05/2002 or 05/12/02 (numeric)
+    //   12 May 2002        May 12, 2002
+    private static readonly Regex DateOfBirthPattern =
+        new(@"\b(?<label>d\.?o\.?b\b\.?|date[ \t_-]{0,2}of[ \t_-]{0,2}birth|birth[ \t_-]{0,2}date|birthdate|birthday|born(?:[ \t]+on)?)" +
+            LabelSeparator +
+            @"(?<value>(?<iy>\d{4})[-/.](?<im>\d{1,2})[-/.](?<id>\d{1,2})" +
+            @"|(?<na>\d{1,2})[-/.](?<nb>\d{1,2})[-/.](?<ny>\d{4}|\d{2})" +
+            @"|(?<td>\d{1,2})(?:st|nd|rd|th)?[ \t]+(?<tm>" + MonthNames + @")\.?,?[ \t]+(?<ty>\d{4})" +
+            @"|(?<um>" + MonthNames + @")\.?[ \t]+(?<ud>\d{1,2})(?:st|nd|rd|th)?,?[ \t]+(?<uy>\d{4}))(?![\d\w])",
+            OptsI, BuiltInTimeout);
+
+    private const int MaxPlausibleAgeYears = 130;
+
+    // --- Address components (see DetectAddresses) -------------------------
+
+    private static readonly Regex AddressLabelPattern =
+        new(@"\b(?:(?:home|residential|postal|mailing|billing|shipping|delivery|permanent|current|present)[ \t]+)?address\b[ \t]*[:=-]" +
+            @"|\baddr\.?[ \t]*:", OptsI, BuiltInTimeout);
+
+    // "House 12", "H. No 5", "Flat #3", "Plot 45-B", "Apt 4".
+    private static readonly Regex AddressHousePattern =
+        new(@"\b(?:house|h\.?[ \t]?no|plot|flat|apartment|apt|unit|suite|building|bldg|shop)\.?[ \t]*(?:no\.?|number|#)?[ \t]*[:#]?[ \t]*\d{1,5}(?:[ \t]?-?[A-Za-z]\b)?",
+            OptsI, BuiltInTimeout);
+
+    // A leading number that is followed (within two Capitalised words) by
+    // a street word: "123 Main Street", "12-B, Street 7". Capitalisation is
+    // required for the in-between words so prose like "3 times on main
+    // street" does not count.
+    private static readonly Regex AddressNumberedStreetPattern =
+        new(@"\b\d{1,5}(?:-?[A-Za-z])?\b,?[ \t]+(?=(?-i:(?:[A-Z][A-Za-z]{0,20}[ \t]+){0,2})(?:street|road|avenue|lane|boulevard|highway|st\.|rd\.|ave\.)(?![\w]))",
+            OptsI, BuiltInTimeout);
+
+    private static readonly Regex AddressStreetPattern =
+        new(@"(?:\b(?:street|road|avenue|lane|boulevard|highway|gali|mohalla)\b|\b(?:st|rd|ave|blvd)\.)(?:[ \t]*(?:no\.?|#)?[ \t]*\d{1,4}\b)?",
+            OptsI, BuiltInTimeout);
+
+    // "Sector G-10", "Block 7", "Phase 5", Islamabad-style sectors ("F-8",
+    // "I-8/4") and a few well-known housing areas.
+    private static readonly Regex AddressAreaPattern =
+        new(@"\b(?:sector|block|phase|colony|society|scheme)[ \t]*[:#-]?[ \t]*[A-Za-z]?-?\d{1,3}(?:/\d{1,2})?\b" +
+            @"|\b(?-i:[A-I]-\d{1,2}(?:/\d)?)\b" +
+            @"|\b(?-i:DHA|Bahria Town|Gulberg|Clifton|Model Town|Johar Town|Gulshan-e-Iqbal|Cantt)\b",
+            OptsI, BuiltInTimeout);
+
+    // Capitalised city names only (a lowercase "lahore" in prose is rarer
+    // in an address and cheaper to miss than to over-flag). Pakistani
+    // cities first, then a short list of large international ones -- not a
+    // gazetteer; see the limitations note on DetectAddresses.
+    private static readonly Regex AddressCityPattern =
+        new(@"\b(?-i:Islamabad|Rawalpindi|Lahore|Karachi|Peshawar|Quetta|Multan|Faisalabad|Hyderabad|Sialkot|Gujranwala|" +
+            @"Abbottabad|Bahawalpur|Sargodha|Sukkur|Mardan|Gujrat|Larkana|Sheikhupura|Muzaffarabad|" +
+            @"London|Manchester|Birmingham|Dubai|Abu Dhabi|Sharjah|Riyadh|Jeddah|Doha|Toronto|Vancouver|" +
+            @"New York|Chicago|Los Angeles|Houston|Sydney|Melbourne)\b", Opts, BuiltInTimeout);
+
+    // 5-digit (PK/US, with optional ZIP+4) or UK-style postcodes.
+    private static readonly Regex AddressPostalPattern =
+        new(@"\b\d{5}(?:-\d{4})?\b|\b(?-i:[A-Z]{1,2}\d[A-Z\d]?[ \t]?\d[A-Z]{2})\b", Opts, BuiltInTimeout);
+
+    // Components further apart than this (or on different lines) are not
+    // the same address.
+    private const int AddressMaxGap = 25;
+
+    // --- Context words (confidence model) ----------------------------------
+
+    // Words that, near a match, corroborate what it is. Matched on word
+    // boundaries in the context window around the match (not the match).
+    private static readonly Regex CardContext = Ctx("card", "credit", "debit", "visa", "mastercard", "amex", "cc", "cvv", "expiry", "exp");
+    private static readonly Regex IbanContext = Ctx("iban", "bank", "account", "swift", "bic", "beneficiary", "transfer");
+    private static readonly Regex BankContext = Ctx("bank", "branch", "iban", "swift", "bic", "beneficiary", "title", "transfer", "deposit");
+    private static readonly Regex NationalIdContext = Ctx("cnic", "nic", "nicop", "national id", "national identity", "identity card", "id card", "nadra");
+    private static readonly Regex PhoneContext = Ctx("phone", "tel", "telephone", "mobile", "cell", "call", "contact", "whatsapp", "sms", "fax");
+    private static readonly Regex EmailContext = Ctx("email", "e-mail", "mail", "contact", "reach", "write to");
+    private static readonly Regex PassportContext = Ctx("passport", "travel document");
+
+    private static Regex Ctx(params string[] words) =>
+        new(@"\b(?:" + string.Join("|", words.Select(Regex.Escape)) + @")\b", OptsI, BuiltInTimeout);
+
+    // Negative keywords: a structurally/checksum-valid value next to one of
+    // these is a documentation/test placeholder (Visa's public test number
+    // 4111111111111111 is genuinely Luhn-valid), so it is suppressed
+    // outright. Checked in the context AROUND a match, not in the matched
+    // text itself -- otherwise an address at example.com, or a custom
+    // keyword rule for the word "demo", would always suppress itself.
     private static readonly string[] NegativeKeywords =
     {
         "test", "sample", "dummy", "example", "lorem", "placeholder", "version", "demo",
@@ -106,34 +253,48 @@ public static class PiiDiscoveryDetector
 
     private const int ContextWindowRadius = 40;
 
+    // A file full of one type (a 5MB CSV of emails) would otherwise build a
+    // record per row. Past this many instances of one detector/rule in one
+    // scan, further instances add nothing: the group is already bulk (see
+    // BulkInstanceThreshold), reported as one event, and the file is
+    // already restricted. Bounds memory and the overlap pass.
+    public const int MaxMatchesPerDetector = 10_000;
+
     public record DetectionMatch(
         string DetectionType,
         string MaskedValue,
+        // Deterministic evidence score in [0, 1], rounded to 2 decimals
+        // (what pii_scan_events.confidence numeric(3,2) stores, so the
+        // policy threshold compares exactly what is persisted). NOT a
+        // probability -- see ComputeConfidence.
         double Confidence,
         int RiskScore,
         bool HasChecksum,
         bool ChecksumValid,
         int NegativeKeywordHits,
-        // Where in the scanned text this match was found. Already
-        // computed by every caller of BuildMatch (used internally for
-        // the negative-keyword context window) -- exposed here so a
-        // caller can tell two matches apart even when they produced the
-        // same MaskedValue, and so overlapping matches across detector
-        // types can be de-duplicated (see SuppressOverlappingMatches).
+        // Where in the (normalized) scanned text this match was found --
+        // lets a caller tell two matches with the same MaskedValue apart,
+        // and is what overlapping matches are de-duplicated on.
         int StartIndex,
         int EndIndex,
         string? RuleName = null); // set for custom_regex / custom_keyword matches
 
     // Admin-defined custom rules, sourced from the active discovery
-    // policy. Kept as simple named wrappers (not compiled once at policy
-    // load time in this file) so the caller controls compilation/caching
-    // lifetime against however often policy content changes.
+    // policy. Kept as simple named wrappers so the caller controls
+    // compilation/caching lifetime (see PiiDetectorConfigCache).
     public record CustomRegexRule(string Name, Regex Pattern);
 
     public record CustomKeywordRule(string Name, IReadOnlyList<string> Keywords);
 
     // Which built-in detectors are active for a given scan -- driven by
     // the active policy's detector list, never hardcoded to "all on".
+    // The detectors added after the first release default to off, so a
+    // caller that doesn't name them never gets them.
+    //
+    // MinConfidence is the policy's discovery_config.min_confidence: a
+    // match scoring below it is dropped before anything else sees it (no
+    // event, no incident, no classification, no bulk count). 0 = report
+    // everything, the behavior before the threshold existed.
     public record DetectorConfig(
         bool CardNumber,
         bool Iban,
@@ -141,16 +302,19 @@ public static class PiiDiscoveryDetector
         bool Phone,
         bool PassportNumber,
         IReadOnlyList<CustomRegexRule>? CustomRegexRules = null,
-        IReadOnlyList<CustomKeywordRule>? CustomKeywordRules = null);
+        IReadOnlyList<CustomKeywordRule>? CustomKeywordRules = null,
+        bool Email = false,
+        bool BankAccount = false,
+        bool CustomerId = false,
+        bool OrderId = false,
+        bool Address = false,
+        bool DateOfBirth = false,
+        double MinConfidence = 0.0);
 
-    // Entry point. Every caller (the file-scan hook) must pass a
-    // DetectorConfig built from the active policy -- there is no
-    // "scan everything" default so a caller can't accidentally scan with
-    // detectors the policy never enabled. Returns nothing at all (not
-    // even an empty-but-invoked scan) is the caller's responsibility to
-    // enforce by not calling Scan() when no policy applies -- see the
-    // file-scan hook's policy-gating, which must prevent the file *read*
-    // itself, not just discard results from here.
+    // Entry point. Every caller must pass a DetectorConfig built from the
+    // active policy -- there is no "scan everything" default. Not calling
+    // Scan() at all when no policy applies is the caller's job (the
+    // file-scan hook's gating prevents the file *read* itself).
     public static IReadOnlyList<DetectionMatch> Scan(string text, DetectorConfig config)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -158,91 +322,138 @@ public static class PiiDiscoveryDetector
             return Array.Empty<DetectionMatch>();
         }
 
-        // Evasion resistance: fold full-width digits (e.g. the CJK-locale
-        // "４１１１" someone might paste in from a full-width-input source)
-        // down to their ASCII equivalents, and strip zero-width
-        // characters (U+200B/200C/200D, U+FEFF) that are invisible in any
-        // viewer but would otherwise sit between digits and silently
-        // break every regex below. Both are cheap, well-known ways to
-        // dodge a naive digit-shape scanner, so this runs unconditionally
-        // before any detector sees the text.
-        //
-        // Note: this can shift character positions relative to the raw
-        // file bytes (stripped characters no longer occupy space), so
-        // StartIndex/EndIndex on the results below are offsets into this
-        // normalized text, not the original file content.
+        // Evasion resistance: fold full-width digits (e.g. "４１１１") to
+        // ASCII and strip zero-width characters (U+200B/200C/200D, U+FEFF)
+        // that would otherwise sit invisibly between digits and break every
+        // regex below. StartIndex/EndIndex on the results are offsets into
+        // this normalized text, not the original file content.
         text = NormalizeForEvasionResistance(text);
 
         var matches = new List<DetectionMatch>();
+        var counts = new Dictionary<(string, string?), int>();
+
+        // Adds a match unless it was suppressed, is below the policy's
+        // threshold, or its detector/rule already hit the per-scan cap.
+        // Returns false once the cap is reached so the loop can stop.
+        bool Add(DetectionMatch? match)
+        {
+            if (match is null || match.Confidence < config.MinConfidence)
+            {
+                return true;
+            }
+            var key = (match.DetectionType, match.RuleName);
+            counts.TryGetValue(key, out var n);
+            if (n >= MaxMatchesPerDetector)
+            {
+                return false;
+            }
+            counts[key] = n + 1;
+            matches.Add(match);
+            return true;
+        }
 
         if (config.CardNumber)
         {
-            foreach (Match m in CardNumberPattern.Matches(text))
+            RunDetector(() =>
             {
-                var digitsOnly = Regex.Replace(m.Value, @"[ -]", "");
-                if (digitsOnly.Length is < 13 or > 19 || !PassesLuhn(digitsOnly))
+                foreach (Match m in CardNumberPattern.Matches(text))
                 {
-                    continue; // digit run that isn't actually a valid card number
-                }
+                    var digitsOnly = Regex.Replace(m.Value, @"[ -]", "");
+                    if (digitsOnly.Length is < 13 or > 19 || !PassesLuhn(digitsOnly))
+                    {
+                        continue; // digit run that isn't actually a valid card number
+                    }
 
-                var match = BuildMatch("card_number", MaskCardNumber(digitsOnly), text, m.Index, m.Length,
-                    hasChecksum: true, checksumValid: true);
-                if (match is not null) matches.Add(match);
-            }
+                    var confidence = ComputeConfidence(ChecksumValidated, HasContext(text, m.Index, m.Length, CardContext) ? ChecksumContextBonus : 0, checksumValid: true);
+                    if (!Add(BuildMatch(PiiDetectionTypes.CardNumber, MaskCardNumber(digitsOnly), text, m.Index, m.Length,
+                            hasChecksum: true, checksumValid: true, confidence))) break;
+                }
+            });
         }
 
         if (config.Iban)
         {
-            foreach (Match m in IbanPattern.Matches(text))
+            RunDetector(() =>
             {
-                // Normalize case once here rather than teaching the
-                // checksum/masking helpers to be case-insensitive
-                // themselves -- everything downstream of this line always
-                // sees upper-case, exactly as if the source text had been
-                // typed in caps to begin with.
-                var upper = m.Value.ToUpperInvariant();
-                if (!PassesIbanChecksum(upper))
+                foreach (Match m in IbanPattern.Matches(text))
                 {
-                    continue; // shape matched but mod-97 failed -- not a real IBAN
-                }
+                    // Upper-case once so the checksum/masking helpers only
+                    // ever see the canonical form.
+                    var upper = m.Value.ToUpperInvariant();
+                    if (!PassesIbanChecksum(upper))
+                    {
+                        continue; // shape matched but mod-97 failed -- not a real IBAN
+                    }
 
-                var match = BuildMatch("iban", MaskGeneric(upper, keepStart: 4, keepEnd: 2), text, m.Index,
-                    m.Length, hasChecksum: true, checksumValid: true);
-                if (match is not null) matches.Add(match);
-            }
+                    var confidence = ComputeConfidence(ChecksumValidated, HasContext(text, m.Index, m.Length, IbanContext) ? ChecksumContextBonus : 0, checksumValid: true);
+                    if (!Add(BuildMatch(PiiDetectionTypes.Iban, MaskGeneric(upper, keepStart: 4, keepEnd: 2), text, m.Index,
+                            m.Length, hasChecksum: true, checksumValid: true, confidence))) break;
+                }
+            });
+        }
+
+        if (config.BankAccount)
+        {
+            RunDetector(() => DetectBankAccounts(text, Add));
         }
 
         if (config.NationalId)
         {
-            foreach (Match m in NationalIdPattern.Matches(text))
+            RunDetector(() =>
             {
-                // No checksum digit exists for CNIC -- negative-keyword
-                // context is the only false-positive lever here, same
-                // honest limitation as the source branch.
-                var match = BuildMatch("national_id", MaskNationalId(m.Value), text, m.Index, m.Length,
-                    hasChecksum: false, checksumValid: false);
-                if (match is not null) matches.Add(match);
-            }
+                foreach (Match m in NationalIdPattern.Matches(text))
+                {
+                    // No checksum digit exists for CNIC -- shape plus context.
+                    var confidence = ComputeConfidence(ShapeOnly, HasContext(text, m.Index, m.Length, NationalIdContext) ? ShapeContextBonus : 0);
+                    if (!Add(BuildMatch(PiiDetectionTypes.NationalId, MaskNationalId(m.Value), text, m.Index, m.Length,
+                            hasChecksum: false, checksumValid: false, confidence))) break;
+                }
+            });
         }
 
         if (config.Phone)
         {
-            foreach (Match m in PhonePattern.Matches(text))
-            {
-                var match = BuildMatch("phone", MaskGeneric(m.Value, keepStart: 3, keepEnd: 2), text, m.Index,
-                    m.Length, hasChecksum: false, checksumValid: false);
-                if (match is not null) matches.Add(match);
-            }
+            RunDetector(() => DetectPhones(text, Add));
+        }
+
+        if (config.Email)
+        {
+            RunDetector(() => DetectEmails(text, Add));
         }
 
         if (config.PassportNumber)
         {
-            foreach (Match m in PassportPattern.Matches(text))
+            RunDetector(() =>
             {
-                var match = BuildMatch("passport_number", MaskGeneric(m.Value, keepStart: 2, keepEnd: 2), text,
-                    m.Index, m.Length, hasChecksum: false, checksumValid: false);
-                if (match is not null) matches.Add(match);
-            }
+                foreach (Match m in PassportPattern.Matches(text))
+                {
+                    // 2 letters + 7 digits also matches invoice numbers and
+                    // tracking codes; "passport" nearby is what makes it one.
+                    var confidence = ComputeConfidence(ShapeOnly, HasContext(text, m.Index, m.Length, PassportContext) ? PassportContextBonus : 0);
+                    if (!Add(BuildMatch(PiiDetectionTypes.PassportNumber, MaskGeneric(m.Value, keepStart: 2, keepEnd: 2), text,
+                            m.Index, m.Length, hasChecksum: false, checksumValid: false, confidence))) break;
+                }
+            });
+        }
+
+        if (config.CustomerId)
+        {
+            RunDetector(() => DetectLabeledIdentifiers(text, CustomerIdPattern, PiiDetectionTypes.CustomerId, Add));
+        }
+
+        if (config.OrderId)
+        {
+            RunDetector(() => DetectLabeledIdentifiers(text, OrderIdPattern, PiiDetectionTypes.OrderId, Add));
+        }
+
+        if (config.DateOfBirth)
+        {
+            RunDetector(() => DetectDatesOfBirth(text, DateTime.UtcNow.Date, Add));
+        }
+
+        if (config.Address)
+        {
+            RunDetector(() => DetectAddresses(text, Add));
         }
 
         foreach (var rule in config.CustomRegexRules ?? Array.Empty<CustomRegexRule>())
@@ -250,35 +461,25 @@ public static class PiiDiscoveryDetector
             List<Match> ruleMatches;
             try
             {
-                // MatchCollection is lazily enumerated, so the matchTimeout
-                // set when this rule was compiled (see
-                // FileActivityWatcher.GetOrBuildDetectorConfig, which
-                // already passes TimeSpan.FromMilliseconds(500)) can fire
-                // partway through enumeration -- materializing into a
-                // list inside this try is what actually catches that,
-                // not just a call to Matches() itself timing out.
+                // MatchCollection is lazily enumerated, so the rule's own
+                // matchTimeout (500ms, set in PiiDetectorConfigCache) can
+                // fire partway through enumeration -- materializing inside
+                // this try is what actually catches that.
                 ruleMatches = rule.Pattern.Matches(text).Cast<Match>().ToList();
             }
             catch (RegexMatchTimeoutException)
             {
-                // A pathological custom pattern (accidental catastrophic
-                // backtracking, not necessarily malicious) must not take
-                // down the rest of this scan -- skip just this one rule
-                // and keep going with every other detector/rule. This
-                // class is deliberately static and dependency-free (no
-                // logger), matching the compile-time failure case in
-                // GetOrBuildDetectorConfig, which already logs a warning
-                // for a rule that fails to *compile* -- if visibility
-                // into a rule that times out while *matching* is wanted
-                // too, that's the natural place to add it.
+                // A pathological custom pattern (catastrophic backtracking,
+                // not necessarily malicious) must not take down the rest
+                // of this scan -- skip just this rule.
                 continue;
             }
 
             foreach (var m in ruleMatches)
             {
-                var match = BuildMatch("custom_regex", MaskGeneric(m.Value, keepStart: 2, keepEnd: 2), text,
-                    m.Index, m.Length, hasChecksum: false, checksumValid: false, ruleName: rule.Name);
-                if (match is not null) matches.Add(match);
+                if (m.Length == 0) continue; // an empty match (e.g. "a*") is not a finding
+                if (!Add(BuildMatch(PiiDetectionTypes.CustomRegex, MaskGeneric(m.Value, keepStart: 2, keepEnd: 2), text,
+                        m.Index, m.Length, hasChecksum: false, checksumValid: false, CustomRegexConfidence, ruleName: rule.Name))) break;
             }
         }
 
@@ -288,11 +489,11 @@ public static class PiiDiscoveryDetector
             {
                 if (string.IsNullOrWhiteSpace(keyword)) continue;
 
-                foreach (Match m in Regex.Matches(text, Regex.Escape(keyword), RegexOptions.IgnoreCase))
+                // An escaped literal is linear; no timeout needed.
+                foreach (Match m in Regex.Matches(text, Regex.Escape(keyword), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 {
-                    var match = BuildMatch("custom_keyword", MaskGeneric(m.Value, keepStart: 1, keepEnd: 0), text,
-                        m.Index, m.Length, hasChecksum: false, checksumValid: false, ruleName: rule.Name);
-                    if (match is not null) matches.Add(match);
+                    if (!Add(BuildMatch(PiiDetectionTypes.CustomKeyword, MaskGeneric(m.Value, keepStart: 1, keepEnd: 0), text,
+                            m.Index, m.Length, hasChecksum: false, checksumValid: false, CustomKeywordConfidence, ruleName: rule.Name))) break;
                 }
             }
         }
@@ -300,30 +501,377 @@ public static class PiiDiscoveryDetector
         return ApplyInstanceCountEscalation(SuppressOverlappingMatches(matches));
     }
 
+    // Runs one built-in detector; a regex timeout skips that detector only
+    // (matches it already added stay -- each was complete and valid).
+    private static void RunDetector(Action detector)
+    {
+        try
+        {
+            detector();
+        }
+        catch (RegexMatchTimeoutException)
+        {
+        }
+    }
+
+    // --- Confidence model ---------------------------------------------------
+    //
+    // Deterministic and explainable: every score is a base for how strong
+    // the evidence of the match itself is, plus bonuses/penalties for named
+    // signals, clamped to [0.05, cap] and rounded to 2 decimals.
+    //
+    //   Evidence (base)                                   score
+    //   checksum-validated (Luhn card, mod-97 IBAN)       0.95  (+0.03 with corroborating context)
+    //   structurally strong (email address)               0.80  (+0.08 context)
+    //   labeled date of birth, valid plausible date       0.85  ("born" label 0.75; -0.05 two-digit
+    //                                                            year; -0.05 day/month ambiguous)
+    //   labeled bank account                              0.75  (a/c / acct label 0.70; +0.10 bank context)
+    //   labeled customer/order id                         0.60  (+0.10 letter prefix like CUST-/ORD-,
+    //                                                            +0.10 explicit "id"/"number" label)
+    //   labeled local phone                               0.70
+    //   shape-only built-in (CNIC, PK phone, passport)    0.65  (+0.15 context; passport +0.20)
+    //   international '+' phone                           0.60  (+0.15 context)
+    //   address heuristic                                 0.40 + 0.10/component (+0.10 label), max 0.80
+    //   custom regex rule / custom keyword rule           0.60 / 0.50 (admin-defined: no further signal)
+    //
+    // Only a checksum-validated match can reach 0.90 or more: everything
+    // else is capped at NonChecksumCap. FileClassifier's "restricted" level
+    // (risk >= 90) and the alert severity split both rely on that line
+    // meaning "mathematically validated" -- a well-labeled DOB is strong
+    // evidence, but it is not proof the way a passing checksum is.
+    //
+    // Negative-keyword context (test/sample/example...) is not a penalty
+    // but a hard suppression (see BuildMatch), as before.
+    private const double ChecksumValidated = 0.95;
+    private const double ChecksumContextBonus = 0.03;
+    private const double ShapeOnly = 0.65;
+    private const double ShapeContextBonus = 0.15;
+    private const double PassportContextBonus = 0.20;
+    private const double InternationalPhone = 0.60;
+    private const double LabeledPhone = 0.70;
+    private const double EmailBase = 0.80;
+    private const double EmailContextBonus = 0.08;
+    private const double BankAccountStrongLabel = 0.75;
+    private const double BankAccountWeakLabel = 0.70;
+    private const double BankContextBonus = 0.10;
+    private const double IdentifierBase = 0.60;
+    private const double IdentifierPrefixBonus = 0.10;
+    private const double IdentifierExplicitLabelBonus = 0.10;
+    private const double DobStrongLabel = 0.85;
+    private const double DobWeakLabel = 0.75;
+    private const double DobAmbiguityPenalty = 0.05;
+    private const double AddressBase = 0.40;
+    private const double AddressPerComponent = 0.10;
+    private const double AddressLabelBonus = 0.10;
+    private const double AddressCap = 0.80;
+    private const double CustomRegexConfidence = 0.60;
+    private const double CustomKeywordConfidence = 0.50;
+
+    public const double NonChecksumCap = 0.89;
+
+    internal static double ComputeConfidence(double baseScore, double adjustments = 0, bool checksumValid = false, double cap = 1.0)
+    {
+        var upper = Math.Min(cap, checksumValid ? 0.99 : NonChecksumCap);
+        return Math.Round(Math.Clamp(baseScore + adjustments, 0.05, upper), 2);
+    }
+
+    // Context-word check on the window around a match, excluding the match.
+    private static bool HasContext(string text, int index, int length, Regex words) =>
+        words.IsMatch(ExtractContextWindow(text, index, length));
+
+    // --- Detectors with more than a pattern -------------------------------
+
+    private static void DetectPhones(string text, Func<DetectionMatch?, bool> add)
+    {
+        foreach (Match m in PhonePattern.Matches(text))
+        {
+            var confidence = ComputeConfidence(ShapeOnly, HasContext(text, m.Index, m.Length, PhoneContext) ? ShapeContextBonus : 0);
+            if (!add(BuildMatch(PiiDetectionTypes.Phone, MaskGeneric(m.Value, keepStart: 3, keepEnd: 2), text, m.Index,
+                    m.Length, hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+
+        // Also +92: a Pakistani landline ("+92 51 1234567") only matches
+        // here, and a +92 mobile matched by both scores higher above, so
+        // overlap suppression keeps that one.
+        foreach (Match m in InternationalPhonePattern.Matches(text))
+        {
+            var digits = CountDigits(m.Value);
+            if (digits is < 8 or > 15) continue; // E.164: at most 15 digits; under 8 is not a full number
+            var confidence = ComputeConfidence(InternationalPhone, HasContext(text, m.Index, m.Length, PhoneContext) ? ShapeContextBonus : 0);
+            if (!add(BuildMatch(PiiDetectionTypes.Phone, MaskGeneric(m.Value, keepStart: 3, keepEnd: 2), text, m.Index,
+                    m.Length, hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+
+        foreach (Match m in LabeledPhonePattern.Matches(text))
+        {
+            var value = m.Groups["value"];
+            var digits = CountDigits(value.Value);
+            if (digits is < 9 or > 12) continue;
+            if (!add(BuildMatch(PiiDetectionTypes.Phone, MaskGeneric(value.Value, keepStart: 3, keepEnd: 2), text, value.Index,
+                    value.Length, hasChecksum: false, checksumValid: false, ComputeConfidence(LabeledPhone)))) return;
+        }
+    }
+
+    private static void DetectEmails(string text, Func<DetectionMatch?, bool> add)
+    {
+        foreach (Match m in EmailPattern.Matches(text))
+        {
+            var local = m.Groups["local"].Value;
+            if (m.Length > 254 || local.Contains("..", StringComparison.Ordinal) || local.StartsWith('.') || local.EndsWith('.'))
+            {
+                continue; // not a valid address (RFC 5321 length / dot-atom rules)
+            }
+            if (FileExtensionTlds.Contains(m.Groups["tld"].Value))
+            {
+                continue; // "logo@2x.png" -- an asset name, not an address
+            }
+
+            var masked = local[..1] + "***@" + m.Groups["domain"].Value.ToLowerInvariant();
+            var confidence = ComputeConfidence(EmailBase, HasContext(text, m.Index, m.Length, EmailContext) ? EmailContextBonus : 0);
+            if (!add(BuildMatch(PiiDetectionTypes.Email, masked, text, m.Index, m.Length,
+                    hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+    }
+
+    private static void DetectBankAccounts(string text, Func<DetectionMatch?, bool> add)
+    {
+        foreach (Match m in BankAccountPattern.Matches(text))
+        {
+            var value = m.Groups["value"];
+            var digits = new string(value.Value.Where(char.IsAsciiDigit).ToArray());
+            if (digits.Length is < 8 or > 20)
+            {
+                continue;
+            }
+            // Values that are something more specific are left to that
+            // detector, so one number is never reported twice over:
+            //   a dashed CNIC (5-7-1) -- national_id
+            //   a Pakistani mobile (03xxxxxxxxx / 923xxxxxxxxx) -- phone
+            //   one repeated digit (00000000) -- a filler, not an account
+            if (NationalIdPattern.IsMatch(value.Value) && value.Value.Contains('-')
+                || (digits.Length == 11 && digits.StartsWith("03", StringComparison.Ordinal))
+                || (digits.Length == 12 && digits.StartsWith("923", StringComparison.Ordinal))
+                || digits.All(c => c == digits[0]))
+            {
+                continue;
+            }
+
+            var label = m.Groups["label"].Value;
+            var strongLabel = label.Contains("account", StringComparison.OrdinalIgnoreCase)
+                              || label.StartsWith("bank", StringComparison.OrdinalIgnoreCase);
+            var bankContext = BankContext.IsMatch(ExtractContextWindow(text, value.Index, value.Length))
+                              || label.StartsWith("bank", StringComparison.OrdinalIgnoreCase);
+            var confidence = ComputeConfidence(strongLabel ? BankAccountStrongLabel : BankAccountWeakLabel, bankContext ? BankContextBonus : 0);
+            if (!add(BuildMatch(PiiDetectionTypes.BankAccount, MaskKeepLast(digits, 4), text, value.Index, value.Length,
+                    hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+    }
+
+    private static void DetectLabeledIdentifiers(string text, Regex pattern, string type, Func<DetectionMatch?, bool> add)
+    {
+        foreach (Match m in pattern.Matches(text))
+        {
+            var value = m.Groups["value"];
+            var hasPrefix = m.Groups["prefix"].Success;
+            if (!hasPrefix && CountDigits(value.Value) < 4)
+            {
+                continue; // "Order #12" -- too short to be an identifier rather than a count
+            }
+
+            var kind = m.Groups["kind"].Value.ToLowerInvariant();
+            var explicitLabel = kind.StartsWith("id", StringComparison.Ordinal) || kind == "number"
+                                || kind.StartsWith("ref", StringComparison.Ordinal) || kind == "code";
+            var confidence = ComputeConfidence(IdentifierBase,
+                (hasPrefix ? IdentifierPrefixBonus : 0) + (explicitLabel ? IdentifierExplicitLabelBonus : 0));
+            if (!add(BuildMatch(type, MaskGeneric(value.Value, keepStart: 2, keepEnd: 2), text, value.Index, value.Length,
+                    hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+    }
+
+    // today is a parameter so tests can pin "now".
+    internal static void DetectDatesOfBirth(string text, DateTime today, Func<DetectionMatch?, bool> add)
+    {
+        foreach (Match m in DateOfBirthPattern.Matches(text))
+        {
+            if (!TryParseBirthDate(m, today, out var yearGroup, out var penalty))
+            {
+                continue; // impossible (31/02), future, or implausibly old date
+            }
+
+            var label = m.Groups["label"].Value;
+            var weakLabel = label.StartsWith("born", StringComparison.OrdinalIgnoreCase)
+                            || label.Equals("birthday", StringComparison.OrdinalIgnoreCase);
+            var value = m.Groups["value"];
+            var confidence = ComputeConfidence(weakLabel ? DobWeakLabel : DobStrongLabel, -penalty);
+            if (!add(BuildMatch(PiiDetectionTypes.DateOfBirth, MaskDateKeepingYear(value, yearGroup), text, value.Index,
+                    value.Length, hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+    }
+
+    private static bool TryParseBirthDate(Match m, DateTime today, out Group yearGroup, out double penalty)
+    {
+        penalty = 0;
+        if (m.Groups["iy"].Success)
+        {
+            yearGroup = m.Groups["iy"];
+            return IsPlausibleBirthDate(int.Parse(yearGroup.Value), int.Parse(m.Groups["im"].Value), int.Parse(m.Groups["id"].Value), today);
+        }
+        if (m.Groups["ty"].Success)
+        {
+            yearGroup = m.Groups["ty"];
+            return IsPlausibleBirthDate(int.Parse(yearGroup.Value), MonthNumber(m.Groups["tm"].Value), int.Parse(m.Groups["td"].Value), today);
+        }
+        if (m.Groups["uy"].Success)
+        {
+            yearGroup = m.Groups["uy"];
+            return IsPlausibleBirthDate(int.Parse(yearGroup.Value), MonthNumber(m.Groups["um"].Value), int.Parse(m.Groups["ud"].Value), today);
+        }
+
+        // Numeric a/b/y: day-first (PK/UK) or month-first (US). Valid if
+        // either reading is a real plausible date; ambiguous (both valid,
+        // different) costs a little confidence, as does a two-digit year.
+        yearGroup = m.Groups["ny"];
+        var year = int.Parse(yearGroup.Value);
+        if (yearGroup.Value.Length == 2)
+        {
+            year += year > today.Year % 100 ? 1900 : 2000;
+            penalty += DobAmbiguityPenalty;
+        }
+        var a = int.Parse(m.Groups["na"].Value);
+        var b = int.Parse(m.Groups["nb"].Value);
+        var dayFirst = IsPlausibleBirthDate(year, b, a, today);
+        var monthFirst = IsPlausibleBirthDate(year, a, b, today);
+        if (dayFirst && monthFirst && a != b)
+        {
+            penalty += DobAmbiguityPenalty;
+        }
+        return dayFirst || monthFirst;
+    }
+
+    private static bool IsPlausibleBirthDate(int year, int month, int day, DateTime today)
+    {
+        if (month is < 1 or > 12 || day < 1 || year < 1 || day > DateTime.DaysInMonth(year, month))
+        {
+            return false;
+        }
+        var date = new DateTime(year, month, day);
+        return date <= today && date >= today.AddYears(-MaxPlausibleAgeYears);
+    }
+
+    private static int MonthNumber(string name) =>
+        name[..3].ToLowerInvariant() switch
+        {
+            "jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+            "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, _ => 12,
+        };
+
+    // Address detection: a deliberately conservative heuristic, not
+    // natural-language address parsing.
+    //
+    // Each component pattern runs once over the whole text, collecting
+    // hits in five categories -- house/building number, street, area
+    // (sector/block/phase, Islamabad-style sectors, known housing areas),
+    // city, postal code -- plus address labels ("Address:"). Hits on the
+    // same line within AddressMaxGap characters of each other form a
+    // cluster. A cluster is an address only if it has at least one
+    // location-specific component (house, street or area) AND either
+    //   * three or more distinct categories, or
+    //   * an address label and two or more categories.
+    // So "123 Main Street, Lahore" and "Address: House 12, Street 4, F-8,
+    // Islamabad" are addresses; "we met in Lahore" or "see Main Street"
+    // alone are not.
+    //
+    // Limitations (by design): the city list is short and capitalisation-
+    // sensitive; addresses spread over several lines are only caught line
+    // by line; addresses with no house/street/area words (e.g. a bare "PO
+    // Box") are not detected; and the score stays at or below 0.80
+    // because a heuristic is weaker evidence than a validated pattern.
+    private static void DetectAddresses(string text, Func<DetectionMatch?, bool> add)
+    {
+        var hits = new List<(int Category, int Start, int End)>();
+        void Collect(Regex pattern, int category)
+        {
+            foreach (Match m in pattern.Matches(text))
+            {
+                if (m.Length > 0) hits.Add((category, m.Index, m.Index + m.Length));
+            }
+        }
+
+        const int label = 0, house = 1, street = 2, area = 3, city = 4, postal = 5;
+        Collect(AddressLabelPattern, label);
+        Collect(AddressHousePattern, house);
+        Collect(AddressNumberedStreetPattern, house);
+        Collect(AddressStreetPattern, street);
+        Collect(AddressAreaPattern, area);
+        Collect(AddressCityPattern, city);
+        Collect(AddressPostalPattern, postal);
+        if (hits.Count == 0)
+        {
+            return;
+        }
+
+        hits.Sort((x, y) => x.Start.CompareTo(y.Start));
+
+        var i = 0;
+        while (i < hits.Count)
+        {
+            var clusterEnd = hits[i].End;
+            var j = i + 1;
+            while (j < hits.Count
+                   && hits[j].Start - clusterEnd <= AddressMaxGap
+                   && text.IndexOf('\n', Math.Min(clusterEnd, hits[j].Start), Math.Max(0, hits[j].Start - clusterEnd)) < 0)
+            {
+                clusterEnd = Math.Max(clusterEnd, hits[j].End);
+                j++;
+            }
+
+            var cluster = hits.GetRange(i, j - i);
+            i = j;
+
+            var categories = cluster.Where(h => h.Category != label).Select(h => h.Category).Distinct().ToList();
+            var hasLabel = cluster.Any(h => h.Category == label);
+            var specific = categories.Any(c => c is house or street or area);
+            if (!specific || !(categories.Count >= 3 || (hasLabel && categories.Count >= 2)))
+            {
+                continue;
+            }
+
+            var components = cluster.Where(h => h.Category != label).ToList();
+            var start = components.Min(h => h.Start);
+            var end = components.Max(h => h.End);
+            var cityHit = components.FirstOrDefault(h => h.Category == city);
+            var masked = cityHit.End > 0 ? "****, " + text[cityHit.Start..cityHit.End] : "****";
+            var confidence = ComputeConfidence(AddressBase,
+                AddressPerComponent * categories.Count + (hasLabel ? AddressLabelBonus : 0), cap: AddressCap);
+            if (!add(BuildMatch(PiiDetectionTypes.Address, masked, text, start, end - start,
+                    hasChecksum: false, checksumValid: false, confidence))) return;
+        }
+    }
+
+    private static int CountDigits(string s)
+    {
+        var n = 0;
+        foreach (var c in s)
+        {
+            if (char.IsAsciiDigit(c)) n++;
+        }
+        return n;
+    }
+
     // Bulk-instance escalation, the same idea Microsoft Purview and
     // similar tools use: a file containing many instances of the same
     // sensitive-data type is a much stronger signal of a real leak (a
     // database export, a bulk report gone to the wrong place) than any
-    // single match's own confidence suggests -- regardless of how
-    // confident each individual match already was on its own.
+    // single match's own confidence suggests.
     //
     // This escalates RiskScore only, never Confidence: Confidence stays
-    // an honest "how sure are we this one match is really this type of
-    // PII" probability, computed purely from checksum/shape as before.
-    // RiskScore is the separate "how urgently should this be treated"
-    // signal, and volume is a legitimate reason to raise it even when no
-    // single match's own confidence changed at all.
+    // the per-match evidence score, RiskScore is the separate "how
+    // urgently should this be treated" signal, and volume is a legitimate
+    // reason to raise it.
     //
-    // Grouped by (DetectionType, RuleName) rather than DetectionType
-    // alone so that two unrelated custom rules that both happen to be
-    // "custom_regex" don't get conflated into one shared count -- built-in
-    // types always have RuleName == null, so this still groups them
-    // correctly too.
-    // Public so FileActivityWatcher's reporting layer (which collapses a
-    // bulk group of same-type detections into a single queued event
-    // instead of one per match) can use the exact same "what counts as
-    // bulk" number, rather than a second magic constant that could drift
-    // out of sync with this one.
+    // Grouped by (DetectionType, RuleName) so two unrelated custom rules
+    // that are both "custom_regex" aren't conflated. Public so the
+    // reporting layer's bulk collapsing uses the exact same number.
     public const int BulkInstanceThreshold = 10;
     private const int EscalatedRiskScore = 100;
 
@@ -346,16 +894,17 @@ public static class PiiDiscoveryDetector
     }
 
     // Drops the lower-confidence match whenever two detections' spans
-    // overlap in the source text. Needed because the built-in patterns
-    // aren't mutually exclusive by construction: a CNIC's 13-digit shape
-    // (e.g. "42101-1234567-1" with its dashes stripped) also satisfies
-    // CardNumberPattern's 13-19-digit shape, and today it's only saved
-    // from being reported as *both* a national ID and a card number by
-    // Luhn happening not to pass on that particular digit sequence --
-    // there's no rule guaranteeing that always holds. Highest-confidence
-    // match wins each overlapping cluster; a tie keeps whichever was
-    // found first (List.OrderByDescending is stable), rather than
-    // picking arbitrarily.
+    // overlap -- the built-in patterns aren't mutually exclusive (a
+    // CNIC's 13 digits also fit the card shape; a labeled account number
+    // can be a valid card; a +92 mobile is also an international number).
+    // Highest confidence wins each overlapping cluster; a tie keeps the one
+    // found first (detector order).
+    //
+    // Matches are swept in text order into clusters of transitively
+    // overlapping spans, and the greedy choice runs inside each cluster
+    // only -- clusters can't affect each other, so the result is the same
+    // as a global greedy pass, without its O(n^2) cost on a file with tens
+    // of thousands of matches.
     private static List<DetectionMatch> SuppressOverlappingMatches(List<DetectionMatch> matches)
     {
         if (matches.Count < 2)
@@ -363,37 +912,60 @@ public static class PiiDiscoveryDetector
             return matches; // nothing to overlap with
         }
 
-        var kept = new List<DetectionMatch>();
-        foreach (var candidate in matches.OrderByDescending(m => m.Confidence))
+        var ordered = matches
+            .Select((m, foundOrder) => (Match: m, FoundOrder: foundOrder))
+            .OrderBy(x => x.Match.StartIndex)
+            .ToList();
+
+        var result = new List<DetectionMatch>(matches.Count);
+        var i = 0;
+        while (i < ordered.Count)
         {
-            if (!kept.Any(k => SpansOverlap(k, candidate)))
+            var clusterEnd = ordered[i].Match.EndIndex;
+            var j = i + 1;
+            while (j < ordered.Count && ordered[j].Match.StartIndex < clusterEnd)
             {
-                kept.Add(candidate);
+                clusterEnd = Math.Max(clusterEnd, ordered[j].Match.EndIndex);
+                j++;
             }
+
+            if (j - i == 1)
+            {
+                result.Add(ordered[i].Match);
+            }
+            else
+            {
+                var kept = new List<DetectionMatch>();
+                foreach (var candidate in ordered.GetRange(i, j - i)
+                             .OrderByDescending(x => x.Match.Confidence)
+                             .ThenBy(x => x.FoundOrder)
+                             .Select(x => x.Match))
+                {
+                    if (!kept.Any(k => SpansOverlap(k, candidate)))
+                    {
+                        kept.Add(candidate);
+                    }
+                }
+                result.AddRange(kept);
+            }
+
+            i = j;
         }
 
-        // Restore text order (by where each match occurs) rather than
-        // leaving them in confidence order -- that's what a caller
-        // scanning a document expects a result list to look like.
-        return kept.OrderBy(m => m.StartIndex).ToList();
+        // Text order -- what a caller scanning a document expects.
+        return result.OrderBy(m => m.StartIndex).ToList();
     }
 
     private static bool SpansOverlap(DetectionMatch a, DetectionMatch b) =>
         a.StartIndex < b.EndIndex && b.StartIndex < a.EndIndex;
 
-    // Deterministic scoring: checksum-backed types get a high flat
-    // confidence when the checksum passes (Luhn/mod-97 already did the
-    // hard work of ruling out random digit runs). Shape-only types get a
-    // lower base confidence. Either way, any negative keyword in the
-    // surrounding context (e.g. "test", "sample", "example") suppresses
-    // the match outright -- there is no ML stage in this round to blend
-    // a soft probability, so suppression is a hard cutoff rather than a
-    // confidence reduction. This is a deliberate, simpler, and fully
-    // explainable replacement for the source branch's ML-based scoring;
-    // documented here as a stated design choice, not an oversight.
+    // Applies the negative-keyword suppression to an already-scored
+    // candidate. Any negative keyword in the context around the match
+    // (e.g. "test", "sample", "example") suppresses it outright -- a hard
+    // cutoff, not a confidence reduction.
     private static DetectionMatch? BuildMatch(
         string type, string maskedValue, string fullText, int matchIndex, int matchLength,
-        bool hasChecksum, bool checksumValid, string? ruleName = null)
+        bool hasChecksum, bool checksumValid, double confidence, string? ruleName = null)
     {
         var window = ExtractContextWindow(fullText, matchIndex, matchLength);
         var negativeHits = CountKeywords(window, NegativeKeywords);
@@ -402,13 +974,6 @@ public static class PiiDiscoveryDetector
         {
             return null; // suppressed: looks like a documentation/test placeholder, not real data
         }
-
-        var confidence = checksumValid ? 0.95 : type switch
-        {
-            "custom_regex" => 0.60,
-            "custom_keyword" => 0.50,
-            _ => 0.65,
-        };
 
         var riskScore = (int)Math.Round(Math.Clamp(confidence, 0, 1) * 100);
 
@@ -435,18 +1000,70 @@ public static class PiiDiscoveryDetector
 
     private static string NormalizeForEvasionResistance(string text)
     {
-        var withoutZeroWidth = new string(text.Where(c => Array.IndexOf(ZeroWidthCharacters, c) < 0).ToArray());
-        // FormKC ("compatibility composition") is what folds full-width
-        // variants (U+FF10-FF19 digits, etc.) down to their ordinary
-        // ASCII equivalents -- exactly the case this is here for.
-        return withoutZeroWidth.Normalize(NormalizationForm.FormKC);
+        var withoutZeroWidth = text.IndexOfAny(ZeroWidthCharacters) < 0
+            ? text
+            : new string(text.Where(c => Array.IndexOf(ZeroWidthCharacters, c) < 0).ToArray());
+        // FormKC ("compatibility composition") folds full-width variants
+        // (U+FF10-FF19 digits, etc.) down to their ASCII equivalents.
+        var folded = ReplaceUnpairedSurrogates(withoutZeroWidth).Normalize(NormalizationForm.FormKC);
+        return FoldNonAsciiDigits(folded);
     }
 
+    // string.Normalize throws on an unpaired UTF-16 surrogate. Text from a
+    // damaged file or a clipboard can contain one, and a single stray
+    // surrogate must not make the whole document unscannable (it would
+    // otherwise be an easy way to slip anything past discovery). Each one
+    // becomes U+FFFD, one char for one char.
+    private static string ReplaceUnpairedSurrogates(string text)
+    {
+        char[]? chars = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                i++; // a valid pair
+                continue;
+            }
+            if (char.IsSurrogate(c))
+            {
+                chars ??= text.ToCharArray();
+                chars[i] = (char)0xFFFD;
+            }
+        }
+        return chars is null ? text : new string(chars);
+    }
+
+    // FormKC leaves other scripts' decimal digits alone -- Arabic-Indic
+    // (U+0660-0669), Extended Arabic-Indic / Urdu (U+06F0-06F9), Devanagari
+    // and so on. .NET's \d matches all of them, but the checksums, masking
+    // and date parsing here assume '0'-'9': unfolded, an Urdu-digit card
+    // number would get a meaningless Luhn result and a DOB written in them
+    // would throw. Folding them (one char for one char, so offsets don't
+    // move) is correct and also closes an easy evasion route.
+    private static string FoldNonAsciiDigits(string text)
+    {
+        char[]? chars = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c > '\u007F' && char.IsDigit(c))
+            {
+                chars ??= text.ToCharArray();
+                chars[i] = (char)('0' + (int)char.GetNumericValue(c));
+            }
+        }
+        return chars is null ? text : new string(chars);
+    }
+
+    // The text around a match -- up to ContextWindowRadius characters on
+    // each side, NOT including the match itself.
     private static string ExtractContextWindow(string text, int matchIndex, int matchLength)
     {
         var start = Math.Max(0, matchIndex - ContextWindowRadius);
-        var end = Math.Min(text.Length, matchIndex + matchLength + ContextWindowRadius);
-        return text[start..end];
+        var matchEnd = Math.Min(text.Length, matchIndex + matchLength);
+        var end = Math.Min(text.Length, matchEnd + ContextWindowRadius);
+        return string.Concat(text.AsSpan(start, matchIndex - start), " ", text.AsSpan(matchEnd, end - matchEnd));
     }
 
     private static int CountKeywords(string window, string[] keywords)
@@ -455,9 +1072,7 @@ public static class PiiDiscoveryDetector
         return keywords.Count(lower.Contains);
     }
 
-    // --- Checksum validators (unchanged from split/pii-detection --
-    // these are genuinely data-source-agnostic, no OCR-tolerance
-    // involved) ---------------------------------------------------------
+    // --- Checksum validators (unchanged from split/pii-detection) ----------
 
     private static bool PassesLuhn(string digits)
     {
@@ -508,7 +1123,10 @@ public static class PiiDiscoveryDetector
         return remainder == 1;
     }
 
-    // --- Masking helpers (unchanged from split/pii-detection) ----------
+    // --- Masking helpers -----------------------------------------------------
+    //
+    // Every DetectionMatch carries only a masked value: no raw match text
+    // leaves this file.
 
     private static string MaskCardNumber(string digits) =>
         $"{digits[..4]} **** **** {digits[^4..]}";
@@ -541,5 +1159,28 @@ public static class PiiDiscoveryDetector
         if (value.Length <= keepStart + keepEnd) return new string('*', value.Length);
         var middleLength = value.Length - keepStart - keepEnd;
         return value[..keepStart] + new string('*', middleLength) + value[^keepEnd..];
+    }
+
+    // Account numbers: only the last few digits, the way a bank statement
+    // shows them ("******7890").
+    private static string MaskKeepLast(string digits, int keep) =>
+        digits.Length <= keep ? new string('*', digits.Length) : new string('*', digits.Length - keep) + digits[^keep..];
+
+    // Dates of birth: every letter/digit masked except the year
+    // ("**/**/2002", "2002-**-**", "** *** 2002") -- the year alone is an
+    // age bracket, not the identifying date.
+    private static string MaskDateKeepingYear(Group value, Group year)
+    {
+        var chars = value.Value.ToCharArray();
+        var yearStart = year.Index - value.Index;
+        var yearEnd = yearStart + year.Length;
+        for (var k = 0; k < chars.Length; k++)
+        {
+            if ((k < yearStart || k >= yearEnd) && char.IsLetterOrDigit(chars[k]))
+            {
+                chars[k] = '*';
+            }
+        }
+        return new string(chars);
     }
 }

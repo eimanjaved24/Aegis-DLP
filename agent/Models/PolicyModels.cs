@@ -49,10 +49,12 @@ public record DiscoveryConfig(
     // to. A file event whose locationType isn't in this list is never
     // scanned, same as an event that fails the extension/size gate below.
     [property: JsonPropertyName("location_types")] List<string> LocationTypes,
-    // Built-in detector names to run: card_number, iban, national_id,
-    // phone, passport_number. Empty is valid if custom rules alone are
-    // configured (the manager requires at least one detector OR custom
-    // rule in total, not specifically a built-in one).
+    // Built-in detector names to run -- see PiiDetectionTypes.BuiltInDetectors
+    // (card_number, iban, bank_account, national_id, phone, email,
+    // passport_number, customer_id, order_id, address, date_of_birth).
+    // Empty is valid if custom rules alone are configured (the manager
+    // requires at least one detector OR custom rule in total). A name this
+    // agent doesn't know is ignored, never treated as "all on".
     [property: JsonPropertyName("detectors")] List<string> Detectors,
     [property: JsonPropertyName("custom_regex_rules")] List<CustomRegexRuleConfig> CustomRegexRules,
     [property: JsonPropertyName("custom_keyword_rules")] List<CustomKeywordRuleConfig> CustomKeywordRules,
@@ -65,7 +67,12 @@ public record DiscoveryConfig(
     [property: JsonPropertyName("trigger")] string Trigger,
     // Level for a scanned file with no findings: "public" or "internal"
     // (manager migration 0033; absent = "internal", see FileClassifier).
-    [property: JsonPropertyName("unmatched_classification")] string? UnmatchedClassification = null);
+    [property: JsonPropertyName("unmatched_classification")] string? UnmatchedClassification = null,
+    // Minimum confidence (0-1) a detection needs to be reported at all
+    // (manager migration 0034). Absent = 0: every detection is reported,
+    // exactly as before the setting existed. See
+    // PiiDiscoveryDetector.DetectorConfig.MinConfidence.
+    [property: JsonPropertyName("min_confidence")] double? MinConfidence = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,

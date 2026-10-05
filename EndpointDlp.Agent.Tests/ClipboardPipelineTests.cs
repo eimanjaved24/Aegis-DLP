@@ -25,7 +25,7 @@ public sealed class ClipboardPipelineTests : IDisposable
     // Never allowed to appear anywhere but the helper's message.
     private const string Canary = "CANARY-7f3a91";
 
-    private static readonly string[] AllDetectors = { "card_number", "iban", "national_id", "phone", "passport_number" };
+    private static readonly string[] AllDetectors = PiiDetectionTypes.BuiltInDetectors.ToArray();
     private static readonly InteractiveSessionInfo Alice = new(2, "CORP\\alice");
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "AegisDlpClipboardTests-" + Guid.NewGuid().ToString("N"));
@@ -144,6 +144,12 @@ public sealed class ClipboardPipelineTests : IDisposable
     [InlineData("national_id", "CNIC: 42101-1234567-1", "42101-1234567-1")]
     [InlineData("phone", "Contact: +923001234567", "+923001234567")]
     [InlineData("passport_number", "Passport no. AB1234567 issued 2022.", "AB1234567")]
+    [InlineData("email", "Email: ayesha.khan@contoso-corp.com", "ayesha.khan@contoso-corp.com")]
+    [InlineData("bank_account", "Bank account no: 0012 3456 7890", "0012 3456 7890")]
+    [InlineData("customer_id", "Customer ID: CUST-48213", "CUST-48213")]
+    [InlineData("order_id", "Order ID: ORD-2026-00123", "ORD-2026-00123")]
+    [InlineData("address", "Address: House 12, Street 4, F-8, Islamabad", "House 12, Street 4")]
+    [InlineData("date_of_birth", "Date of Birth: 14 August 1991", "14 August")]
     public async Task EachDetector_ProducesOneMaskedCopyEvent(string detector, string text, string raw)
     {
         _policy = Policies(monitor: true, detectors: new[] { detector });

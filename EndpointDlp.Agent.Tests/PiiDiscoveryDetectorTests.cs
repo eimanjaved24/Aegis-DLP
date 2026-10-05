@@ -354,7 +354,10 @@ public class PiiDiscoveryDetectorTests
         var matches = PiiDiscoveryDetector.Scan(text, config);
 
         Assert.Equal(3, matches.Count);
-        Assert.All(matches, m => Assert.Equal(95, m.RiskScore));
+        // Below the threshold RiskScore is just the match's own confidence
+        // (0.95 Luhn-validated + 0.03 for the "Card" context word).
+        Assert.All(matches, m => Assert.Equal((int)Math.Round(m.Confidence * 100), m.RiskScore));
+        Assert.All(matches, m => Assert.Equal(98, m.RiskScore));
     }
 
     [Fact]
@@ -376,7 +379,7 @@ public class PiiDiscoveryDetectorTests
 
         Assert.Equal(12, matches.Count);
         Assert.All(matches, m => Assert.Equal(100, m.RiskScore));
-        Assert.All(matches, m => Assert.Equal(0.95, m.Confidence)); // Confidence itself is untouched
+        Assert.All(matches, m => Assert.Equal(0.98, m.Confidence)); // Confidence itself is untouched (0.95 + "card" context)
     }
 
     // --- general behavior --------------------------------------------------

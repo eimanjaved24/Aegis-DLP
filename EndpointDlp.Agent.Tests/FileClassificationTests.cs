@@ -128,7 +128,9 @@ public class FileClassificationTests : IDisposable
         Assert.Equal(PiiScanOutcome.Findings, _watcher.ScanFileForPii(Write(_docs, "contact.txt", Phone), "documents", ScanTriggers.OnChange));
 
         var c = Assert.Single(Classified());
-        Assert.Equal(("confidential", 1, (int?)65, false), (c.Classification, c.FindingCount, c.MaxRiskScore, c.Bulk));
+        // 0.65 shape-only + 0.15 for "Call" context = 80: confidential, and
+        // below the restricted band only a checksum can reach.
+        Assert.Equal(("confidential", 1, (int?)80, false), (c.Classification, c.FindingCount, c.MaxRiskScore, c.Bulk));
     }
 
     [Fact]

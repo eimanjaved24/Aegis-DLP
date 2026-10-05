@@ -36,7 +36,14 @@ public record PiiScanEventItem(
     [property: JsonPropertyName("content_source")] string? ContentSource = null,
     // "on_change" or "on_demand" (manager migration 0033) -- see
     // FileClassificationItem.ScanTrigger. Null only from older agent builds.
-    [property: JsonPropertyName("scan_trigger")] string? ScanTrigger = null);
+    [property: JsonPropertyName("scan_trigger")] string? ScanTrigger = null,
+    // Idempotency key, generated once when the event is queued (manager
+    // migration 0034: unique on pii_scan_events.event_id). A batch the
+    // manager stored but whose response never arrived is re-sent by the
+    // next flush; the manager skips the rows it already has, so a retry
+    // can never create a second incident/alert. Null only for events
+    // queued by an older agent build.
+    [property: JsonPropertyName("event_id")] string? EventId = null);
 
 public record PiiScanEventBatchRequest(
     [property: JsonPropertyName("events")] List<PiiScanEventItem> Events);

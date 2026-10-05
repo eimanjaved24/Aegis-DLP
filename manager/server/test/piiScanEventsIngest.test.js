@@ -27,6 +27,7 @@ function makeChain(result) {
     eq() { return chain; },
     maybeSingle() { return Promise.resolve(result); },
     insert() { return Promise.resolve(result); },
+    upsert() { return Promise.resolve(result); },
   };
   return chain;
 }

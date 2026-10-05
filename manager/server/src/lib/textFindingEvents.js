@@ -10,9 +10,11 @@
 // Every limit below mirrors a CHECK in 0031 so a bad batch gets a clear
 // per-field message instead of a Postgres constraint error.
 
-const VALID_PII_DETECTION_TYPES = new Set([
-  'card_number', 'iban', 'national_id', 'phone', 'passport_number', 'custom_regex', 'custom_keyword',
-]);
+const { PII_DETECTION_TYPES } = require('./piiDetectionTypes');
+
+// The shared list (lib/piiDetectionTypes.js); migration 0034 widened both
+// tables' detection_type checks to it.
+const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const VALID_FINDING_KINDS = new Set(['pii', 'phishing_url']);
 const VALID_MATCH_TYPES = new Set(['blocklist', 'typosquat']);
 const VALID_CLIPBOARD_EVENT_TYPES = new Set(['copy', 'paste', 'paste_blocked']);

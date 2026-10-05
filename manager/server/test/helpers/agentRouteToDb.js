@@ -18,6 +18,19 @@ function routeFileEventsToDb(supabase, db, getEndpointId, tables = ['file_events
           return { data: null, error: { message: err.message } };
         }
       },
+      // upsert(rows, { onConflict, ignoreDuplicates: true }) is what
+      // PostgREST runs as INSERT ... ON CONFLICT (onConflict) DO NOTHING.
+      upsert: async (rows, opts = {}) => {
+        if (!opts.ignoreDuplicates || !opts.onConflict) {
+          return { data: null, error: { message: 'test helper only supports upsert with ignoreDuplicates' } };
+        }
+        try {
+          await onInsert(rows, `on conflict (${opts.onConflict}) do nothing`);
+          return { data: null, error: null };
+        } catch (err) {
+          return { data: null, error: { message: err.message } };
+        }
+      },
     };
     return c;
   };
@@ -25,11 +38,11 @@ function routeFileEventsToDb(supabase, db, getEndpointId, tables = ['file_events
     if (table === 'endpoint_secrets') return chain({ data: { endpoint_id: getEndpointId() }, error: null });
     if (table === 'endpoints') return chain({ data: { id: getEndpointId(), group_id: null }, error: null });
     if (tables.includes(table)) {
-      return chain(null, async (rows) => {
+      return chain(null, async (rows, conflictClause = '') => {
         const cols = Object.keys(rows[0]);
         const values = rows.map((_, i) => `(${cols.map((__, j) => `$${i * cols.length + j + 1}`).join(', ')})`);
         await db.query(
-          `insert into public.${table} (${cols.join(', ')}) values ${values.join(', ')}`,
+          `insert into public.${table} (${cols.join(', ')}) values ${values.join(', ')} ${conflictClause}`,
           rows.flatMap((r) => cols.map((k) => r[k])),
         );
       });

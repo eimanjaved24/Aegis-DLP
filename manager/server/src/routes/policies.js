@@ -4,6 +4,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
 const { createAlert } = require('../lib/alerts');
 const { logAuditAction } = require('../lib/auditLog');
+const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectionTypes');
 
 const router = express.Router();
 
@@ -19,7 +20,8 @@ const VALID_TYPES = new Set([
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
-const VALID_DETECTORS = new Set(['card_number', 'iban', 'national_id', 'phone', 'passport_number']);
+// Built-in detector names, from the one shared list (lib/piiDetectionTypes.js).
+const VALID_DETECTORS = new Set(BUILT_IN_DETECTORS);
 const VALID_TRIGGERS = new Set(['on_change']); // 'on_demand' is a future addition, see migration 0022
 // Level for a scanned file with no findings (migration 0033). Only the two
 // non-sensitive levels: confidential/restricted always come from findings.
@@ -62,7 +64,8 @@ function validateDiscoveryConfig(rawConfig) {
   }
 
   const { location_types: locationTypes, detectors, custom_regex_rules: customRegexRules,
-    custom_keyword_rules: customKeywordRules, trigger, unmatched_classification: unmatchedClassification } = rawConfig;
+    custom_keyword_rules: customKeywordRules, trigger, unmatched_classification: unmatchedClassification,
+    min_confidence: minConfidence } = rawConfig;
 
   if (!Array.isArray(locationTypes) || locationTypes.length === 0) {
     return { error: 'discovery_config.location_types must be a non-empty array' };
@@ -136,6 +139,19 @@ function validateDiscoveryConfig(rawConfig) {
     };
   }
 
+  // Optional detection threshold (migration 0034): the agent drops any
+  // detection scoring below it before it becomes an event, incident or
+  // classification. Absent/null = report everything (what every policy
+  // saved before this setting did), so it is only stored when given.
+  // Rounded to 2 decimals -- the precision detection confidence itself has.
+  const hasMinConfidence = minConfidence !== undefined && minConfidence !== null;
+  if (hasMinConfidence && (typeof minConfidence !== 'number' || !Number.isFinite(minConfidence)
+    || minConfidence < MIN_CONFIDENCE_RANGE.min || minConfidence > MIN_CONFIDENCE_RANGE.max)) {
+    return {
+      error: `discovery_config.min_confidence must be a number between ${MIN_CONFIDENCE_RANGE.min} and ${MIN_CONFIDENCE_RANGE.max}`,
+    };
+  }
+
   return {
     value: {
       location_types: [...new Set(locationTypes)],
@@ -144,6 +160,7 @@ function validateDiscoveryConfig(rawConfig) {
       custom_keyword_rules: keywordRules.map((r) => ({ name: r.name.trim(), keywords: r.keywords.map((k) => k.trim()) })),
       trigger: triggerValue,
       ...(unmatchedClassification !== undefined && { unmatched_classification: unmatchedClassification }),
+      ...(hasMinConfidence && { min_confidence: Math.round(minConfidence * 100) / 100 }),
     },
   };
 }

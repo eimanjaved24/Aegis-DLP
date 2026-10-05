@@ -2,17 +2,16 @@ const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
+const { PII_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
+
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Same enums migration 0022 constrains pii_scan_events to, and that
-// routes/agents.js's validatePiiScanEventItem already validates on write --
-// duplicated here (not imported) because these are just the read-side
-// filter allow-lists, not the write-side validation this route never does.
-const VALID_DETECTION_TYPES = new Set([
-  'card_number', 'iban', 'national_id', 'phone', 'passport_number', 'custom_regex', 'custom_keyword',
-]);
+// Read-side filter allow-lists. Detection types are the shared list
+// (lib/piiDetectionTypes.js) that agents.js validates writes against and
+// migration 0034 constrains pii_scan_events to.
+const VALID_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
 const VALID_BOOL_STRINGS = new Set(['true', 'false']);
 

@@ -3,6 +3,7 @@ const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
@@ -37,9 +38,10 @@ const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 // PII / sensitive-data discovery -- mirrors the browser-upload constants
 // above, same batch-ingest reasoning. See migration 0022 for the
 // pii_scan_events check constraints this validates against.
-const VALID_PII_DETECTION_TYPES = new Set([
-  'card_number', 'iban', 'national_id', 'phone', 'passport_number', 'custom_regex', 'custom_keyword',
-]);
+// The detection types themselves come from lib/piiDetectionTypes.js (the
+// one list shared with the policy validator, the console filter and the
+// clipboard/screen-text ingest; migration 0034 restates it in SQL).
+const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const MAX_PII_SCAN_EVENTS_PER_BATCH = 1000;
 
 const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat']);
@@ -599,7 +601,7 @@ function validatePiiScanEventItem(item, index) {
   if (!detectionType || !VALID_PII_DETECTION_TYPES.has(detectionType)) {
     return `events[${index}].detection_type must be one of: ${[...VALID_PII_DETECTION_TYPES].join(', ')}`;
   }
-  if (['custom_regex', 'custom_keyword'].includes(detectionType)) {
+  if (CUSTOM_RULE_DETECTION_TYPES.includes(detectionType)) {
     if (!ruleName || typeof ruleName !== 'string') {
       return `events[${index}].rule_name is required when detection_type is "${detectionType}"`;
     }
@@ -650,6 +652,10 @@ function validatePiiScanEventItem(item, index) {
   // scan_trigger (migration 0033) is optional: older agents omit it.
   if (item.scan_trigger !== undefined && item.scan_trigger !== null && !VALID_SCAN_TRIGGERS.has(item.scan_trigger)) {
     return `events[${index}].scan_trigger must be one of: ${[...VALID_SCAN_TRIGGERS].join(', ')}, or null`;
+  }
+  // event_id (migration 0034) is optional: older agents omit it.
+  if (item.event_id !== undefined && item.event_id !== null && (typeof item.event_id !== 'string' || !UUID_RE.test(item.event_id))) {
+    return `events[${index}].event_id must be a valid id or null`;
   }
 
   return null;
@@ -920,9 +926,18 @@ router.post('/pii-scan-events', async (req, res) => {
     occurred_at: item.occurred_at,
     content_source: item.content_source ?? null,
     scan_trigger: item.scan_trigger ?? null,
+    event_id: item.event_id ?? null,
   }));
 
-  const { error } = await supabase.from('pii_scan_events').insert(rows);
+  // Idempotent on event_id (migration 0034): the agent keeps a batch queued
+  // until it gets this response, so a batch stored just before a timeout is
+  // sent again -- rows whose event_id is already stored are skipped (ON
+  // CONFLICT DO NOTHING; the incident trigger only fires for rows actually
+  // inserted), never duplicated. Rows from older agents have no event_id
+  // and are inserted as before (NULLs never conflict).
+  const { error } = await supabase
+    .from('pii_scan_events')
+    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[pii-scan-events] batch insert failed:', error.message);

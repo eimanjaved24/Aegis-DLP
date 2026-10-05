@@ -151,7 +151,8 @@ describe('clipboard_events shape checks', () => {
     assert.equal(await ok({ event_type: 'copy', ...URL_TYPO, blocklist_source: 'urlhaus' }), false);
     assert.equal(await ok({ event_type: 'copy', ...URL_BLOCK, blocklist_source: null }), false);
     assert.equal(await ok({ event_type: 'copy', ...PII, masked_value: null }), false);
-    assert.equal(await ok({ event_type: 'copy', ...PII, detection_type: 'email' }), false);
+    assert.equal(await ok({ event_type: 'copy', ...PII, detection_type: 'ssn' }), false);
+    assert.equal(await ok({ event_type: 'copy', ...PII, detection_type: 'date_of_birth' }), true); // migration 0034
     assert.equal(await ok({ event_type: 'copy', ...PII, masked_value: 'x'.repeat(513) }), false);
   });
 

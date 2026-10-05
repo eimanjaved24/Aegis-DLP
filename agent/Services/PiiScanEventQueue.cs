@@ -89,11 +89,22 @@ public class PiiScanEventQueue
         }
     }
 
-    public List<PiiScanEventItem> PeekBatch(int maxCount)
+    public List<PiiScanEventItem> PeekBatch(int maxCount) => PeekBatch(maxCount, out _);
+
+    // Returns up to `maxCount` of the oldest queued events without removing
+    // them, and `linesRead`: how many queue lines that batch covers. The two
+    // differ when a line decrypts but isn't a valid event (skipped below), so
+    // the flusher must pass linesRead -- not the batch size -- to
+    // RemoveFlushed. Otherwise a skipped line shifts the removal by one: the
+    // last event sent stays queued and is sent again on the next flush, and a
+    // queue whose head is nothing but unreadable lines returns an empty batch
+    // forever and never drains.
+    public List<PiiScanEventItem> PeekBatch(int maxCount, out int linesRead)
     {
         lock (_lock)
         {
             var result = new List<PiiScanEventItem>(maxCount);
+            linesRead = 0;
 
             // Until a legacy plaintext file has been migrated, its
             // plaintext lines aren't decryptable, and reading now would
@@ -106,10 +117,11 @@ public class PiiScanEventQueue
 
             foreach (var bytes in _store.ReadDecryptedLines(QueuePath, maxCount))
             {
-                if (result.Count >= maxCount)
+                if (linesRead >= maxCount)
                 {
                     break;
                 }
+                linesRead++;
 
                 try
                 {
@@ -122,8 +134,10 @@ public class PiiScanEventQueue
                 catch (JsonException)
                 {
                     // A single corrupt line shouldn't poison the whole
-                    // queue -- skip it and keep reading, same as
-                    // FileEventQueue.
+                    // queue -- skip it and keep reading; it is dropped with
+                    // the rest of this batch's lines once the batch is
+                    // flushed (see linesRead).
+                    _logger?.LogWarning("Skipped an unreadable PII scan event in {Path}; it will be dropped with this batch.", QueuePath);
                 }
             }
 
