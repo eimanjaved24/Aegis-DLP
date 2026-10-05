@@ -105,6 +105,13 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       : []
   );
 
+  // detect_phishing_url settings (migration 0035). Defaults = the behavior
+  // before these settings existed.
+  const [phishingMlEnabled, setPhishingMlEnabled] = useState(policy?.phishing_config?.ml_enabled ?? true);
+  const [phishTankEnabled, setPhishTankEnabled] = useState(policy?.phishing_config?.phishtank_enabled ?? true);
+  const [phishingMinConfidence, setPhishingMinConfidence] = useState(String(policy?.phishing_config?.min_confidence ?? 0));
+  const [phishingMinAlertRisk, setPhishingMinAlertRisk] = useState(String(policy?.phishing_config?.min_alert_risk ?? 0));
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
@@ -257,6 +264,26 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       };
     }
 
+    let phishingConfig = null;
+    if (type === 'detect_phishing_url') {
+      const minConfidence = phishingMinConfidence.trim() === '' ? 0 : Number(phishingMinConfidence);
+      if (!Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1) {
+        setError('Phishing minimum confidence must be a number between 0 and 1.');
+        return;
+      }
+      const minAlertRisk = phishingMinAlertRisk.trim() === '' ? 0 : Number(phishingMinAlertRisk);
+      if (!Number.isInteger(minAlertRisk) || minAlertRisk < 0 || minAlertRisk > 100) {
+        setError('Phishing minimum alert risk must be a whole number between 0 and 100.');
+        return;
+      }
+      phishingConfig = {
+        ml_enabled: phishingMlEnabled,
+        phishtank_enabled: phishTankEnabled,
+        min_confidence: minConfidence,
+        min_alert_risk: minAlertRisk,
+      };
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -269,6 +296,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       extensions: type === 'block_file_copy' ? extensions : null,
       excluded_group_id: excludedGroupId || null,
       discovery_config: discoveryConfig,
+      phishing_config: phishingConfig,
     };
 
     try {
@@ -357,6 +385,60 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
             <p className="mt-1 text-xs text-slate-400">
               Type an extension (with or without the dot) and press Enter or comma. Reactive detection on USB
               drives only -- see the Policies page note below.
+            </p>
+          </div>
+        )}
+
+        {type === 'detect_phishing_url' && (
+          <div className="space-y-3 rounded-md border border-slate-200 p-3">
+            <p className="text-xs text-slate-500">
+              Detection and logging only -- navigation is never blocked. Every URL the browser shows is checked against
+              the URLhaus and PhishTank feeds, the typosquat rules and a local URL classifier, and gets a confidence (0-1)
+              and a risk score (0-100: low, medium, high, critical).
+            </p>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" checked={phishingMlEnabled} onChange={(e) => setPhishingMlEnabled(e.target.checked)} />
+              Use the local URL classifier (scores, and detections the classifier is very sure of)
+            </label>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" checked={phishTankEnabled} onChange={(e) => setPhishTankEnabled(e.target.checked)} />
+              Use the PhishTank feed (in addition to URLhaus)
+            </label>
+            <div className="flex flex-wrap gap-4">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="phishing-min-confidence">
+                  Minimum confidence to report
+                </label>
+                <input
+                  id="phishing-min-confidence"
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={phishingMinConfidence}
+                  onChange={(e) => setPhishingMinConfidence(e.target.value)}
+                  className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="phishing-min-alert-risk">
+                  Minimum risk to raise an alert
+                </label>
+                <input
+                  id="phishing-min-alert-risk"
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={phishingMinAlertRisk}
+                  onChange={(e) => setPhishingMinAlertRisk(e.target.value)}
+                  className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+            <p className="text-xs text-slate-400">
+              0 and 0 report and alert on everything, as before. Detections below the risk minimum are still recorded,
+              just without an incident or alert.
             </p>
           </div>
         )}

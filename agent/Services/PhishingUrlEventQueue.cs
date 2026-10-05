@@ -97,11 +97,22 @@ public class PhishingUrlEventQueue
     // them -- the caller only calls RemoveFlushed after a successful POST,
     // so a failed/interrupted flush leaves everything queued for retry next
     // cycle instead of losing it.
-    public List<PhishingUrlEventItem> PeekBatch(int maxCount)
+    public List<PhishingUrlEventItem> PeekBatch(int maxCount) => PeekBatch(maxCount, out _, out _);
+
+    // linesThrough[i] = how many queue lines the first i+1 events span. A
+    // line that decrypts but isn't a valid event is skipped in the batch but
+    // still occupies a line, so the flusher removes linesThrough[sent - 1]
+    // lines, not `sent` -- otherwise the last event sent would stay queued
+    // and be uploaded twice (and an all-unreadable head would never drain).
+    // linesRead: every line this peek covered, readable or not.
+    public List<PhishingUrlEventItem> PeekBatch(int maxCount, out List<int> linesThrough, out int linesRead)
     {
         lock (_lock)
         {
             var result = new List<PhishingUrlEventItem>(maxCount);
+            linesThrough = new List<int>(maxCount);
+            linesRead = 0;
+            var lines = 0;
 
             // Until a legacy plaintext file has been migrated, its
             // plaintext lines aren't decryptable, and reading now would
@@ -114,10 +125,11 @@ public class PhishingUrlEventQueue
 
             foreach (var bytes in _store.ReadDecryptedLines(QueuePath, maxCount))
             {
-                if (result.Count >= maxCount)
+                if (lines >= maxCount)
                 {
                     break;
                 }
+                lines++;
 
                 try
                 {
@@ -125,6 +137,7 @@ public class PhishingUrlEventQueue
                     if (item is not null)
                     {
                         result.Add(item);
+                        linesThrough.Add(lines);
                     }
                 }
                 catch (JsonException)
@@ -135,6 +148,7 @@ public class PhishingUrlEventQueue
                 }
             }
 
+            linesRead = lines;
             return result;
         }
     }
@@ -144,10 +158,9 @@ public class PhishingUrlEventQueue
     // ISecureFileStore.RemoveLines rewrites via temp-file-then-replace, so
     // a crash mid-write can't leave the queue file half-written; worst case
     // on a crash between POST success and this call, a few events get
-    // resent and duplicated server-side, which is tolerated (no uniqueness
-    // constraint -- see migration 0025) -- the alternative (removing before
-    // the POST is confirmed) risks silently losing events instead, which is
-    // worse.
+    // resent -- and the manager skips them by event_id (migration 0035), so
+    // no duplicate row or incident results. The alternative (removing
+    // before the POST is confirmed) risks silently losing events instead.
     public void RemoveFlushed(int count)
     {
         lock (_lock)

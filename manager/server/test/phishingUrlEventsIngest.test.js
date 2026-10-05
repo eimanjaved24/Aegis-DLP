@@ -27,6 +27,10 @@ function makeChain(result, onInsert) {
       if (onInsert) onInsert(rows);
       return Promise.resolve(result);
     },
+    upsert(rows) {
+      if (onInsert) onInsert(rows);
+      return Promise.resolve(result);
+    },
   };
   return chain;
 }

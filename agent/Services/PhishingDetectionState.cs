@@ -23,4 +23,9 @@ public class PhishingDetectionState
     // means zero address-bar reads happen, not just "reads happen but
     // nothing gets sent".
     public volatile bool Enabled;
+
+    // The detect_phishing_url policy's phishing_config and id, applied by
+    // PolicyWorker alongside Enabled. Replaced as a whole (reference write).
+    public volatile PhishingAnalysisSettings Settings = PhishingAnalysisSettings.Default;
+    public volatile string? PolicyId;
 }

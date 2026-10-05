@@ -79,4 +79,16 @@
     </None>
   </ItemGroup>
 
+  <!-- The phishing URL classifier (see Services/PhishingMlModel.cs), shipped
+       next to the executable. Its SHA-256 is pinned in
+       Services/PhishingModelManifest.cs; both are regenerated together by
+       tools/PhishingModelTrainer. -->
+  <ItemGroup>
+    <Content Remove="PhishingModel\**" />
+    <None Remove="PhishingModel\**" />
+    <None Include="PhishingModel\phishing-url-model.json" Condition="Exists('PhishingModel\phishing-url-model.json')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

@@ -117,6 +117,12 @@ builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();
 builder.Services.AddSingleton<PhishingBlocklistFeed>();
+builder.Services.AddSingleton<PhishTankFeed>();
+builder.Services.AddSingleton<PhishingThreatFeeds>();
+// One phishing-analysis pipeline for the browser detector and clipboard /
+// on-screen URLs. The model file is loaded once, on first use, and a
+// missing/corrupt/tampered file only makes the ML score unavailable.
+builder.Services.AddSingleton(sp => new PhishingAnalyzer(sp.GetRequiredService<PhishingThreatFeeds>(), PhishingMlModel.Shared));
 builder.Services.AddSingleton<PhishingUrlEventQueue>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();

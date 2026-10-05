@@ -44,7 +44,18 @@ const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const MAX_PII_SCAN_EVENTS_PER_BATCH = 1000;
 
-const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat']);
+const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml']);
+const VALID_PHISHING_RISK_BANDS = ['low', 'medium', 'high', 'critical'];
+// Mirrors phishing_url_events_scores (migration 0035).
+function phishingRiskBand(risk) {
+  if (risk >= 75) return 'critical';
+  if (risk >= 50) return 'high';
+  if (risk >= 25) return 'medium';
+  return 'low';
+}
+const MAX_PHISHING_EVIDENCE_ITEMS = 16;
+const MAX_PHISHING_EVIDENCE_BYTES = 8192;
+const EVIDENCE_CODE_RE = /^[a-z_]+(?::[a-z0-9_]+)?$/;
 // Same backstop reasoning as the other per-batch caps above -- the agent
 // is expected to flush well under this (see PhishingUrlDetector's batch
 // size default).
@@ -268,6 +279,9 @@ router.get('/policy', async (req, res) => {
       // a missing/null discovery_config (or no pii_discovery winner, or
       // enabled=false) as "never scan", not "scan with defaults".
       discovery_config: p.discovery_config ?? null,
+      // Only meaningful for detect_phishing_url (migration 0035); null =
+      // every phishing setting at its default.
+      phishing_config: p.phishing_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -995,6 +1009,16 @@ function validatePhishingUrlEventItem(item, index) {
     if (matchedBrand !== undefined && matchedBrand !== null) {
       return `events[${index}].matched_brand must not be set when match_type is "blocklist"`;
     }
+  } else if (matchType === 'ml') {
+    if (blocklistSource !== undefined && blocklistSource !== null) {
+      return `events[${index}].blocklist_source must not be set when match_type is "ml"`;
+    }
+    if (matchedBrand !== undefined && matchedBrand !== null && typeof matchedBrand !== 'string') {
+      return `events[${index}].matched_brand must be a string or null`;
+    }
+    if (typeof item.confidence !== 'number') {
+      return `events[${index}].confidence is required when match_type is "ml"`;
+    }
   } else {
     if (!matchedBrand || typeof matchedBrand !== 'string') {
       return `events[${index}].matched_brand is required when match_type is "typosquat"`;
@@ -1009,7 +1033,57 @@ function validatePhishingUrlEventItem(item, index) {
   if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
     return `events[${index}].occurred_at must be a valid timestamp`;
   }
+  return validatePhishingScores(item, index);
+}
 
+// The analyzer fields (migration 0035). All optional -- older agents send
+// none -- but confidence, risk_score and risk_band come together and must
+// agree with each other.
+function validatePhishingScores(item, index) {
+  const has = (v) => v !== undefined && v !== null;
+  const { confidence, risk_score: risk, risk_band: band } = item;
+  if (has(confidence) !== has(risk) || has(risk) !== has(band)) {
+    return `events[${index}].confidence, risk_score and risk_band must be sent together`;
+  }
+  if (has(confidence) && (typeof confidence !== 'number' || !(confidence >= 0 && confidence <= 1))) {
+    return `events[${index}].confidence must be a number between 0 and 1`;
+  }
+  if (has(risk) && (!Number.isInteger(risk) || risk < 0 || risk > 100)) {
+    return `events[${index}].risk_score must be an integer between 0 and 100`;
+  }
+  if (has(band) && (!VALID_PHISHING_RISK_BANDS.includes(band) || band !== phishingRiskBand(risk))) {
+    return `events[${index}].risk_band must be the band of risk_score (${VALID_PHISHING_RISK_BANDS.join(', ')})`;
+  }
+  if (has(item.ml_score) && (typeof item.ml_score !== 'number' || !(item.ml_score >= 0 && item.ml_score <= 1))) {
+    return `events[${index}].ml_score must be a number between 0 and 1`;
+  }
+  for (const [field, max] of [['model_version', 64], ['feature_version', 32]]) {
+    if (has(item[field]) && (typeof item[field] !== 'string' || item[field].length > max)) {
+      return `events[${index}].${field} must be a string of at most ${max} characters`;
+    }
+  }
+  if (has(item.evidence)) {
+    const ev = item.evidence;
+    if (!Array.isArray(ev) || ev.length > MAX_PHISHING_EVIDENCE_ITEMS
+        || Buffer.byteLength(JSON.stringify(ev)) > MAX_PHISHING_EVIDENCE_BYTES) {
+      return `events[${index}].evidence must be an array of at most ${MAX_PHISHING_EVIDENCE_ITEMS} items`;
+    }
+    for (const e of ev) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)
+          || typeof e.code !== 'string' || !EVIDENCE_CODE_RE.test(e.code)
+          || typeof e.weight !== 'number' || !(e.weight >= 0 && e.weight <= 1)
+          || (has(e.detail) && (typeof e.detail !== 'string' || e.detail.length > 120))
+          || Object.keys(e).some((k) => !['code', 'weight', 'detail'].includes(k))) {
+        return `events[${index}].evidence items must be {code, weight 0-1, detail <= 120 chars}`;
+      }
+    }
+  }
+  if (has(item.policy_id) && (typeof item.policy_id !== 'string' || !UUID_RE.test(item.policy_id))) {
+    return `events[${index}].policy_id must be a valid id or null`;
+  }
+  if (has(item.event_id) && (typeof item.event_id !== 'string' || !UUID_RE.test(item.event_id))) {
+    return `events[${index}].event_id must be a valid id or null`;
+  }
   return null;
 }
 
@@ -1056,9 +1130,24 @@ router.post('/phishing-url-events', async (req, res) => {
     matched_brand: item.matched_brand || null,
     notes: item.notes,
     occurred_at: item.occurred_at,
+    confidence: item.confidence ?? null,
+    risk_score: item.risk_score ?? null,
+    risk_band: item.risk_band ?? null,
+    ml_score: item.ml_score ?? null,
+    model_version: item.model_version ?? null,
+    feature_version: item.feature_version ?? null,
+    evidence: item.evidence ?? null,
+    policy_id: item.policy_id ?? null,
+    event_id: item.event_id ?? null,
   }));
 
-  const { error } = await supabase.from('phishing_url_events').insert(rows);
+  // Idempotent on event_id (migration 0035): a batch the agent re-sends
+  // after a lost response is skipped row by row (ON CONFLICT DO NOTHING --
+  // the incident trigger fires only for rows actually inserted). Rows from
+  // older agents have no event_id and insert as before.
+  const { error } = await supabase
+    .from('phishing_url_events')
+    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[phishing-url-events] batch insert failed:', error.message);
@@ -1407,5 +1496,5 @@ router.post('/updates/:buildId/status', async (req, res) => {
 
 module.exports = {
   router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem, VALID_DETECTED_FILE_TYPES, VALID_HASH_SKIP_REASONS,
-  validateFileClassificationItem, VALID_CLASSIFICATIONS,
+  validateFileClassificationItem, VALID_CLASSIFICATIONS, validatePhishingUrlEventItem,
 };

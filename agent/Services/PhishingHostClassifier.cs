@@ -7,47 +7,43 @@ public sealed record PhishingHostVerdict(
     PhishingUrlMatchType MatchType,
     string? BlocklistSource,
     string? MatchedBrand,
-    string Reason);
+    string Reason,
+    double? Confidence = null,
+    int? RiskScore = null,
+    PhishingAnalysis? Analysis = null);
 
-// Runs a host from free text (FreeTextUrlExtractor) through the same two
-// checks, in the same order, that PhishingUrlDetector applies to a
-// browser's address bar: the live blocklist first, then the typosquat
-// heuristic. No new rules and no new data source -- a host is only ever
-// flagged here if the browser pipeline would flag it too.
-//
-// isKnownBad is PhishingBlocklistFeed.IsKnownBad in production; taken as a
-// delegate so the caller owns the feed instance (and its refresh) and so
-// tests don't need a network fetch.
+// URLs found in free text (FreeTextUrlExtractor: clipboard, OCR output) go
+// through the same PhishingAnalyzer as the browser's address bar -- same
+// feeds, same typosquat rules, same features, same model, same scores. This
+// class only adapts an extracted URL to it and keeps the host-only shape
+// findings are reported in.
 public static class PhishingHostClassifier
 {
+    // A single host predicate as the only feed (tests, legacy callers), with
+    // the shipped model and default settings.
     public static PhishingHostVerdict? Classify(ExtractedUrlHost host, Func<string, bool> isKnownBad)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(isKnownBad);
+        return Classify(host, new PhishingAnalyzer(new HostPredicateThreatLookup(isKnownBad), PhishingMlModel.Shared),
+            PhishingAnalysisSettings.Default);
+    }
 
-        // The feed stores hosts as Uri.Host produced them; an
-        // internationalized host may be listed in either spelling.
-        if (isKnownBad(host.Host) || (host.IdnHost != host.Host && isKnownBad(host.IdnHost)))
+    public static PhishingHostVerdict? Classify(ExtractedUrlHost host, PhishingAnalyzer analyzer, PhishingAnalysisSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        var url = PhishingUrlParser.TryParse(host.Url ?? "http://" + host.Host);
+        if (url is null)
         {
-            return new PhishingHostVerdict(
-                host.Host,
-                PhishingUrlMatchType.Blocklist,
-                PhishingBlocklistFeed.SourceName,
-                MatchedBrand: null,
-                $"Host '{host.Host}' matches the {PhishingBlocklistFeed.SourceName} live blocklist.");
+            return null;
         }
 
-        var typosquat = TyposquatHeuristic.Check(host.Host);
-        if (typosquat.IsMatch)
+        var analysis = analyzer.Analyze(url, settings);
+        if (!analysis.IsDetection)
         {
-            return new PhishingHostVerdict(
-                host.Host,
-                PhishingUrlMatchType.Typosquat,
-                BlocklistSource: null,
-                typosquat.MatchedBrand,
-                typosquat.Reason!);
+            return null;
         }
-
-        return null;
+        return new PhishingHostVerdict(host.Host, analysis.MatchType!.Value, analysis.BlocklistSource, analysis.MatchedBrand,
+            analysis.Notes, analysis.Confidence, analysis.RiskScore, analysis);
     }
 }

@@ -74,7 +74,11 @@ public sealed record TextFinding(
         }
         return new(
             TextFindingKind.PhishingUrl,
-            DetectionType: null, RuleName: null, MaskedValue: null, Confidence: null, RiskScore: null,
+            DetectionType: null, RuleName: null, MaskedValue: null,
+            // Analyzer scores (manager migration 0035 allows them on URL
+            // findings); null only from a verdict built without analysis.
+            Confidence: verdict.Confidence is { } c ? Math.Round(Math.Clamp(c, 0, 1), 2) : null,
+            RiskScore: verdict.RiskScore is { } r ? Math.Clamp(r, 0, 100) : null,
             HasChecksum: false, ChecksumValid: false,
             verdict.Host, verdict.MatchType, verdict.BlocklistSource, verdict.MatchedBrand);
     }

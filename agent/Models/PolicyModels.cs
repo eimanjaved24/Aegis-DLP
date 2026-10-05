@@ -21,7 +21,10 @@ public record PolicyItem(
     // content reads on at all; a null/missing DiscoveryConfig (or no
     // pii_discovery PolicyItem present, or Enabled=false) must mean no
     // file is ever opened for scanning, not just "no results reported".
-    [property: JsonPropertyName("discovery_config")] DiscoveryConfig? DiscoveryConfig = null);
+    [property: JsonPropertyName("discovery_config")] DiscoveryConfig? DiscoveryConfig = null,
+    // Only populated for type="detect_phishing_url" (manager migration
+    // 0035); null = every setting at its default (see PhishingConfig).
+    [property: JsonPropertyName("phishing_config")] PhishingConfig? PhishingConfig = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known
@@ -73,6 +76,21 @@ public record DiscoveryConfig(
     // exactly as before the setting existed. See
     // PiiDiscoveryDetector.DetectorConfig.MinConfidence.
     [property: JsonPropertyName("min_confidence")] double? MinConfidence = null);
+
+// detect_phishing_url settings. Every field is optional; absent keeps the
+// behavior from before these settings existed (see
+// PhishingAnalysisSettings.From): ML scoring on, PhishTank on, every
+// detection reported, every reported detection alerted.
+public record PhishingConfig(
+    // Run the local classifier (scores + ML-only detections).
+    [property: JsonPropertyName("ml_enabled")] bool? MlEnabled = null,
+    // Use the PhishTank feed alongside URLhaus.
+    [property: JsonPropertyName("phishtank_enabled")] bool? PhishTankEnabled = null,
+    // 0-1: detections scoring below this are not reported at all.
+    [property: JsonPropertyName("min_confidence")] double? MinConfidence = null,
+    // 0-100: reported detections below this are stored but raise no
+    // incident/alert (applied by the manager's trigger).
+    [property: JsonPropertyName("min_alert_risk")] int? MinAlertRisk = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,

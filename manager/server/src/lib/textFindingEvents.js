@@ -16,7 +16,7 @@ const { PII_DETECTION_TYPES } = require('./piiDetectionTypes');
 // tables' detection_type checks to it.
 const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const VALID_FINDING_KINDS = new Set(['pii', 'phishing_url']);
-const VALID_MATCH_TYPES = new Set(['blocklist', 'typosquat']);
+const VALID_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml']);
 const VALID_CLIPBOARD_EVENT_TYPES = new Set(['copy', 'paste', 'paste_blocked']);
 const VALID_CLIPBOARD_CONTENT_KINDS = new Set(['text', 'files']);
 
@@ -117,13 +117,28 @@ function validateFinding(item, index) {
     const err = requiredString(item, 'blocklist_source', 64, index);
     if (err) return `${err} when match_type is "blocklist"`;
     if (isSet(item.matched_brand)) return `events[${index}].matched_brand must not be set when match_type is "blocklist"`;
+  } else if (item.match_type === 'ml') {
+    if (isSet(item.blocklist_source)) return `events[${index}].blocklist_source must not be set when match_type is "ml"`;
+    const err = optionalString(item, 'matched_brand', 253, index);
+    if (err) return err;
+    if (!isSet(item.confidence)) return `events[${index}].confidence is required when match_type is "ml"`;
   } else {
     const err = requiredString(item, 'matched_brand', 253, index);
     if (err) return `${err} when match_type is "typosquat"`;
     if (isSet(item.blocklist_source)) return `events[${index}].blocklist_source must not be set when match_type is "typosquat"`;
   }
+  // Phishing-analyzer scores (migration 0035): optional, but together.
+  if (isSet(item.confidence) !== isSet(item.risk_score)) {
+    return `events[${index}].confidence and risk_score must be sent together`;
+  }
+  if (isSet(item.confidence) && (typeof item.confidence !== 'number' || !(item.confidence >= 0 && item.confidence <= 1))) {
+    return `events[${index}].confidence must be a number between 0 and 1`;
+  }
+  if (isSet(item.risk_score) && (!Number.isInteger(item.risk_score) || item.risk_score < 0 || item.risk_score > 100)) {
+    return `events[${index}].risk_score must be an integer between 0 and 100`;
+  }
   return mustBeUnset(item,
-    ['detection_type', 'rule_name', 'masked_value', 'confidence', 'risk_score', 'has_checksum', 'checksum_valid'],
+    ['detection_type', 'rule_name', 'masked_value', 'has_checksum', 'checksum_valid'],
     index, 'for a phishing_url finding');
 }
 
@@ -220,8 +235,8 @@ function findingColumns(item) {
     detection_type: pii ? item.detection_type : null,
     rule_name: pii ? item.rule_name ?? null : null,
     masked_value: pii ? item.masked_value : null,
-    confidence: pii ? item.confidence : null,
-    risk_score: pii ? item.risk_score : null,
+    confidence: item.confidence ?? null,
+    risk_score: item.risk_score ?? null,
     has_checksum: pii ? item.has_checksum ?? false : false,
     checksum_valid: pii ? item.checksum_valid ?? false : false,
     host: pii ? null : item.host,

@@ -8,7 +8,10 @@ namespace EndpointDlp.Agent.Services;
 // either spelling. Only the host is kept: a full URL's path and query
 // string often carry tokens, email addresses or other personal data, and
 // nothing downstream needs them to decide whether the destination is bad.
-public sealed record ExtractedUrlHost(string Host, string IdnHost);
+// Url is the candidate as found (scheme added for "www."), kept only so the
+// phishing analyzer can read its path/query features in memory; it is never
+// put on an event (findings carry the host only).
+public sealed record ExtractedUrlHost(string Host, string IdnHost, string? Url = null);
 
 public sealed record UrlExtractionResult(IReadOnlyList<ExtractedUrlHost> Hosts, bool Truncated);
 
@@ -147,7 +150,7 @@ public static class FreeTextUrlExtractor
             return null;
         }
 
-        return new ExtractedUrlHost(host, idnHost);
+        return new ExtractedUrlHost(host, idnHost, candidate);
     }
 
     // Sentence punctuation and closing quotes/brackets that commonly follow

@@ -77,6 +77,16 @@ public class AgentOptions
     // the real default this falls back to when left blank.
     public string PhishingBlocklistFeedUrl { get; set; } = "";
 
+    // PhishTank (second threat feed; see PhishTankFeed). Used only while the
+    // detect_phishing_url policy's phishtank_enabled is on (the default).
+    // Without an application key the public, per-IP rate-limited download
+    // is used; set PhishTankAppKey (e.g. environment variable
+    // Agent__PhishTankAppKey) for a fleet. The key is never logged.
+    // PhishTankFeedUrl overrides the URL entirely (tests, mirrors).
+    public string PhishTankAppKey { get; set; } = "";
+    public string PhishTankFeedUrl { get; set; } = "";
+    public int PhishTankRefreshIntervalSeconds { get; set; } = 21600; // 6h, floored at 1h
+
     // --- Clipboard / screen text (session helper) ------------------------
     //
     // How often SessionHelperSupervisor re-checks the active interactive

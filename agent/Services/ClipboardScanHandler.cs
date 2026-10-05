@@ -46,7 +46,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 
     private readonly ClipboardPolicyState _clipboardPolicy;
     private readonly PhishingDetectionState _phishing;
-    private readonly Func<string, bool> _isKnownBad;
+    private readonly PhishingAnalyzer _phishingAnalyzer;
     private readonly Func<PolicyResponse?> _loadPolicy;
     private readonly EncryptedEventQueue<ClipboardEventItem> _queue;
     private readonly ILogger _logger;
@@ -63,14 +63,15 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
     public ClipboardScanHandler(
         ClipboardPolicyState clipboardPolicy,
         PhishingDetectionState phishing,
-        PhishingBlocklistFeed blocklistFeed,
+        PhishingAnalyzer phishingAnalyzer,
         PolicyStore policyStore,
         ClipboardEventQueue queue,
         ILogger<ClipboardScanHandler> logger)
-        : this(clipboardPolicy, phishing, blocklistFeed.IsKnownBad, policyStore.Load, queue, logger, null)
+        : this(clipboardPolicy, phishing, phishingAnalyzer, policyStore.Load, queue, logger, null)
     {
     }
 
+    // Tests: a host predicate as the only feed, the shipped model.
     internal ClipboardScanHandler(
         ClipboardPolicyState clipboardPolicy,
         PhishingDetectionState phishing,
@@ -79,11 +80,25 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         EncryptedEventQueue<ClipboardEventItem> queue,
         ILogger logger,
         Func<DateTimeOffset>? now)
+        : this(clipboardPolicy, phishing,
+            new PhishingAnalyzer(new HostPredicateThreatLookup(isKnownBad), PhishingMlModel.Shared),
+            loadPolicy, queue, logger, now)
+    {
+    }
+
+    internal ClipboardScanHandler(
+        ClipboardPolicyState clipboardPolicy,
+        PhishingDetectionState phishing,
+        PhishingAnalyzer phishingAnalyzer,
+        Func<PolicyResponse?> loadPolicy,
+        EncryptedEventQueue<ClipboardEventItem> queue,
+        ILogger logger,
+        Func<DateTimeOffset>? now)
         : base(logger)
     {
         _clipboardPolicy = clipboardPolicy;
         _phishing = phishing;
-        _isKnownBad = isKnownBad;
+        _phishingAnalyzer = phishingAnalyzer;
         _loadPolicy = loadPolicy;
         _queue = queue;
         _logger = logger;
@@ -129,7 +144,7 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         {
             foreach (var host in FreeTextUrlExtractor.Extract(message.Text).Hosts)
             {
-                if (PhishingHostClassifier.Classify(host, _isKnownBad) is { } verdict)
+                if (PhishingHostClassifier.Classify(host, _phishingAnalyzer, _phishing.Settings) is { } verdict)
                 {
                     events.Add(ClipboardEventItem.Copy(TextFinding.FromPhishing(verdict), provenance));
                 }

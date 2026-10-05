@@ -117,12 +117,16 @@ public class PhishingUploadReliabilityTests : IDisposable
         configStore.Save(new AgentIdentity("device-guid", "edlp_test-token", "endpoint-1"));
         var manager = new FakeManager();
 
+        var feeds = new PhishingThreatFeeds(
+            new PhishingBlocklistFeed(NullLogger.Instance, new HttpClient(), cacheDirectory: null),
+            new PhishTankFeed(NullLogger.Instance, new HttpClient(), cacheDirectory: null));
         var detector = new PhishingUrlDetector(
             NullLogger<PhishingUrlDetector>.Instance,
             new ManagerApiClient(new HttpClient(manager), options),
             configStore,
             new PhishingDetectionState(),
-            new PhishingBlocklistFeed(NullLogger<PhishingBlocklistFeed>.Instance, new NoHttp()),
+            feeds,
+            new PhishingAnalyzer(feeds, PhishingMlModel.Shared),
             queue,
             options);
 

@@ -165,6 +165,46 @@ function validateDiscoveryConfig(rawConfig) {
   };
 }
 
+// Validates a phishing_config payload for detect_phishing_url policies
+// (migration 0035). Every field is optional and absent means the default
+// (ML on, PhishTank on, min_confidence 0, min_alert_risk 0) -- i.e. a policy
+// without phishing_config behaves exactly as before. Returns { error } or
+// { value } (null/{} -> null: nothing to store).
+function validatePhishingConfig(rawConfig) {
+  if (rawConfig === undefined || rawConfig === null) {
+    return { value: null };
+  }
+  if (typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+    return { error: 'phishing_config must be an object' };
+  }
+  const allowed = new Set(['ml_enabled', 'phishtank_enabled', 'min_confidence', 'min_alert_risk']);
+  for (const key of Object.keys(rawConfig)) {
+    if (!allowed.has(key)) return { error: `phishing_config.${key} is not a recognized setting` };
+  }
+  const value = {};
+  for (const key of ['ml_enabled', 'phishtank_enabled']) {
+    const v = rawConfig[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'boolean') return { error: `phishing_config.${key} must be a boolean` };
+    value[key] = v;
+  }
+  const minConfidence = rawConfig.min_confidence;
+  if (minConfidence !== undefined && minConfidence !== null) {
+    if (typeof minConfidence !== 'number' || !Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1) {
+      return { error: 'phishing_config.min_confidence must be a number between 0 and 1' };
+    }
+    value.min_confidence = Math.round(minConfidence * 100) / 100;
+  }
+  const minAlertRisk = rawConfig.min_alert_risk;
+  if (minAlertRisk !== undefined && minAlertRisk !== null) {
+    if (!Number.isInteger(minAlertRisk) || minAlertRisk < 0 || minAlertRisk > 100) {
+      return { error: 'phishing_config.min_alert_risk must be an integer between 0 and 100' };
+    }
+    value.min_alert_risk = minAlertRisk;
+  }
+  return { value: Object.keys(value).length === 0 ? null : value };
+}
+
 // Validates the {name, type, enabled, target_type, target_id, extensions,
 // excluded_group_id, discovery_config} shape shared by create and update,
 // including that target_id/excluded_group_id actually reference existing
@@ -191,6 +231,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     extensions,
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
+    phishing_config: phishingConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -264,6 +305,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // phishing_config: optional, and only meaningful for detect_phishing_url.
+  if (phishingConfig !== undefined && phishingConfig !== null) {
+    if (type !== undefined && type !== 'detect_phishing_url') {
+      return 'phishing_config can only be set on a detect_phishing_url policy';
+    }
+    const result = validatePhishingConfig(phishingConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -312,6 +364,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     extensions,
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
+    phishing_config: phishingConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -326,6 +379,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       // discovery_config only ever means something for pii_discovery --
       // forced null for every other type, same reasoning as extensions.
       discovery_config: type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null,
+      phishing_config: type === 'detect_phishing_url' ? validatePhishingConfig(phishingConfig).value : null,
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -374,6 +428,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     extensions,
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
+    phishing_config: phishingConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -389,12 +444,16 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     // above to include its config in this same request.
     update.extensions = type === 'block_file_copy' ? normalizeExtensions(extensions) : null;
     update.discovery_config = type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null;
+    update.phishing_config = type === 'detect_phishing_url' ? validatePhishingConfig(phishingConfig).value : null;
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
     }
     if (discoveryConfig !== undefined) {
       update.discovery_config = validateDiscoveryConfig(discoveryConfig).value;
+    }
+    if (phishingConfig !== undefined) {
+      update.phishing_config = validatePhishingConfig(phishingConfig).value;
     }
   }
   if (excludedGroupId !== undefined) {
@@ -581,3 +640,4 @@ module.exports = router;
 
 // For tests (test/fileClassification.test.js); the router is still the default export.
 module.exports.validateDiscoveryConfig = validateDiscoveryConfig;
+module.exports.validatePhishingConfig = validatePhishingConfig;

@@ -26,103 +26,42 @@ namespace EndpointDlp.Agent.Services;
 // this keeps serving whatever it last successfully loaded (empty set if
 // it has never succeeded yet) rather than throwing and taking
 // PhishingUrlDetector's whole tick down with it.
-public class PhishingBlocklistFeed
+//
+// Now one ThreatFeed among others (see ThreatFeed for the shared download
+// cap, validation, on-disk cache and fail-soft refresh). Hosts that are
+// private/local addresses are rejected as poisoned entries.
+public class PhishingBlocklistFeed : ThreatFeed
 {
     public const string DefaultFeedUrl = "https://urlhaus.abuse.ch/downloads/text_online/";
     public const string SourceName = "urlhaus";
 
-    private readonly ILogger<PhishingBlocklistFeed> _logger;
-    private readonly HttpClient _http;
-
-    // Swapped atomically on each successful refresh -- readers (IsKnownBad)
-    // never see a partially-populated set, and never need their own lock
-    // since a reference read/write is already atomic in .NET.
-    private volatile HashSet<string> _hosts = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime _lastSuccessfulRefreshUtc = DateTime.MinValue;
-    private DateTime _lastAttemptUtc = DateTime.MinValue;
-
     public PhishingBlocklistFeed(ILogger<PhishingBlocklistFeed> logger, IHttpClientFactory httpClientFactory)
+        : this(logger, CreateClient(httpClientFactory), DefaultCacheDirectory)
     {
-        _logger = logger;
-        _http = httpClientFactory.CreateClient(nameof(PhishingBlocklistFeed));
-        _http.Timeout = TimeSpan.FromSeconds(30);
     }
 
-    public bool HasEverLoaded => _lastSuccessfulRefreshUtc != DateTime.MinValue;
-    public int HostCount => _hosts.Count;
-    public DateTime LastSuccessfulRefreshUtc => _lastSuccessfulRefreshUtc;
-
-    public bool IsKnownBad(string host) => _hosts.Contains(host);
-
-    // Fetches and parses the feed, replacing the in-memory set only on
-    // full success -- a failed or partial fetch leaves the previous set
-    // (if any) untouched rather than clearing real data over a transient
-    // network hiccup. Safe to call concurrently/repeatedly; PhishingUrlDetector
-    // calls this on its own timer and awaits it, so in practice there is
-    // only ever one refresh in flight at a time, but nothing here assumes
-    // that.
-    public async Task RefreshAsync(string feedUrl, CancellationToken ct)
+    internal PhishingBlocklistFeed(ILogger logger, HttpClient http, string? cacheDirectory)
+        : base(SourceName, logger, http, cacheDirectory)
     {
-        _lastAttemptUtc = DateTime.UtcNow;
-        try
-        {
-            using var response = await _http.GetAsync(feedUrl, ct);
-            response.EnsureSuccessStatusCode();
-            var text = await response.Content.ReadAsStringAsync(ct);
-
-            var (hosts, lineCount) = ParseHosts(text);
-
-            if (hosts.Count == 0)
-            {
-                _logger.LogWarning(
-                    "[PHISHING] Blocklist refresh from {Url} parsed {Lines} line(s) but extracted zero hosts -- keeping the previous set ({PreviousCount} hosts) rather than replacing it with an empty one.",
-                    feedUrl, lineCount, _hosts.Count);
-                return;
-            }
-
-            _hosts = hosts;
-            _lastSuccessfulRefreshUtc = DateTime.UtcNow;
-            _logger.LogInformation(
-                "[PHISHING] Blocklist refreshed from {Url}: {Lines} line(s), {Hosts} distinct host(s).",
-                feedUrl, lineCount, hosts.Count);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                ex,
-                "[PHISHING] Blocklist refresh from {Url} failed -- still serving the last successfully loaded set ({Count} hosts, last refreshed {LastRefresh}).",
-                feedUrl, _hosts.Count, _lastSuccessfulRefreshUtc == DateTime.MinValue ? "never" : _lastSuccessfulRefreshUtc.ToString("O"));
-        }
     }
 
-    // Pure parsing logic, split out from RefreshAsync so it's testable
-    // without a real network call (see EndpointDlp.Agent.Tests).
+    private static HttpClient CreateClient(IHttpClientFactory factory)
+    {
+        var client = factory.CreateClient(nameof(PhishingBlocklistFeed));
+        client.Timeout = TimeSpan.FromSeconds(30);
+        return client;
+    }
+
+    public bool IsKnownBad(string host) => ContainsHost(host);
+
     // URLhaus's text_online format: one URL per line, blank lines, and a
-    // leading '#'-prefixed comment header to skip.
+    // leading '#'-prefixed comment header to skip. LineCount counts every
+    // non-comment, non-blank line, parseable or not.
     public static (HashSet<string> Hosts, int LineCount) ParseHosts(string feedText)
     {
-        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var lineCount = 0;
-
-        foreach (var rawLine in feedText.Split('\n'))
-        {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#'))
-            {
-                continue;
-            }
-
-            lineCount++;
-            if (Uri.TryCreate(line, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
-            {
-                hosts.Add(uri.Host);
-            }
-        }
-
-        return (hosts, lineCount);
+        var parsed = UrlhausFeedParser.Parse(feedText);
+        return (parsed.Hosts, parsed.Lines);
     }
+
+    protected override FeedEntries Parse(string feedText) => UrlhausFeedParser.Parse(feedText);
 }

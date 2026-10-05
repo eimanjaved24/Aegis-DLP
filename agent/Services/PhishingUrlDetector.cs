@@ -22,12 +22,14 @@ namespace EndpointDlp.Agent.Services;
 // (see that method's remarks) instead of the dialog-owner-handle path,
 // which has no meaning outside the upload-detection flow.
 //
-// Two independent checks per observed host (see PhishingBlocklistFeed /
-// TyposquatHeuristic for what each one actually is and isn't):
-//   1. A real, updatable blocklist (URLhaus) -- "known bad".
-//   2. A simple, documented heuristic -- "looks like a typosquat".
-// Either one qualifies as a detection. Neither is a hardened guarantee;
-// see the root README before treating a match as confirmed-malicious.
+// Each observed URL goes through PhishingAnalyzer -- the same pipeline
+// clipboard/on-screen URLs use: threat feeds (URLhaus, PhishTank), the
+// typosquat heuristic, lexical features and the local ML classifier,
+// combined into a confidence (0-1), a risk score (0-100) and structured
+// evidence. Any rule match is a detection, as before; the classifier adds
+// ML-only detections above its high-precision threshold. Nothing is a
+// hardened guarantee; see the root README before treating a match as
+// confirmed-malicious.
 //
 // Explicitly NOT implemented in this milestone, and not simulated here:
 //   - Email phishing (subject/sender/attachment patterns) -- no real
@@ -58,7 +60,8 @@ public class PhishingUrlDetector : BackgroundService
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly PhishingDetectionState _state;
-    private readonly PhishingBlocklistFeed _blocklistFeed;
+    private readonly PhishingThreatFeeds _feeds;
+    private readonly PhishingAnalyzer _analyzer;
     private readonly PhishingUrlEventQueue _queue;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
@@ -70,13 +73,24 @@ public class PhishingUrlDetector : BackgroundService
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
     private DateTime _lastFlush = DateTime.MinValue;
     private DateTime _lastBlocklistRefresh = DateTime.MinValue;
+    private DateTime _lastPhishTankRefresh = DateTime.MinValue;
+
+    // The last address seen and when it was analyzed: the same benign page
+    // sitting in the foreground isn't re-analyzed every tick.
+    private string? _lastAnalyzedText;
+    private DateTime _lastAnalyzedAt = DateTime.MinValue;
+    internal static readonly TimeSpan ReanalyzeSameAddressAfter = TimeSpan.FromMinutes(5);
+
+    // Registrable domain -> detection times in the last day (risk: repeats).
+    private readonly Dictionary<string, List<DateTime>> _recentDetections = new(StringComparer.Ordinal);
 
     public PhishingUrlDetector(
         ILogger<PhishingUrlDetector> logger,
         ManagerApiClient api,
         ConfigStore configStore,
         PhishingDetectionState state,
-        PhishingBlocklistFeed blocklistFeed,
+        PhishingThreatFeeds feeds,
+        PhishingAnalyzer analyzer,
         PhishingUrlEventQueue queue,
         IOptionsMonitor<AgentOptions> options)
     {
@@ -84,7 +98,8 @@ public class PhishingUrlDetector : BackgroundService
         _api = api;
         _configStore = configStore;
         _state = state;
-        _blocklistFeed = blocklistFeed;
+        _feeds = feeds;
+        _analyzer = analyzer;
         _queue = queue;
         _options = options;
     }
@@ -123,7 +138,7 @@ public class PhishingUrlDetector : BackgroundService
         _logger.LogInformation("URL phishing detection worker stopping.");
     }
 
-    private async Task TickAsync(CancellationToken ct)
+    internal async Task TickAsync(CancellationToken ct)
     {
         if (!_state.Enabled)
         {
@@ -135,19 +150,27 @@ public class PhishingUrlDetector : BackgroundService
         await MaybeFlushAsync(ct);
     }
 
+    // Feeds refresh on their own timers, never per URL. A failed refresh
+    // waits for the next interval (the cached list keeps being used).
     private async Task MaybeRefreshBlocklistAsync(CancellationToken ct)
     {
-        var interval = TimeSpan.FromSeconds(Math.Max(300, _options.CurrentValue.PhishingBlocklistRefreshIntervalSeconds));
-        if (_blocklistFeed.HasEverLoaded && DateTime.UtcNow - _lastBlocklistRefresh < interval)
+        var opts = _options.CurrentValue;
+        var interval = TimeSpan.FromSeconds(Math.Max(300, opts.PhishingBlocklistRefreshIntervalSeconds));
+        if (DateTime.UtcNow - _lastBlocklistRefresh >= interval)
         {
-            return;
+            _lastBlocklistRefresh = DateTime.UtcNow;
+            var feedUrl = string.IsNullOrWhiteSpace(opts.PhishingBlocklistFeedUrl)
+                ? PhishingBlocklistFeed.DefaultFeedUrl
+                : opts.PhishingBlocklistFeedUrl;
+            await _feeds.Urlhaus.RefreshAsync(feedUrl, ct);
         }
 
-        _lastBlocklistRefresh = DateTime.UtcNow;
-        var feedUrl = string.IsNullOrWhiteSpace(_options.CurrentValue.PhishingBlocklistFeedUrl)
-            ? PhishingBlocklistFeed.DefaultFeedUrl
-            : _options.CurrentValue.PhishingBlocklistFeedUrl;
-        await _blocklistFeed.RefreshAsync(feedUrl, ct);
+        var phishTankInterval = TimeSpan.FromSeconds(Math.Max(3600, opts.PhishTankRefreshIntervalSeconds));
+        if (_state.Settings.PhishTankEnabled && DateTime.UtcNow - _lastPhishTankRefresh >= phishTankInterval)
+        {
+            _lastPhishTankRefresh = DateTime.UtcNow;
+            await _feeds.PhishTank.RefreshAsync(PhishTankFeed.FeedUrlFor(opts.PhishTankFeedUrl, opts.PhishTankAppKey), ct);
+        }
     }
 
     private void CheckForegroundBrowser()
@@ -170,46 +193,65 @@ public class PhishingUrlDetector : BackgroundService
         }
 
         var addressBarText = BrowserAddressBarReader.TryGetAddressBarText((int)pid, processName, dialogOwnerWindowHandle: 0, _logger);
-        var host = addressBarText is null ? null : BrowserAddressBarReader.TryExtractHost(addressBarText);
-        if (host is null)
+        if (addressBarText is not null)
         {
-            return;
+            AnalyzeAddress(addressBarText, processName, (int)pid);
+        }
+    }
+
+    // One observed address: analyze (unless it's the same address as last
+    // time and recently analyzed, or its host is in cooldown) and record a
+    // detection. Internal so tests can drive it without a real browser.
+    internal PhishingAnalysis? AnalyzeAddress(string addressBarText, string browserProcessName, int browserProcessId)
+    {
+        var url = PhishingUrlParser.TryParse(addressBarText);
+        if (url is null || IsRecentlyFlagged(url.Host))
+        {
+            return null;
+        }
+        if (addressBarText == _lastAnalyzedText && UtcNow() - _lastAnalyzedAt < ReanalyzeSameAddressAfter)
+        {
+            return null;
+        }
+        _lastAnalyzedText = addressBarText;
+        _lastAnalyzedAt = UtcNow();
+
+        var analysis = _analyzer.Analyze(url, _state.Settings, PriorDetections(url.RegistrableDomain));
+        if (!analysis.IsDetection)
+        {
+            return analysis;
         }
 
-        if (IsRecentlyFlagged(host))
-        {
-            return;
-        }
+        RecordDetection(new PhishingUrlEventItem(
+            Url: url.RedactedForStorage,
+            Host: url.Host,
+            BrowserProcessName: browserProcessName,
+            BrowserProcessId: browserProcessId,
+            MatchType: analysis.MatchType!.Value,
+            BlocklistSource: analysis.BlocklistSource,
+            MatchedBrand: analysis.MatchedBrand,
+            Notes: analysis.Notes,
+            OccurredAt: DateTimeOffset.UtcNow.ToString("O"),
+            Confidence: analysis.Confidence,
+            RiskScore: analysis.RiskScore,
+            RiskBand: analysis.RiskBand,
+            MlScore: analysis.MlScore,
+            ModelVersion: analysis.ModelVersion,
+            FeatureVersion: PhishingUrlFeatures.FeatureVersion,
+            Evidence: analysis.Evidence.ToList(),
+            PolicyId: _state.PolicyId,
+            EventId: Guid.NewGuid().ToString()));
+        return analysis;
+    }
 
-        if (_blocklistFeed.IsKnownBad(host))
+    private int PriorDetections(string registrableDomain)
+    {
+        if (!_recentDetections.TryGetValue(registrableDomain, out var times))
         {
-            RecordDetection(new PhishingUrlEventItem(
-                Url: addressBarText!,
-                Host: host,
-                BrowserProcessName: processName,
-                BrowserProcessId: (int)pid,
-                MatchType: PhishingUrlMatchType.Blocklist,
-                BlocklistSource: PhishingBlocklistFeed.SourceName,
-                MatchedBrand: null,
-                Notes: $"Host '{host}' matches the {PhishingBlocklistFeed.SourceName} live blocklist ({_blocklistFeed.HostCount} hosts, last refreshed {_blocklistFeed.LastSuccessfulRefreshUtc:O}).",
-                OccurredAt: DateTimeOffset.UtcNow.ToString("O")));
-            return;
+            return 0;
         }
-
-        var typosquat = TyposquatHeuristic.Check(host);
-        if (typosquat.IsMatch)
-        {
-            RecordDetection(new PhishingUrlEventItem(
-                Url: addressBarText!,
-                Host: host,
-                BrowserProcessName: processName,
-                BrowserProcessId: (int)pid,
-                MatchType: PhishingUrlMatchType.Typosquat,
-                BlocklistSource: null,
-                MatchedBrand: typosquat.MatchedBrand,
-                Notes: typosquat.Reason!,
-                OccurredAt: DateTimeOffset.UtcNow.ToString("O")));
-        }
+        times.RemoveAll(t => UtcNow() - t > TimeSpan.FromDays(1));
+        return times.Count;
     }
 
     internal bool IsRecentlyFlagged(string host) =>
@@ -236,6 +278,17 @@ public class PhishingUrlDetector : BackgroundService
         }
 
         _suppressedUntil[item.Host] = UtcNow() + ReDetectionCooldown;
+        var registrable = PhishingUrlParser.SplitRegistrable(item.Host).Registrable;
+        if (_recentDetections.Count > 10_000)
+        {
+            _recentDetections.Clear(); // bounded memory; repeats are only a small risk bonus
+        }
+        if (!_recentDetections.TryGetValue(registrable, out var times))
+        {
+            _recentDetections[registrable] = times = new List<DateTime>();
+        }
+        times.Add(UtcNow());
+        // Host only -- never the full URL, which can carry tokens.
         _logger.LogWarning(
             "[PHISHING] Suspicious URL detected ({MatchType}): host='{Host}' browser={Browser} (pid {Pid}). {Notes}",
             item.MatchType, item.Host, item.BrowserProcessName, item.BrowserProcessId, item.Notes);
@@ -272,16 +325,23 @@ public class PhishingUrlDetector : BackgroundService
 
         // Size-bounded: never more than PhishingUploadBatcher.MaxRequestBytes
         // on the wire, however long the queued URLs are -- see that class.
-        var batch = PhishingUploadBatcher.TakeBatch(_queue.PeekBatch(batchSize));
+        var peeked = _queue.PeekBatch(batchSize, out var linesThrough, out var linesRead);
+        var batch = PhishingUploadBatcher.TakeBatch(peeked);
         if (batch.Count == 0)
         {
+            // Only unreadable lines at the head: drop them so they can't
+            // block the queue forever.
+            if (linesRead > 0)
+            {
+                _queue.RemoveFlushed(linesRead);
+            }
             return;
         }
 
         try
         {
             var response = await _api.UploadPhishingUrlEventsAsync(identity.ApiToken, new PhishingUrlEventBatchRequest(batch), ct);
-            _queue.RemoveFlushed(batch.Count);
+            _queue.RemoveFlushed(linesThrough[batch.Count - 1]);
             _lastFlush = UtcNow();
             _logger.LogInformation(
                 "[PHISHING] Flushed {Sent} phishing URL event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",

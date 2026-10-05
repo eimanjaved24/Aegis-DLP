@@ -2396,7 +2396,7 @@ action (see "Manager API" below for `GET /api/audit-logs` itself):
   visible to admin/auditor/super_admin, but it is the one secret that
   appears in the trail.
 
-## 13. URL phishing detection (heuristic + blocklist, detection-only)
+## 13. URL phishing detection (feeds + heuristics + local ML, detection-only)
 
 Policy-gated (`detect_phishing_url`), same "explicitly enabled per
 policy/device group, never on by default" principle as every other
@@ -2405,7 +2405,82 @@ enforcement/detection channel in this repo. When the policy is off,
 foreground-window lookup, no address-bar read, no network call -- not
 just "reads happen but nothing gets reported".
 
-**Scope this round: URL detection only.** Email phishing detection is
+**Detection and logging only -- navigation is never blocked.** Nothing in
+the agent blocks, redirects or delays a page; a detection is an event, an
+incident and (above the policy's risk minimum) an alert.
+
+### Analysis pipeline (migration 0035)
+
+Every URL -- the foreground browser's address bar, and URLs found in
+clipboard/on-screen text -- goes through one pipeline,
+`agent/Services/PhishingAnalyzer.cs`:
+
+1. **Parse/normalize** (`PhishingUrlParser`): lowercase host, both the
+   Unicode and punycode (`xn--`) forms, registrable domain (common
+   multi-label suffixes like `co.uk`/`com.pk` and shared-hosting platforms
+   like `*.github.io`/`*.web.app` handled), path/query/fragment/port split,
+   IPv4/IPv6 hosts, private/local hosts recognised.
+2. **Rule checks** (unchanged, each one alone is a detection): the
+   **URLhaus** host blocklist, the **PhishTank** feed (new: exact URL, and
+   host only where the host belongs to the attacker -- never shared
+   platforms or brands' own domains), and `TyposquatHeuristic` (near-miss
+   edit distance; brand + credential keyword).
+3. **Lexical features** (`PhishingFeatureExtractor`, `lexical-v1`): 48
+   deterministic features -- lengths, counts, digit/special ratios,
+   subdomain/path depth, entropy, IP/punycode/suspicious-TLD/shared-hosting
+   host, non-standard port, userinfo/`@`, redirect parameters, shorteners,
+   executable or double-extension downloads, brand mentioned off its own
+   domain (in host, subdomain or path), near-brand edit distance, and
+   credential/financial/action keyword counts.
+4. **Local ML** (`PhishingMlModel`): logistic regression over those
+   features, trained offline (`tools/phishing-model/`), shipped as
+   `PhishingModel/phishing-url-model.json` with its SHA-256 pinned in the
+   build. No network, no external runtime. Missing/corrupt/tampered model
+   = no ML score; the rule checks still detect (never "everything safe").
+5. **Scores**: `confidence` 0-1 (noisy-OR over the evidence; a feed listing
+   alone ~0.97-0.99, a typosquat ~0.65-0.8, ML and lexical indicators add
+   to it, a clearly benign ML score damps heuristic-only evidence) and a
+   separate `risk_score` 0-100 (confidence x 70 + feed confirmation,
+   credential-harvesting, financial, download and repeat signals; never
+   above 49 while confidence < 0.5), with bands low 0-24 / medium 25-49 /
+   high 50-74 / critical 75-100. Every event carries structured
+   `evidence` ({code, weight, detail}, never the URL) explaining why.
+
+A URL is reported when a rule fires (as before), or -- with no rule --
+when the classifier's score is above the model's high-precision ML-only
+threshold on a public host that isn't a known brand's own domain.
+Lexical indicators alone never make a detection.
+
+**Policy settings** (`detect_phishing_url` -> `phishing_config`, all
+optional; defaults keep every rule-based detection and alert):
+`ml_enabled` (true), `phishtank_enabled` (true), `min_confidence` 0-1
+(0: report everything), `min_alert_risk` 0-100 (0: alert on everything;
+below it the event is stored without an incident). Validated by the API
+and by table checks; delivered in the agent's effective policy.
+
+**PhishTank** is downloaded by the agent every 6h
+(`Agent:PhishTankRefreshIntervalSeconds`) while `phishtank_enabled`.
+Without a key it uses PhishTank's public, per-IP rate-limited download;
+for a fleet set an application key via `Agent:PhishTankAppKey` (e.g.
+environment variable `Agent__PhishTankAppKey`) -- never committed, never
+logged. Both feeds are cached under `%ProgramData%\EndpointDLP\threat-feeds`
+(atomic replace, size-capped download, private/local entries rejected as
+poisoned, stale lists still used and marked stale in evidence), so lookups
+never wait on the network.
+
+**What is stored.** `phishing_url_events.url` is now redacted on the
+agent: scheme, host, port, path and query parameter *names* (values
+replaced by `*`); fragment and credentials dropped. Events are idempotent
+(`event_id`): a re-sent batch never creates a second incident. Alert
+severity follows the risk band (critical -> `critical`, high/medium ->
+`warning`, low -> `info`; unscored rows from older agents stay `warning`).
+
+**CEAS.** CEAS is an email-message corpus. Aegis has no email scanning
+(see below), so it is not used anywhere -- not at runtime, not in
+training. See `tools/phishing-model/README.md` for which data is a
+runtime feed, training data or evaluation data.
+
+**Scope: URL detection only.** Email phishing detection is
 explicitly out of scope and deferred -- **there is no real mail-client
 hook on this agent today (no Outlook/IMAP read access), and won't be
 until a separate EmailDLP module exists.** An earlier, unmerged branch
@@ -2470,9 +2545,12 @@ section 9). None of it was ported in:
   point-in-time snapshot with no wired-in refresh, requires standing up a
   third runtime (a Python microservice) this project doesn't otherwise
   have, and its trained model file alone is 76MB -- a real repo-hygiene
-  cost. This round's blocklist approach (URLhaus, refreshed live) and
-  heuristic approach (a small documented rule set) were chosen instead,
-  per this milestone's explicit scope.
+  cost. The current classifier (migration 0035 round) is instead a few-KB
+  logistic regression evaluated in-process by the agent, retrained
+  reproducibly from documented sources (`tools/phishing-model/`), with its
+  hash pinned in the build. Its email model was trained on CEAS_08 and fed
+  from OCR'd screen text through that Python service; neither an email
+  source nor OCR exists on main, so it was not revived.
 - Its policy-gating pattern (a policy flips an injected singleton boolean
   flag, a worker reads it) *was* reused conceptually -- see
   `PhishingDetectionState`/`PolicyWorker.cs` -- hand-written fresh against
@@ -2493,7 +2571,10 @@ regardless of confidence tier, and its trigger filters by tier), every
 row in `phishing_url_events` already represents a positive match --
 `PhishingUrlDetector` only ever enqueues once the blocklist or heuristic
 has already flagged the host -- so this migration's conversion trigger
-is unconditional, with no confidence-tier filter.
+is unconditional, with no confidence-tier filter. Migration 0035 adds the
+scores, evidence, `policy_id` and `event_id` columns, the `ml` match type,
+risk-band alert severity and the policy's `min_alert_risk` (below it a row
+is stored without an incident).
 
 ### Verifying it's working
 

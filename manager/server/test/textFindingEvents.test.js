@@ -96,7 +96,9 @@ describe('validateClipboardEventItem', () => {
     for (const host of ['https://a.test', 'a.test/path', 'user@a.test', 'a.test:8080', 'intranet', 'a .test', '']) {
       assert.ok(validateClipboardEventItem(urlCopy({ host }), 0), `accepted host ${JSON.stringify(host)}`);
     }
-    assert.match(validateClipboardEventItem(urlCopy({ match_type: 'ml' }), 0), /match_type must be one of/);
+    assert.match(validateClipboardEventItem(urlCopy({ match_type: 'heuristic' }), 0), /match_type must be one of/);
+    // 'ml' (migration 0035) is valid, but always carries a score.
+    assert.match(validateClipboardEventItem(urlCopy({ match_type: 'ml', matched_brand: undefined }), 0), /confidence is required/);
     assert.match(validateClipboardEventItem(urlCopy({ matched_brand: undefined }), 0), /matched_brand is required/);
     assert.match(validateClipboardEventItem(urlCopy({ blocklist_source: 'urlhaus' }), 0), /blocklist_source must not be set/);
     assert.match(

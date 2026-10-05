@@ -12,6 +12,9 @@ public enum PhishingUrlMatchType
 {
     Blocklist,
     Typosquat,
+    // No rule matched; the local classifier's score crossed the model's
+    // high-precision ML-only threshold (manager migration 0035).
+    Ml,
 }
 
 public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUrlMatchType>
@@ -21,6 +24,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
         {
             "blocklist" => PhishingUrlMatchType.Blocklist,
             "typosquat" => PhishingUrlMatchType.Typosquat,
+            "ml" => PhishingUrlMatchType.Ml,
             var other => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{other}'."),
         };
 
@@ -29,6 +33,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
         {
             PhishingUrlMatchType.Blocklist => "blocklist",
             PhishingUrlMatchType.Typosquat => "typosquat",
+            PhishingUrlMatchType.Ml => "ml",
             _ => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{value}'."),
         });
 }
@@ -43,6 +48,8 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
 // root README's phishing-detection section before treating a match here
 // as a confirmed-malicious verdict rather than a heuristic/blocklist hit.
 public record PhishingUrlEventItem(
+    // Redacted (ParsedUrl.RedactedForStorage): query values, fragment and
+    // credentials are never sent.
     [property: JsonPropertyName("url")] string Url,
     [property: JsonPropertyName("host")] string Host,
     [property: JsonPropertyName("browser_process_name")] string BrowserProcessName,
@@ -57,7 +64,25 @@ public record PhishingUrlEventItem(
     // TyposquatHeuristic matched this host against.
     [property: JsonPropertyName("matched_brand")] string? MatchedBrand,
     [property: JsonPropertyName("notes")] string Notes,
-    [property: JsonPropertyName("occurred_at")] string OccurredAt);
+    [property: JsonPropertyName("occurred_at")] string OccurredAt,
+    // --- PhishingAnalyzer output (manager migration 0035). Trailing and
+    // optional so events queued by an older agent still deserialize. ---
+    // 0-1: how sure the agent is this URL is phishing.
+    [property: JsonPropertyName("confidence")] double? Confidence = null,
+    // 0-100 and its band (low/medium/high/critical): how dangerous it is.
+    [property: JsonPropertyName("risk_score")] int? RiskScore = null,
+    [property: JsonPropertyName("risk_band")] string? RiskBand = null,
+    // Classifier probability; null when the model is disabled/unavailable.
+    [property: JsonPropertyName("ml_score")] double? MlScore = null,
+    [property: JsonPropertyName("model_version")] string? ModelVersion = null,
+    [property: JsonPropertyName("feature_version")] string? FeatureVersion = null,
+    // Why: indicator codes, weights and short details -- never the URL.
+    [property: JsonPropertyName("evidence")] List<EndpointDlp.Agent.Services.PhishingEvidence>? Evidence = null,
+    // The detect_phishing_url policy that enabled detection (its
+    // min_alert_risk is applied by the manager's incident trigger).
+    [property: JsonPropertyName("policy_id")] string? PolicyId = null,
+    // Idempotency key: a re-sent batch never creates a second row/incident.
+    [property: JsonPropertyName("event_id")] string? EventId = null);
 
 public record PhishingUrlEventBatchRequest(
     [property: JsonPropertyName("events")] List<PhishingUrlEventItem> Events);

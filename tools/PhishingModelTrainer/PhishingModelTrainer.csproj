@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Offline trainer for the agent's phishing URL model. Not shipped and not
+    part of the agent build: references the agent project only so training
+    uses the agent's own PhishingUrlParser / PhishingFeatureExtractor.
+    See tools/phishing-model/README.md.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\agent\EndpointDlp.Agent.csproj" />
+  </ItemGroup>
+
+</Project>

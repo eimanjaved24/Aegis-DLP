@@ -267,8 +267,14 @@ public class PolicyWorker : BackgroundService
         // an enforcement channel like the three above it.
         var phishingItem = policy.Policies.Find(p => p.Type == "detect_phishing_url");
         var shouldDetectPhishing = phishingItem?.Enabled ?? false;
+        var phishingSettings = PhishingAnalysisSettings.From(phishingItem?.PhishingConfig);
+        _phishingDetectionState.Settings = phishingSettings;
+        _phishingDetectionState.PolicyId = phishingItem?.Id;
         _phishingDetectionState.Enabled = shouldDetectPhishing;
-        _logger.LogInformation("[POLICY] detect_phishing_url = {ShouldDetect}.", shouldDetectPhishing);
+        _logger.LogInformation(
+            "[POLICY] detect_phishing_url = {ShouldDetect} (ML {Ml}, PhishTank {PhishTank}, min confidence {MinConfidence}, min alert risk {MinAlertRisk}).",
+            shouldDetectPhishing, phishingSettings.MlEnabled, phishingSettings.PhishTankEnabled,
+            phishingSettings.MinConfidence, phishingSettings.MinAlertRisk);
 
         // Clipboard and screen-text switches: in-memory flags only, like
         // detect_phishing_url above, so nothing here can fail. The
