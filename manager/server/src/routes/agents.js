@@ -393,6 +393,29 @@ function validateFileEventItem(item, index) {
       return `events[${index}].detected_file_type is not allowed on a delete event`;
     }
   }
+  // file_created_at (migration 0032): the file's own creation time, used as
+  // move evidence. Optional; never on a delete (nothing left to stat).
+  if (item.file_created_at !== undefined && item.file_created_at !== null) {
+    if (typeof item.file_created_at !== 'string' || Number.isNaN(Date.parse(item.file_created_at))) {
+      return `events[${index}].file_created_at must be a valid timestamp or null`;
+    }
+    if (eventType === 'delete') {
+      return `events[${index}].file_created_at is not allowed on a delete event`;
+    }
+  }
+  // hash_skip_reason (migration 0032): why there is no file_hash. Mirrors
+  // file_events_hash_skip_reason_check.
+  if (item.hash_skip_reason !== undefined && item.hash_skip_reason !== null) {
+    if (!VALID_HASH_SKIP_REASONS.has(item.hash_skip_reason)) {
+      return `events[${index}].hash_skip_reason must be one of: ${[...VALID_HASH_SKIP_REASONS].join(', ')}, or null`;
+    }
+    if (eventType === 'delete') {
+      return `events[${index}].hash_skip_reason is not allowed on a delete event`;
+    }
+    if (item.file_hash !== undefined && item.file_hash !== null) {
+      return `events[${index}].hash_skip_reason is only allowed when file_hash is null`;
+    }
+  }
   // source_path is set only by the database's copy classification
   // (migration 0027) -- an agent supplying one is claiming a copy it can't.
   if (item.source_path !== undefined && item.source_path !== null) {
@@ -404,6 +427,10 @@ function validateFileEventItem(item, index) {
 
 const OLD_PATH_EVENT_TYPES = new Set(['rename', 'move']);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+// Mirrors file_events_hash_skip_reason_check (migration 0032).
+const VALID_HASH_SKIP_REASONS = new Set([
+  'gone', 'too_large', 'locked', 'access_denied', 'changed_while_hashing', 'disabled', 'error',
+]);
 // Mirrors file_events_detected_file_type_check (migration 0029).
 const VALID_DETECTED_FILE_TYPES = new Set([
   'empty', 'text', 'csv', 'json', 'pdf', 'png', 'jpeg', 'gif',
@@ -448,6 +475,8 @@ router.post('/file-events', async (req, res) => {
     old_path: item.old_path ?? null,
     file_hash: item.file_hash ?? null,
     detected_file_type: item.detected_file_type ?? null,
+    file_created_at: item.file_created_at ?? null,
+    hash_skip_reason: item.hash_skip_reason ?? null,
   }));
 
   const { error } = await supabase.from('file_events').insert(rows);
@@ -618,12 +647,130 @@ function validatePiiScanEventItem(item, index) {
   if (item.content_source !== undefined && item.content_source !== null && !VALID_PII_CONTENT_SOURCES.has(item.content_source)) {
     return `events[${index}].content_source must be one of: ${[...VALID_PII_CONTENT_SOURCES].join(', ')}, or null`;
   }
+  // scan_trigger (migration 0033) is optional: older agents omit it.
+  if (item.scan_trigger !== undefined && item.scan_trigger !== null && !VALID_SCAN_TRIGGERS.has(item.scan_trigger)) {
+    return `events[${index}].scan_trigger must be one of: ${[...VALID_SCAN_TRIGGERS].join(', ')}, or null`;
+  }
 
   return null;
 }
 
 // Mirrors pii_scan_events_content_source_check (migration 0030).
 const VALID_PII_CONTENT_SOURCES = new Set(['text', 'docx', 'xlsx', 'pdf']);
+// Mirrors the scan_trigger checks (migration 0033).
+const VALID_SCAN_TRIGGERS = new Set(['on_change', 'on_demand']);
+// Mirrors file_classifications_classification_check (migration 0033).
+const VALID_CLASSIFICATIONS = new Set(['public', 'internal', 'confidential', 'restricted']);
+const FINDING_CLASSIFICATIONS = new Set(['confidential', 'restricted']);
+const MAX_FILE_CLASSIFICATIONS_PER_BATCH = 1000;
+
+// Validates one item of the `classifications` array against the
+// file_classifications check constraints (migration 0033). Returns an error
+// string, or null if valid. The level must agree with the findings it is
+// derived from (see the migration's header) -- the same rule the table
+// enforces, checked here for a clear per-field message.
+function validateFileClassificationItem(item, index) {
+  const at = `classifications[${index}]`;
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    return `${at} must be an object`;
+  }
+  if (!item.file_path || typeof item.file_path !== 'string') {
+    return `${at}.file_path is required`;
+  }
+  if (!item.file_name || typeof item.file_name !== 'string') {
+    return `${at}.file_name is required`;
+  }
+  if (item.extension !== undefined && item.extension !== null && typeof item.extension !== 'string') {
+    return `${at}.extension must be a string or null`;
+  }
+  if (!VALID_LOCATION_TYPES.has(item.location_type)) {
+    return `${at}.location_type must be one of: ${[...VALID_LOCATION_TYPES].join(', ')}`;
+  }
+  if (!VALID_CLASSIFICATIONS.has(item.classification)) {
+    return `${at}.classification must be one of: ${[...VALID_CLASSIFICATIONS].join(', ')}`;
+  }
+  if (!Number.isInteger(item.finding_count) || item.finding_count < 0) {
+    return `${at}.finding_count must be a non-negative integer`;
+  }
+  const hasFindings = item.finding_count > 0;
+  if (FINDING_CLASSIFICATIONS.has(item.classification) !== hasFindings) {
+    return `${at}.classification ${item.classification} does not match finding_count ${item.finding_count}`;
+  }
+  const risk = item.max_risk_score ?? null;
+  if (hasFindings ? !(Number.isInteger(risk) && risk >= 0 && risk <= 100) : risk !== null) {
+    return hasFindings
+      ? `${at}.max_risk_score must be an integer between 0 and 100 when there are findings`
+      : `${at}.max_risk_score must be null when there are no findings`;
+  }
+  if (item.bulk !== undefined && item.bulk !== null && typeof item.bulk !== 'boolean') {
+    return `${at}.bulk must be a boolean`;
+  }
+  if (item.bulk === true && !hasFindings) {
+    return `${at}.bulk requires findings`;
+  }
+  if (item.policy_id !== undefined && item.policy_id !== null && !UUID_RE.test(item.policy_id)) {
+    return `${at}.policy_id must be a valid id or null`;
+  }
+  if (!VALID_SCAN_TRIGGERS.has(item.scan_trigger)) {
+    return `${at}.scan_trigger must be one of: ${[...VALID_SCAN_TRIGGERS].join(', ')}`;
+  }
+  if (item.content_source !== undefined && item.content_source !== null && !VALID_PII_CONTENT_SOURCES.has(item.content_source)) {
+    return `${at}.content_source must be one of: ${[...VALID_PII_CONTENT_SOURCES].join(', ')}, or null`;
+  }
+  if (!item.classified_at || typeof item.classified_at !== 'string' || Number.isNaN(Date.parse(item.classified_at))) {
+    return `${at}.classified_at must be a valid timestamp`;
+  }
+  return null;
+}
+
+// POST /api/agents/file-classifications
+// Requires "Authorization: Bearer <token>". Batch ingest of one summary per
+// completed PII discovery scan (migration 0033), including clean files --
+// what the console's Sensitivity column reads. Same gating story as
+// /pii-scan-events: the agent only scans (and so only sends these) under an
+// active pii_discovery policy. The endpoint is always the authenticated
+// one, never taken from the body.
+router.post('/file-classifications', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+  const { classifications } = req.body || {};
+  if (!Array.isArray(classifications)) {
+    return res.status(400).json({ error: 'classifications must be an array' });
+  }
+  if (classifications.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (classifications.length > MAX_FILE_CLASSIFICATIONS_PER_BATCH) {
+    return res.status(400).json({ error: `classifications must not exceed ${MAX_FILE_CLASSIFICATIONS_PER_BATCH} per batch` });
+  }
+  for (let i = 0; i < classifications.length; i++) {
+    const validationError = validateFileClassificationItem(classifications[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+  const rows = classifications.map((item) => ({
+    endpoint_id: endpoint.id,
+    file_path: item.file_path,
+    file_name: item.file_name,
+    extension: item.extension || null,
+    location_type: item.location_type,
+    classification: item.classification,
+    finding_count: item.finding_count,
+    max_risk_score: item.max_risk_score ?? null,
+    bulk: item.bulk ?? false,
+    policy_id: item.policy_id || null,
+    scan_trigger: item.scan_trigger,
+    content_source: item.content_source ?? null,
+    classified_at: item.classified_at,
+  }));
+  const { error } = await supabase.from('file_classifications').insert(rows);
+  if (error) {
+    console.error('[file-classifications] batch insert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
 
 // POST /api/agents/print-events -- UNCHANGED from main.
 router.post('/print-events', async (req, res) => {
@@ -772,6 +919,7 @@ router.post('/pii-scan-events', async (req, res) => {
     policy_id: item.policy_id || null,
     occurred_at: item.occurred_at,
     content_source: item.content_source ?? null,
+    scan_trigger: item.scan_trigger ?? null,
   }));
 
   const { error } = await supabase.from('pii_scan_events').insert(rows);
@@ -1242,4 +1390,7 @@ router.post('/updates/:buildId/status', async (req, res) => {
   return res.status(200).json(data);
 });
 
-module.exports = { router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem, VALID_DETECTED_FILE_TYPES };
+module.exports = {
+  router, buildUpdateCheckFilter, validatePiiScanEventItem, validateFileEventItem, VALID_DETECTED_FILE_TYPES, VALID_HASH_SKIP_REASONS,
+  validateFileClassificationItem, VALID_CLASSIFICATIONS,
+};

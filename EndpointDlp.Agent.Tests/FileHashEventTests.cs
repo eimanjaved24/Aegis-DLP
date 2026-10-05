@@ -436,6 +436,129 @@ public class FileHashEventTests : IDisposable
         Assert.Equal(Alice, e.UserName);
     }
 
+    // --- hash_skip_reason and file_created_at (migration 0032) -----------------
+
+    [Fact]
+    public void HashedEvent_HasNoSkipReason()
+    {
+        Notify(WriteFile("hello.txt", "hello world"), "create");
+
+        var e = Assert.Single(Queued());
+        Assert.Equal(HelloWorldSha256, e.FileHash);
+        Assert.Null(e.HashSkipReason);
+    }
+
+    [Fact]
+    public void FileGoneBeforeHashing_SkipReasonIsGone()
+    {
+        Notify(Path.Combine(_watchedDir, "vanished.txt"), "create");
+
+        var e = Assert.Single(Queued());
+        Assert.Null(e.FileHash);
+        Assert.Equal(HashSkipCodes.Gone, e.HashSkipReason);
+        Assert.Null(e.FileCreatedAt); // nothing to stat either
+    }
+
+    [Fact]
+    public void FileOverTheLimit_SkipReasonIsTooLarge_AndTheLimitIsUnchanged()
+    {
+        _options.FileHashMaxFileSizeBytes = 4;
+        Notify(WriteFile("big.txt", "hello world"), "create");
+
+        var e = Assert.Single(Queued());
+        Assert.Null(e.FileHash);
+        Assert.Equal(HashSkipCodes.TooLarge, e.HashSkipReason);
+        Assert.Equal(100L * 1024 * 1024, new AgentOptions().FileHashMaxFileSizeBytes);
+    }
+
+    [Fact]
+    public void FileStillLockedWhenItSettles_SkipReasonIsLocked()
+    {
+        _watcher.ModifyDebounceWindow = TimeSpan.FromSeconds(30);
+        var path = WriteFile("locked.txt", "hello world");
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Notify(path, "create");
+            _watcher.Dispose();
+        }
+
+        var e = Assert.Single(Queued());
+        Assert.Null(e.FileHash);
+        Assert.Equal(HashSkipCodes.Locked, e.HashSkipReason);
+    }
+
+    [Fact]
+    public void HasherThatThrows_SkipReasonIsError()
+    {
+        _watcher.FileHasher = _ => throw new InvalidOperationException("boom");
+        Notify(WriteFile("x.txt", "hello world"), "create");
+        _watcher.Dispose();
+
+        Assert.Equal(HashSkipCodes.Error, Assert.Single(Queued()).HashSkipReason);
+    }
+
+    [Fact]
+    public void Delete_HasNeitherSkipReasonNorCreationTime()
+    {
+        Notify(Path.Combine(_watchedDir, "gone.txt"), "delete");
+
+        var e = Assert.Single(Queued());
+        Assert.Null(e.HashSkipReason);
+        Assert.Null(e.FileCreatedAt);
+    }
+
+    [Fact]
+    public void Create_CarriesTheFilesOwnCreationTime()
+    {
+        var path = WriteFile("doc.txt", "hello world");
+        var created = new DateTime(2025, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        File.SetCreationTimeUtc(path, created);
+
+        Notify(path, "create");
+
+        var e = Assert.Single(Queued());
+        Assert.Equal(created, DateTimeOffset.Parse(e.FileCreatedAt!).UtcDateTime);
+    }
+
+    [Fact]
+    public void RealMove_KeepsTheCreationTime_RealCopy_GetsAFreshOne()
+    {
+        var source = WriteFile("report.txt", "hello world");
+        var old = DateTime.UtcNow.AddDays(-30);
+        File.SetCreationTimeUtc(source, old);
+        var otherDir = Directory.CreateDirectory(Path.Combine(_tempDir, "other")).FullName;
+        var copied = Path.Combine(otherDir, "copy.txt");
+        var moved = Path.Combine(otherDir, "report.txt");
+
+        File.Copy(source, copied);
+        File.Move(source, moved);
+        Notify(copied, "create");
+        Notify(moved, "create");
+
+        var events = Queued();
+        var copyCreated = DateTimeOffset.Parse(events[0].FileCreatedAt!).UtcDateTime;
+        var moveCreated = DateTimeOffset.Parse(events[1].FileCreatedAt!).UtcDateTime;
+        Assert.True(copyCreated > DateTime.UtcNow.AddMinutes(-5), $"copy creation time {copyCreated:O} should be fresh");
+        Assert.Equal(old, moveCreated, TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public async Task UploadBody_CarriesTheNewFieldsUnderTheirWireNames()
+    {
+        Notify(Path.Combine(_watchedDir, "vanished.txt"), "create");
+        Notify(WriteFile("hello.txt", "hello world"), "create");
+        var handler = new CapturingHandler();
+        var client = new ManagerApiClient(new HttpClient(handler), new TestOptionsMonitor<AgentOptions>(_options));
+
+        await client.UploadFileEventsAsync("edlp_test", new FileEventBatchRequest(_queue.PeekBatch(10)), CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(handler.Body!);
+        var events = doc.RootElement.GetProperty("events");
+        Assert.Equal("gone", events[0].GetProperty("hash_skip_reason").GetString());
+        Assert.False(string.IsNullOrEmpty(events[1].GetProperty("file_created_at").GetString()));
+        Assert.Equal(JsonValueKind.Null, events[1].GetProperty("hash_skip_reason").ValueKind);
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public string? Body { get; private set; }

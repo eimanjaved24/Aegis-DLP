@@ -27,7 +27,9 @@ namespace EndpointDlp.Agent.Services;
 //     consistency check, not an atomic snapshot.
 internal static class FileContentHasher
 {
-    internal readonly record struct Result(string? Sha256Hex, string? SkipReason);
+    // SkipCode: the same reason as a fixed code for file_events.hash_skip_reason
+    // (migration 0032) -- one of HashSkipCodes; null when hashed.
+    internal readonly record struct Result(string? Sha256Hex, string? SkipReason, string? SkipCode = null);
 
     internal const int ChunkSize = 81920;
 
@@ -35,7 +37,7 @@ internal static class FileContentHasher
     {
         if (maxBytes <= 0)
         {
-            return new Result(null, "file hashing is disabled");
+            return new Result(null, "file hashing is disabled", HashSkipCodes.Disabled);
         }
 
         try
@@ -48,7 +50,7 @@ internal static class FileContentHasher
             var lengthBefore = RandomAccess.GetLength(handle);
             if (lengthBefore > maxBytes)
             {
-                return new Result(null, $"file is {lengthBefore} bytes, over the {maxBytes}-byte hashing limit");
+                return new Result(null, $"file is {lengthBefore} bytes, over the {maxBytes}-byte hashing limit", HashSkipCodes.TooLarge);
             }
             var writtenBefore = File.GetLastWriteTimeUtc(handle);
 
@@ -58,26 +60,26 @@ internal static class FileContentHasher
                 || RandomAccess.GetLength(handle) != lengthBefore
                 || File.GetLastWriteTimeUtc(handle) != writtenBefore)
             {
-                return new Result(null, "file changed while it was being hashed");
+                return new Result(null, "file changed while it was being hashed", HashSkipCodes.ChangedWhileHashing);
             }
             return new Result(hex, null);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new Result(null, "file no longer exists");
+            return new Result(null, "file no longer exists", HashSkipCodes.Gone);
         }
         catch (UnauthorizedAccessException)
         {
             // Also what opening a directory as a file throws.
-            return new Result(null, "access denied, or not a regular file");
+            return new Result(null, "access denied, or not a regular file", HashSkipCodes.AccessDenied);
         }
         catch (IOException)
         {
-            return new Result(null, "file could not be read (locked by another process or unavailable)");
+            return new Result(null, "file could not be read (locked by another process or unavailable)", HashSkipCodes.Locked);
         }
         catch (Exception ex)
         {
-            return new Result(null, $"file could not be hashed ({ex.GetType().Name})");
+            return new Result(null, $"file could not be hashed ({ex.GetType().Name})", HashSkipCodes.Error);
         }
     }
 
@@ -103,4 +105,18 @@ internal static class FileContentHasher
         }
         return Convert.ToHexString(sha256.GetHashAndReset()).ToLowerInvariant();
     }
+}
+
+// Why a file event carries no hash -- the values of file_events.
+// hash_skip_reason (migration 0032; the manager validates against the same
+// set). Observability only: it never changes what is hashed.
+internal static class HashSkipCodes
+{
+    public const string Gone = "gone";
+    public const string TooLarge = "too_large";
+    public const string Locked = "locked";
+    public const string AccessDenied = "access_denied";
+    public const string ChangedWhileHashing = "changed_while_hashing";
+    public const string Disabled = "disabled";
+    public const string Error = "error";
 }

@@ -33,7 +33,10 @@ public record PiiScanEventItem(
     // Where the scanned text came from: "text" (read as-is) or the document
     // extractor -- "docx", "xlsx", "pdf" (migration 0030). Trailing and
     // optional so detections queued by an older agent still deserialize.
-    [property: JsonPropertyName("content_source")] string? ContentSource = null);
+    [property: JsonPropertyName("content_source")] string? ContentSource = null,
+    // "on_change" or "on_demand" (manager migration 0033) -- see
+    // FileClassificationItem.ScanTrigger. Null only from older agent builds.
+    [property: JsonPropertyName("scan_trigger")] string? ScanTrigger = null);
 
 public record PiiScanEventBatchRequest(
     [property: JsonPropertyName("events")] List<PiiScanEventItem> Events);

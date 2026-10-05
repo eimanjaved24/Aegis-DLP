@@ -219,6 +219,21 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
         return result ?? throw new InvalidOperationException("Manager returned an empty pii-scan-events response.");
     }
 
+    public async Task<FileClassificationBatchResponse> UploadFileClassificationsAsync(string apiToken, FileClassificationBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/file-classifications")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<FileClassificationBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty file-classifications response.");
+    }
+
     public Task<TextFindingEventBatchResponse> UploadClipboardEventsAsync(string apiToken, ClipboardEventBatchRequest request, CancellationToken ct) =>
         PostEventBatchAsync<ClipboardEventBatchRequest, TextFindingEventBatchResponse>(apiToken, "clipboard-events", request, ct);
 

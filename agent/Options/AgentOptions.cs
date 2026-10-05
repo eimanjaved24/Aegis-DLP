@@ -131,6 +131,15 @@ public class AgentOptions
     // (TextExtractionLimits: extracted characters, parts, cells, pages).
     public long PiiDocumentMaxFileSizeBytes { get; set; } = 25 * 1024 * 1024;
 
+    // On-demand discovery (force_scan, see OnDemandFileScanner): at most this
+    // many candidate files per run (already filtered to the scanned
+    // extensions; the per-file size caps above still apply to each), and a
+    // pause between files so a sweep stays a background trickle rather than
+    // a disk/CPU burst. Hitting the cap is reported in the command result,
+    // never silent.
+    public int OnDemandScanMaxFiles { get; set; } = 2000;
+    public int OnDemandScanFileDelayMilliseconds { get; set; } = 25;
+
     // Files over this size get file_hash = null (logged as skipped) instead
     // of a SHA-256 -- never a hash of just the first N bytes. Create/rename
     // are hashed on the FileSystemWatcher's own callback thread, and while

@@ -74,6 +74,11 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // already use above.
   const [locationTypes, setLocationTypes] = useState(policy?.discovery_config?.location_types || []);
   const [detectors, setDetectors] = useState(policy?.discovery_config?.detectors || []);
+  // Level for a scanned file with no findings (migration 0033); 'internal'
+  // is also what the agent assumes when a policy has no value.
+  const [unmatchedClassification, setUnmatchedClassification] = useState(
+    policy?.discovery_config?.unmatched_classification || 'internal'
+  );
   const [customRegexRules, setCustomRegexRules] = useState(
     policy?.discovery_config?.custom_regex_rules?.length
       ? policy.discovery_config.custom_regex_rules.map((r) => ({ name: r.name, pattern: r.pattern }))
@@ -229,6 +234,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         // DiscoveryConfig.Trigger doc comment. No UI control for it yet
         // since there's nothing else to choose.
         trigger: 'on_change',
+        unmatched_classification: unmatchedClassification,
       };
     }
 
@@ -353,9 +359,28 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
                 ))}
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Discovery only reads files that already trigger a create/modify event in one of these
-                locations -- text-based files (.txt, .csv, .log, .json) up to 5MB this round. See the Policies
-                page note below for what's out of scope.
+                Discovery reads files that are created or modified in one of these locations (and, on an
+                admin&apos;s Force scan, files already there) -- text files (.txt, .csv, .log, .json) up to 5MB,
+                and .docx/.xlsx/.pdf up to 25MB.
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="unmatched-classification">
+                Files with no findings are classified as
+              </label>
+              <select
+                id="unmatched-classification"
+                value={unmatchedClassification}
+                onChange={(e) => setUnmatchedClassification(e.target.value)}
+                className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+              >
+                <option value="internal">Internal</option>
+                <option value="public">Public</option>
+              </select>
+              <p className="mt-1 text-xs text-slate-400">
+                Files with findings are Confidential, or Restricted for checksum-verified card/IBAN numbers and
+                bulk data. Finding nothing doesn&apos;t prove a file is public, so Internal is the default.
               </p>
             </div>
 

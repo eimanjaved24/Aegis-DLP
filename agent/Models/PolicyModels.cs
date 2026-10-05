@@ -62,7 +62,10 @@ public record DiscoveryConfig(
     // now so a future on-demand trigger doesn't need another wire-format
     // change, but not acted on differently yet -- documented as a stated
     // gap, not a silent no-op.
-    [property: JsonPropertyName("trigger")] string Trigger);
+    [property: JsonPropertyName("trigger")] string Trigger,
+    // Level for a scanned file with no findings: "public" or "internal"
+    // (manager migration 0033; absent = "internal", see FileClassifier).
+    [property: JsonPropertyName("unmatched_classification")] string? UnmatchedClassification = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { fetchFileEvents } from '../lib/api';
+import { fetchFileEventFilters, fetchFileEvents } from '../lib/api';
 import { useEndpoints } from '../hooks/useEndpoints';
 
 const PAGE_SIZE = 50;
@@ -40,7 +40,37 @@ function contentMismatch(entry) {
   return EXPECTED_DETECTED_TYPE[entry.extension] === family ? null : detected;
 }
 
-const EMPTY_FILTERS = { endpoint_id: '', event_type: '', location_type: '', from: '', to: '' };
+// Sensitivity (migration 0033): the file's level from its latest PII
+// discovery scan. Colours only -- the level values themselves come from the
+// API rows.
+const SENSITIVITY_STYLES = {
+  restricted: 'bg-red-100 text-red-800',
+  confidential: 'bg-amber-100 text-amber-800',
+  internal: 'bg-slate-100 text-slate-700',
+  public: 'bg-emerald-50 text-emerald-700',
+};
+
+// Why there is no hash (migration 0032's hash_skip_reason).
+const HASH_SKIP_LABELS = {
+  gone: 'file was gone before it could be read',
+  too_large: 'over the hashing size limit',
+  locked: 'locked by another process',
+  access_denied: 'access denied',
+  changed_while_hashing: 'changed while being read',
+  disabled: 'hashing disabled',
+  error: 'could not be read',
+};
+
+function sensitivityTitle(c) {
+  const parts = [
+    c.finding_count === 0 ? 'no sensitive data found' : `${c.finding_count} finding(s), max risk ${c.max_risk_score}${c.bulk ? ', bulk' : ''}`,
+    `${c.scan_trigger === 'on_demand' ? 'on-demand scan' : 'scanned on change'} ${new Date(c.classified_at).toLocaleString()}`,
+  ];
+  if (c.inherited_from) parts.push(`scanned at its previous path ${c.inherited_from}`);
+  return parts.join(' · ');
+}
+
+const EMPTY_FILTERS = { endpoint_id: '', event_type: '', location_type: '', detected_file_type: '', from: '', to: '' };
 
 export default function FileActivityPage() {
   const { endpoints } = useEndpoints();
@@ -51,6 +81,34 @@ export default function FileActivityPage() {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [classificationsUnavailable, setClassificationsUnavailable] = useState(false);
+  const [detectedTypes, setDetectedTypes] = useState([]);
+  const [copiedHash, setCopiedHash] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchFileEventFilters()
+      .then((values) => {
+        if (!cancelled) setDetectedTypes(values.detected_file_types || []);
+      })
+      .catch(() => {
+        // The filter just isn't offered; the table itself still loads.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function copyHash(hash) {
+    try {
+      await navigator.clipboard.writeText(hash);
+      setCopiedHash(hash);
+      setTimeout(() => setCopiedHash((h) => (h === hash ? null : h)), 1500);
+    } catch {
+      // Clipboard unavailable (e.g. not a secure context): the full hash is
+      // still in the tooltip.
+    }
+  }
 
   const endpointById = useMemo(() => {
     const map = new Map();
@@ -67,6 +125,7 @@ export default function FileActivityPage() {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setClassificationsUnavailable(Boolean(result.classifications_unavailable));
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -99,10 +158,10 @@ export default function FileActivityPage() {
         <h2 className="text-lg font-semibold text-slate-900">File Activity</h2>
       </div>
       <p className="text-xs text-slate-400">
-        Visibility only -- nothing here is blocked. "Move" and "Rename" are both reported by Windows as the
-        same underlying event; a file moved to a different watched location instead shows up as a separate
-        Delete + Create pair. "Create" also covers files copied in, since Windows can't tell a copy from a
-        brand-new file.
+        Visibility only -- nothing here is blocked. A file moved between watched locations is shown as one
+        Move (matched by content, or by name and its preserved creation time); a new file with the same
+        content as one still present elsewhere is shown as a Copy. Sensitivity is the file&apos;s level from
+        its latest PII discovery scan -- files are only classified where a PII discovery policy applies.
       </p>
 
       <form onSubmit={applyFilters} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3">
@@ -148,6 +207,22 @@ export default function FileActivityPage() {
             ))}
           </select>
         </Field>
+        {detectedTypes.length > 0 && (
+          <Field label="Detected type">
+            <select
+              value={filters.detected_file_type}
+              onChange={(e) => setFilters((f) => ({ ...f, detected_file_type: e.target.value }))}
+              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            >
+              <option value="">All</option>
+              {detectedTypes.map((t) => (
+                <option key={t} value={t}>
+                  {t.toUpperCase()}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="From">
           <input
             type="date"
@@ -173,6 +248,9 @@ export default function FileActivityPage() {
       </form>
 
       {error && <p className="text-sm text-red-600">Failed to load file activity: {error}</p>}
+      {classificationsUnavailable && (
+        <p className="text-sm text-amber-700">Sensitivity could not be loaded for this page; showing activity only.</p>
+      )}
 
       <div className="overflow-x-auto rounded-lg border border-slate-200">
         <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -182,6 +260,8 @@ export default function FileActivityPage() {
               <Th>User</Th>
               <Th>Event</Th>
               <Th>File</Th>
+              <Th>Type</Th>
+              <Th>Sensitivity</Th>
               <Th>Location</Th>
               <Th>Time</Th>
             </tr>
@@ -189,14 +269,14 @@ export default function FileActivityPage() {
           <tbody className="divide-y divide-slate-100 bg-white">
             {!loading && entries.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={8} className="px-4 py-6 text-center text-slate-400">
                   No file activity for these filters.
                 </td>
               </tr>
             )}
             {loading && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={8} className="px-4 py-6 text-center text-slate-400">
                   Loading...
                 </td>
               </tr>
@@ -235,6 +315,44 @@ export default function FileActivityPage() {
                     {contentMismatch(entry) && (
                       <span className="block truncate text-xs text-amber-700">
                         content is {contentMismatch(entry).toUpperCase()}, not .{entry.extension || '(no extension)'}
+                      </span>
+                    )}
+                    {entry.file_hash ? (
+                      <span className="flex items-center gap-1 text-xs text-slate-400">
+                        <span className="font-mono" title={`SHA-256 ${entry.file_hash}`}>
+                          {entry.file_hash.slice(0, 12)}…
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyHash(entry.file_hash)}
+                          className="rounded px-1 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                          title="Copy the full SHA-256"
+                        >
+                          {copiedHash === entry.file_hash ? 'copied' : 'copy'}
+                        </button>
+                      </span>
+                    ) : (
+                      entry.hash_skip_reason && (
+                        <span className="block truncate text-xs text-slate-400">
+                          no hash: {HASH_SKIP_LABELS[entry.hash_skip_reason] || entry.hash_skip_reason}
+                        </span>
+                      )
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                    {entry.detected_file_type ? entry.detected_file_type.toUpperCase() : '—'}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3">
+                    {entry.classification ? (
+                      <span
+                        className={`rounded px-2 py-0.5 text-xs font-medium capitalize ${SENSITIVITY_STYLES[entry.classification.level] || ''}`}
+                        title={sensitivityTitle(entry.classification)}
+                      >
+                        {entry.classification.level}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-slate-400" title="No PII discovery scan of this file on record">
+                        {entry.event_type === 'delete' ? '—' : 'not scanned'}
                       </span>
                     )}
                   </td>

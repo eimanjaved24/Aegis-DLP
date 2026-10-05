@@ -65,6 +65,8 @@ public class FileActivityWatcher : BackgroundService
     private readonly FileEventQueue _queue;
     private readonly PolicyStore _policyStore;
     private readonly PiiScanEventQueue _piiScanQueue;
+    private readonly FileClassificationQueue? _classificationQueue;
+    private DateTime _lastClassificationFlush = DateTime.MinValue;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     // Desktop/Downloads/Documents/network-drive watchers, rebuilt whenever
@@ -232,7 +234,11 @@ public class FileActivityWatcher : BackgroundService
         FileEventQueue queue,
         PolicyStore policyStore,
         PiiScanEventQueue piiScanQueue,
-        IOptionsMonitor<AgentOptions> options)
+        IOptionsMonitor<AgentOptions> options,
+        // Optional so test harnesses that don't exercise classification can
+        // omit it; the service always registers one (Program.cs). Null = no
+        // classification summaries are recorded.
+        FileClassificationQueue? classificationQueue = null)
     {
         _logger = logger;
         _api = api;
@@ -240,9 +246,38 @@ public class FileActivityWatcher : BackgroundService
         _queue = queue;
         _policyStore = policyStore;
         _piiScanQueue = piiScanQueue;
+        _classificationQueue = classificationQueue;
         _options = options;
         FileHasher = HashFileForEvent;
+        OnDemandScanner = new OnDemandFileScanner(
+            _logger,
+            () => _watchedRoots,
+            ActiveDiscoveryLocationTypes,
+            (path, locationType) => ScanFileForPii(path, locationType, ScanTriggers.OnDemand),
+            () => _options.CurrentValue);
     }
+
+    // Admin-requested scan of the watched locations (force_scan, see
+    // RemoteCommandWorker) through the same gated ScanFileForPii pipeline.
+    internal OnDemandFileScanner OnDemandScanner { get; }
+
+    // Watched roots as of the last reconcile tick, for OnDemandFileScanner
+    // (another thread): the watcher dictionaries themselves are only ever
+    // touched on this service's loop thread, so they're published as an
+    // immutable snapshot instead of shared.
+    private volatile IReadOnlyList<WatchedRoot> _watchedRoots = Array.Empty<WatchedRoot>();
+    private readonly Dictionary<string, string> _rootLocationTypes = new(StringComparer.OrdinalIgnoreCase);
+
+    private void PublishWatchedRoots() =>
+        _watchedRoots = _userScopedWatchers.Keys
+            .Concat(_usbWatchers.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(_rootLocationTypes.ContainsKey)
+            .Select(root => new WatchedRoot(root, _rootLocationTypes[root]))
+            .ToList();
+
+    private IReadOnlyCollection<string>? ActiveDiscoveryLocationTypes() =>
+        _policyStore.Load()?.Policies.FirstOrDefault(p => p.Type == "pii_discovery" && p.Enabled)?.DiscoveryConfig?.LocationTypes;
 
     // SHA-256 of the file's bytes for file_events.file_hash, or null if it
     // can't be hashed (see FileContentHasher) -- the event is still recorded.
@@ -253,20 +288,46 @@ public class FileActivityWatcher : BackgroundService
         {
             _logger.LogDebug("[FILE-HASH] No hash recorded for {Path}: {Reason}.", path, result.SkipReason);
         }
+        t_lastHashSkipCode = result.SkipCode;
         return result.Sha256Hex;
     }
 
+    // Hand-off from HashFileForEvent to SafeFileHash on the same thread, so
+    // the skip reason travels without changing FileHasher's signature (tests
+    // substitute it).
+    [ThreadStatic] private static string? t_lastHashSkipCode;
+
     // Never throws, whatever FileHasher is: a hashing failure must never
-    // cost the activity event itself.
-    private string? SafeFileHash(string path)
+    // cost the activity event itself. SkipReason (a HashSkipCodes value) is
+    // set exactly when Hash is null: the hasher's own reason, or "error"
+    // when it gave none (it threw, or a substituted hasher returned null).
+    private (string? Hash, string? SkipReason) SafeFileHash(string path)
     {
+        t_lastHashSkipCode = null;
         try
         {
-            return FileHasher(path);
+            var hash = FileHasher(path);
+            return hash is null ? (null, t_lastHashSkipCode ?? HashSkipCodes.Error) : (hash, null);
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "[FILE-HASH] Hashing threw for {Path}; recording the event without a hash.", path);
+            return (null, HashSkipCodes.Error);
+        }
+    }
+
+    // The file's own creation time for create events (move evidence, see
+    // FileEventItem.FileCreatedAt); null if it can't be read.
+    private static string? TryGetCreatedAt(string path)
+    {
+        try
+        {
+            var created = File.GetCreationTimeUtc(path);
+            // A missing file reads as 1601-01-01 rather than throwing.
+            return created.Year <= 1601 ? null : new DateTimeOffset(created, TimeSpan.Zero).ToString("O");
+        }
+        catch (Exception)
+        {
             return null;
         }
     }
@@ -286,9 +347,11 @@ public class FileActivityWatcher : BackgroundService
             {
                 ReconcileUserScopedWatchers();
                 ReconcileUsbWatchers();
+                PublishWatchedRoots();
                 CleanupPiiDedupeCache();
                 await MaybeFlushAsync(stoppingToken);
                 await MaybeFlushPiiScanAsync(stoppingToken);
+                await MaybeFlushClassificationsAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -441,6 +504,7 @@ public class FileActivityWatcher : BackgroundService
             watcher.EnableRaisingEvents = true;
 
             into[path] = watcher;
+            _rootLocationTypes[path] = locationType;
             _logger.LogInformation("Watching {LocationType} at {Path}.", locationType, path);
         }
         catch (Exception ex)
@@ -519,14 +583,20 @@ public class FileActivityWatcher : BackgroundService
             else if (eventType == "create")
             {
                 FlushPendingModify(e.FullPath);
-                var hash = SafeFileHash(e.FullPath);
-                if (hash is null && IsWorthRetryingAtSettle(item) && TryDeferCreate(item))
+                var created = item with { FileCreatedAt = TryGetCreatedAt(e.FullPath) };
+                var (hash, skipReason) = SafeFileHash(e.FullPath);
+                if (hash is null && IsWorthRetryingAtSettle(created) && TryDeferCreate(created))
                 {
                     // Queued once its burst settles -- see PendingModify.
                 }
                 else
                 {
-                    _queue.Enqueue(item with { FileHash = hash, DetectedFileType = FileTypeDetector.Detect(e.FullPath) });
+                    _queue.Enqueue(created with
+                    {
+                        FileHash = hash,
+                        HashSkipReason = skipReason,
+                        DetectedFileType = FileTypeDetector.Detect(e.FullPath),
+                    });
                 }
             }
             else
@@ -566,6 +636,7 @@ public class FileActivityWatcher : BackgroundService
             var oldDir = Path.GetDirectoryName(e.OldFullPath);
             var newDir = Path.GetDirectoryName(e.FullPath);
             var eventType = string.Equals(oldDir, newDir, StringComparison.OrdinalIgnoreCase) ? "rename" : "move";
+            var (renamedHash, renamedSkip) = SafeFileHash(e.FullPath);
 
             var item = new FileEventItem(
                 eventType,
@@ -577,8 +648,9 @@ public class FileActivityWatcher : BackgroundService
                 DateTimeOffset.UtcNow.ToString("O"),
                 OldPath: e.OldFullPath,
                 UserName: userName,
-                FileHash: SafeFileHash(e.FullPath),
-                DetectedFileType: FileTypeDetector.Detect(e.FullPath));
+                FileHash: renamedHash,
+                DetectedFileType: FileTypeDetector.Detect(e.FullPath),
+                HashSkipReason: renamedSkip);
 
             FlushPendingModify(e.OldFullPath);
             FlushPendingModify(e.FullPath);
@@ -651,7 +723,8 @@ public class FileActivityWatcher : BackgroundService
 
         // Stopped (service shutting down): nothing may be left pending, so
         // a late notification is queued directly.
-        EmitSettled(item with { FileHash = SafeFileHash(item.FilePath), DetectedFileType = FileTypeDetector.Detect(item.FilePath) });
+        var (lateHash, lateSkip) = SafeFileHash(item.FilePath);
+        EmitSettled(item with { FileHash = lateHash, HashSkipReason = lateSkip, DetectedFileType = FileTypeDetector.Detect(item.FilePath) });
     }
 
     // A failed create-time hash is worth one more attempt only if the file
@@ -757,15 +830,22 @@ public class FileActivityWatcher : BackgroundService
     // size and hash describe the same moment.
     private void EmitPending(PendingModify pending)
     {
-        var hash = SafeFileHash(pending.Path);
+        var (hash, skipReason) = SafeFileHash(pending.Path);
         var type = FileTypeDetector.Detect(pending.Path);
         if (pending.DeferredCreate is { } create)
         {
-            EmitSettled(create with { FileHash = hash, DetectedFileType = type, FileSizeBytes = TryGetFileSize(pending.Path) ?? create.FileSizeBytes });
+            EmitSettled(create with
+            {
+                FileHash = hash,
+                HashSkipReason = skipReason,
+                DetectedFileType = type,
+                FileSizeBytes = TryGetFileSize(pending.Path) ?? create.FileSizeBytes,
+                FileCreatedAt = create.FileCreatedAt ?? TryGetCreatedAt(pending.Path),
+            });
         }
         if (pending.Latest is { } modify)
         {
-            EmitSettled(modify with { FileHash = hash, DetectedFileType = type });
+            EmitSettled(modify with { FileHash = hash, HashSkipReason = skipReason, DetectedFileType = type });
         }
     }
 
@@ -873,25 +953,31 @@ public class FileActivityWatcher : BackgroundService
         }
     }
 
-    internal void TryScanForPii(string path, string locationType)
+    internal void TryScanForPii(string path, string locationType) =>
+        ScanFileForPii(path, locationType, ScanTriggers.OnChange);
+
+    // The gated discovery scan of one file (TryScanForPii's callers for
+    // on_change, OnDemandFileScanner for on_demand). Every gate is the same
+    // whichever way it was triggered. Never throws.
+    internal PiiScanOutcome ScanFileForPii(string path, string locationType, string scanTrigger)
     {
         try
         {
             var policy = _policyStore.Load();
             if (policy is null)
             {
-                return; // no policy ever fetched -- never scan
+                return PiiScanOutcome.NotScanned; // no policy ever fetched -- never scan
             }
 
             var piiPolicy = policy.Policies.FirstOrDefault(p => p.Type == "pii_discovery" && p.Enabled);
             if (piiPolicy?.DiscoveryConfig is not { } config)
             {
-                return; // no active, enabled pii_discovery policy for this device/group -- never scan
+                return PiiScanOutcome.NotScanned; // no active, enabled pii_discovery policy for this device/group -- never scan
             }
 
             if (!config.LocationTypes.Contains(locationType))
             {
-                return; // policy doesn't scope discovery to this location
+                return PiiScanOutcome.NotScanned; // policy doesn't scope discovery to this location
             }
 
             var extension = NormalizeExtension(path);
@@ -901,7 +987,7 @@ public class FileActivityWatcher : BackgroundService
                 _logger.LogInformation(
                     "[PII] Skipped {Path}: extension {Extension} is not in the scanned set ({Allowed}).",
                     path, extension ?? "(none)", string.Join(", ", opts.PiiScanAllowedExtensions));
-                return;
+                return PiiScanOutcome.NotScanned;
             }
 
             long size;
@@ -914,7 +1000,7 @@ public class FileActivityWatcher : BackgroundService
                 // File vanished/inaccessible between the event firing and
                 // this check -- same "common and expected" reasoning as
                 // TryGetFileSize below. Nothing to scan.
-                return;
+                return PiiScanOutcome.NotScanned;
             }
 
             // Documents (DOCX/XLSX/PDF) have their own, larger cap: their
@@ -927,7 +1013,7 @@ public class FileActivityWatcher : BackgroundService
                 _logger.LogInformation(
                     "[PII] Skipped {Path}: size {Size} bytes exceeds the {Cap} byte cap.",
                     path, size, sizeCap);
-                return;
+                return PiiScanOutcome.NotScanned;
             }
 
             // Every gate above this line is metadata-only. This is the
@@ -945,7 +1031,7 @@ public class FileActivityWatcher : BackgroundService
                 {
                     _logger.LogInformation("[PII] Could not extract text from {Path} ({Status}): {Reason}. Not scanned.",
                         path, extraction.Status, extraction.Reason);
-                    return;
+                    return PiiScanOutcome.NotScanned;
                 }
                 if (extraction.Truncated)
                 {
@@ -967,7 +1053,7 @@ public class FileActivityWatcher : BackgroundService
                     // "modify" fires. Not scanned this pass; a subsequent
                     // modify event (if any) gets another chance.
                     _logger.LogDebug(ex, "[PII] Could not read {Path} for scanning (likely still open by the writer).", path);
-                    return;
+                    return PiiScanOutcome.NotScanned;
                 }
                 contentSource = "text";
             }
@@ -988,7 +1074,7 @@ public class FileActivityWatcher : BackgroundService
                         "[PII] Skipped re-scan of {Path}: identical content was already scanned {Ms}ms ago -- " +
                         "likely a duplicate FileSystemWatcher notification for the same write, not a real change.",
                         path, (DateTime.UtcNow - last.ScannedAt).TotalMilliseconds);
-                    return;
+                    return PiiScanOutcome.Duplicate;
                 }
 
                 _recentPiiScans[path] = (contentHash, DateTime.UtcNow);
@@ -997,6 +1083,7 @@ public class FileActivityWatcher : BackgroundService
             var detectorConfig = GetOrBuildDetectorConfig(policy.ResolvedHash, piiPolicy.Id, config);
             var matches = PiiDiscoveryDetector.Scan(text, detectorConfig);
             var reportedMatches = CollapseBulkMatchesForReporting(matches).ToList();
+            var now = DateTimeOffset.UtcNow.ToString("O");
 
             foreach (var match in reportedMatches)
             {
@@ -1013,8 +1100,9 @@ public class FileActivityWatcher : BackgroundService
                     extension,
                     locationType,
                     piiPolicy.Id,
-                    DateTimeOffset.UtcNow.ToString("O"),
-                    ContentSource: contentSource);
+                    now,
+                    ContentSource: contentSource,
+                    ScanTrigger: scanTrigger);
 
                 _piiScanQueue.Enqueue(item);
             }
@@ -1025,10 +1113,29 @@ public class FileActivityWatcher : BackgroundService
                     "[PII] {Count} detection(s) found in {Path} ({ReportedCount} event(s) queued after bulk collapsing).",
                     matches.Count, path, reportedMatches.Count);
             }
+
+            // One summary per completed scan, found something or not.
+            var level = FileClassifier.Classify(matches, config.UnmatchedClassification);
+            _classificationQueue?.Enqueue(new FileClassificationItem(
+                path,
+                Path.GetFileName(path),
+                extension,
+                locationType,
+                level.Level,
+                level.FindingCount,
+                level.MaxRiskScore,
+                level.Bulk,
+                piiPolicy.Id,
+                scanTrigger,
+                contentSource,
+                now));
+
+            return matches.Count > 0 ? PiiScanOutcome.Findings : PiiScanOutcome.Clean;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "[PII] Discovery scan failed for {Path}.", path);
+            return PiiScanOutcome.NotScanned;
         }
     }
 
@@ -1041,6 +1148,59 @@ public class FileActivityWatcher : BackgroundService
     private static IEnumerable<PiiDiscoveryDetector.DetectionMatch> CollapseBulkMatchesForReporting(
         IReadOnlyList<PiiDiscoveryDetector.DetectionMatch> matches) =>
         PiiMatchReporting.CollapseBulkMatches(matches, "this file");
+
+    // Same cadence and batch size as the PII scan queue: these come from the
+    // same scans.
+    private async Task MaybeFlushClassificationsAsync(CancellationToken ct)
+    {
+        if (_classificationQueue is null)
+        {
+            return;
+        }
+        var queued = _classificationQueue.Count();
+        if (queued == 0)
+        {
+            return;
+        }
+
+        var opts = _options.CurrentValue;
+        var batchSize = Math.Max(1, opts.PiiScanBatchSize);
+        if (queued < batchSize
+            && DateTime.UtcNow - _lastClassificationFlush < TimeSpan.FromSeconds(Math.Max(5, opts.PiiScanFlushIntervalSeconds)))
+        {
+            return;
+        }
+
+        var identity = _configStore.Load();
+        if (identity is null)
+        {
+            return; // stays queued until registered
+        }
+
+        var batch = _classificationQueue.PeekBatch(batchSize);
+        if (batch.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = await _api.UploadFileClassificationsAsync(identity.ApiToken, new FileClassificationBatchRequest(batch), ct);
+            _classificationQueue.RemoveFlushed(batch.Count);
+            _lastClassificationFlush = DateTime.UtcNow;
+            _logger.LogInformation(
+                "Flushed {Sent} file classification(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",
+                batch.Count, response.Inserted, _classificationQueue.Count());
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to flush {Count} file classification(s); will retry next cycle.", batch.Count);
+        }
+    }
 
     private async Task MaybeFlushPiiScanAsync(CancellationToken ct)
     {

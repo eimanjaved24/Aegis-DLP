@@ -135,6 +135,12 @@ export function fetchFileEvents(filters = {}) {
   return request(`/api/file-events?${params.toString()}`);
 }
 
+// Values for the File Activity filters (detected types, sensitivity levels),
+// served from the backend's own validation sets -- not duplicated here.
+export function fetchFileEventFilters() {
+  return request('/api/file-events/filters');
+}
+
 // Browser upload detection -- heuristic, detection-only (see root
 // README's "8. Browser upload detection" section). Same server-side
 // filtering/pagination reasoning as fetchFileEvents above (see

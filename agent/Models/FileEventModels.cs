@@ -31,7 +31,8 @@ namespace EndpointDlp.Agent.Models;
 // recorded. "unknown" = inspected but unrecognized; null = not inspected
 // (a delete, an older agent, or the file couldn't be read).
 //
-// All four are trailing and optional so events queued on disk by an older
+// These, and FileCreatedAt / HashSkipReason below, are trailing and
+// optional so events queued on disk by an older
 // agent build (which lack them) still deserialize, as null.
 public record FileEventItem(
     [property: JsonPropertyName("event_type")] string EventType,
@@ -44,7 +45,14 @@ public record FileEventItem(
     [property: JsonPropertyName("old_path")] string? OldPath = null,
     [property: JsonPropertyName("user_name")] string? UserName = null,
     [property: JsonPropertyName("file_hash")] string? FileHash = null,
-    [property: JsonPropertyName("detected_file_type")] string? DetectedFileType = null);
+    [property: JsonPropertyName("detected_file_type")] string? DetectedFileType = null,
+    // The file's own creation time (NTFS), on create events only -- move
+    // evidence for the manager (migration 0032): a file moved within a
+    // volume keeps it, a newly written or copied file gets a fresh one.
+    [property: JsonPropertyName("file_created_at")] string? FileCreatedAt = null,
+    // Why FileHash is null on a non-delete event (HashSkipCodes); null when
+    // hashed, and always on deletes (nothing left to hash).
+    [property: JsonPropertyName("hash_skip_reason")] string? HashSkipReason = null);
 
 public record PrintEventItem(
     [property: JsonPropertyName("outcome")] string Outcome,

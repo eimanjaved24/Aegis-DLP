@@ -24,6 +24,8 @@ public class RemoteCommandWorker : BackgroundService
     private readonly ManagerApiClient _api;
     private readonly ConfigStore _configStore;
     private readonly PolicyWorker _policyWorker;
+    // From FileActivityWatcher; internal so tests can substitute one.
+    internal OnDemandFileScanner? OnDemandScanner { get; set; }
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public RemoteCommandWorker(
@@ -31,12 +33,16 @@ public class RemoteCommandWorker : BackgroundService
         ManagerApiClient api,
         ConfigStore configStore,
         PolicyWorker policyWorker,
-        IOptionsMonitor<AgentOptions> options)
+        IOptionsMonitor<AgentOptions> options,
+        // Owner of the on-demand scanner (force_scan). Optional for harnesses
+        // that construct this worker without file monitoring.
+        FileActivityWatcher? fileActivityWatcher = null)
     {
         _logger = logger;
         _api = api;
         _configStore = configStore;
         _policyWorker = policyWorker;
+        OnDemandScanner = fileActivityWatcher?.OnDemandScanner;
         _options = options;
     }
 
@@ -78,7 +84,7 @@ public class RemoteCommandWorker : BackgroundService
         }
     }
 
-    private async Task PollAndExecuteAsync(string apiToken, CancellationToken ct)
+    internal async Task PollAndExecuteAsync(string apiToken, CancellationToken ct)
     {
         var response = await _api.GetPendingCommandsAsync(apiToken, ct);
         if (response.Commands.Count == 0)
@@ -102,6 +108,14 @@ public class RemoteCommandWorker : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "[COMMAND] Failed to acknowledge command {Id}; will retry next poll cycle.", command.Id);
+                continue;
+            }
+
+            // force_scan runs in the background and reports its own final
+            // status when the scan finishes (see StartForceScan) -- a long
+            // sweep must not hold up later commands such as lock_workstation.
+            if (command.CommandType == "force_scan" && StartForceScan(apiToken, command, ct))
+            {
                 continue;
             }
 
@@ -134,7 +148,7 @@ public class RemoteCommandWorker : BackgroundService
                 "lock_workstation" => await ExecuteLockWorkstationAsync(ct),
                 "restart_endpoint" => ExecuteRestartEndpoint(),
                 "shutdown_endpoint" => ExecuteShutdownEndpoint(),
-                "force_scan" => ExecuteForceScanStub(),
+                "force_scan" => ForceScanNotStarted(),
                 _ => (false, $"Unknown command_type '{command.CommandType}' -- this agent version doesn't know how to execute it."),
             };
         }
@@ -316,13 +330,39 @@ private (bool, string) ExecuteRestartAgent()
         }
     }
 
-    // Stub only -- real scanning is the deferred sensitive-data-discovery
-    // milestone. Explicitly does not fake a result; logs plainly that
-    // nothing actually ran.
-    private (bool, string) ExecuteForceScanStub()
+    // force_scan: an on-demand PII discovery scan of the watched locations
+    // (OnDemandFileScanner -- policy-gated, bounded, one at a time). Returns
+    // true once a run has started; the command's final status is reported
+    // by the run itself when it ends. False = not started, and
+    // ExecuteCommandAsync reports why (ForceScanNotStarted).
+    private bool StartForceScan(string apiToken, RemoteCommandItem command, CancellationToken ct)
     {
-        _logger.LogInformation("[COMMAND] force_scan received -- v1 stub, no actual scan performed (sensitive-data discovery is a future milestone).");
-        return (true, "Acknowledged -- force_scan is a placeholder in this version; no scan was actually performed.");
+        if (OnDemandScanner is null)
+        {
+            return false;
+        }
+
+        return OnDemandScanner.TryStart(async summary =>
+        {
+            _logger.LogInformation("[COMMAND] force_scan (id={Id}) finished: {Message}", command.Id, summary.Message);
+            try
+            {
+                // Not the stopping token: a run cancelled by shutdown still
+                // tries to say so rather than stay 'acknowledged' forever.
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await _api.AckCommandAsync(
+                    apiToken, command.Id, new CommandAckRequest(summary.Ok ? "completed" : "failed", summary.Message), timeout.Token);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[COMMAND] force_scan (id={Id}) finished but its final status could not be reported -- it stays 'acknowledged' on the manager.", command.Id);
+            }
+        }, ct);
     }
+
+    private (bool, string) ForceScanNotStarted() =>
+        OnDemandScanner is null
+            ? (false, "On-demand scanning is not available in this agent process.")
+            : (false, "An on-demand scan is already running on this endpoint -- this request was not started.");
 
 }

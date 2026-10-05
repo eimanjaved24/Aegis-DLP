@@ -778,11 +778,16 @@ checklist.
 The **File Activity** page (any authenticated role can view it, `read_only`+
 -- same as Policies) shows a paginated, filterable table of file operations
 the agent observed for each endpoint: endpoint, user, event type, file name
-(plus the previous path for a rename), location, and time. Filters: endpoint, event type, location, and date range.
+(plus the previous path for a rename/move, or the source of a copy), the
+SHA-256 (first 12 characters; hover for all of it, or copy it -- or why
+there is none), the type detected from the file's bytes, its sensitivity
+level (see **Sensitive file classification** below), location, and time.
+Filters: endpoint, event type, location, detected type (values served by
+the API from the same list ingestion validates against), and date range.
 This is **detection/logging only** -- nothing described here is ever
-blocked, and file *contents* are never read (that's the future Sensitive
-Data Discovery / File Classification milestones; this one only ever sees
-file metadata: path, name, extension, size, and what happened to it).
+blocked. File activity itself only records metadata (path, name,
+extension, size, hash, detected type, what happened); file *contents* are
+only read for sensitive-data discovery, under a `pii_discovery` policy.
 
 ### What's watched
 
@@ -821,7 +826,7 @@ what you get, so this doesn't get overclaimed:
 | **Copy** | A `Created` event, reclassified by the manager's database (migration 0027) | Windows gives no copy signal, so the agent reports `create` + `file_hash`. On insert, the database turns a `create` into `copy` (with `source_path`) when the same endpoint observed the same SHA-256 within the previous 7 days at a *different* path that, per its history, still holds that content (not since deleted, renamed away, or changed). See **Copy detection** below for the rules and limits. |
 | **Delete** | `Deleted` event | Reliable. |
 | **Rename** | `Renamed` event, old/new parent directory match | Reliable when the rename stays in the same folder. Recorded with `old_path` (the previous full path) and `file_path` (the new one). |
-| **Move** | Cross-folder: a `Deleted` + `Created` pair, correlated by the manager's database (migration 0028). Also a `Renamed` event whose old/new parent folders differ, when Windows reports one that way | Windows reports a move to another folder -- even a sibling folder under the same root -- as `Deleted` then `Created` (verified on Windows 10/11). On insert of the create, the database turns the pair into one `move` (with `old_path`) when the same endpoint deleted a different path within the previous 60 seconds whose last recorded content had the same SHA-256. The delete row is kept as evidence but marked `superseded_by` the move, and the console list and file-activity reports show the move once. See **Move detection** below. |
+| **Move** | Cross-folder: a `Deleted` + `Created` pair, correlated by the manager's database (migration 0028). Also a `Renamed` event whose old/new parent folders differ, when Windows reports one that way | Windows reports a move to another folder -- even a sibling folder under the same root -- as `Deleted` then `Created` (verified on Windows 10/11). The database turns the pair into one `move` (with `old_path`) in either arrival order (migrations 0028, 0032): by content (the deleted path's last recorded SHA-256), or by the same file name plus a creation time older than the delete (a moved file keeps it; a new or copied file doesn't) with exactly one candidate. The delete row is kept as evidence but marked `superseded_by` the move, and the console list and file-activity reports show the move once. See **Move detection** below. |
 | **Modify** | `Changed` event (name/last-write/size only, not attributes/ACLs) | Windows fires several `Changed` notifications for one logical save (many editors write in multiple flushes). The agent debounces them per path: one `modify` row once 750 ms pass with no further change to that file (or at most every 10 s while it keeps changing, e.g. a log), carrying the size/user captured at the burst's last notification. A create/delete/rename of the same path first emits the pending `modify`, so order is preserved; pending modifies are recorded, not dropped, when the service stops. Saves more than 750 ms apart are separate rows. |
 
 **`file_hash`** is the SHA-256 of the file's bytes, as 64 lowercase hex
@@ -842,8 +847,13 @@ keep it open, so a document an editor holds open can still be hashed;
 a length/last-write-time check before and after the read rejects most
 concurrent writes, but it isn't an atomic snapshot -- an in-place write
 that changes neither during the read can't be detected. The hash goes
-through the same encrypted queue as the rest of the event. It is not yet
-used to correlate copies and moves (see below).
+through the same encrypted queue as the rest of the event, and is what copy
+and move detection compare (see below). When there is no hash, the event
+says why in `hash_skip_reason` (migration 0032): `gone`, `too_large`,
+`locked`, `access_denied`, `changed_while_hashing`, `disabled` or `error`
+-- observability only; it never changes what is hashed or the size limit.
+A `create` also records `file_created_at`, the file's own creation time,
+used as move evidence.
 
 **`detected_file_type`** (migration 0029) is the file's type identified
 from its bytes (signatures, not the extension): `pdf`, `png`, `jpeg`,
@@ -888,11 +898,10 @@ destination the agent couldn't hash (over `FileHashMaxFileSizeBytes`, or
 still locked once its burst settled) stays `create`; identical content
 created independently (e.g. two identical small generated files, Office
 `~$` lock files with the same owner) is indistinguishable from a copy; a
-move between drives, which Explorer performs as copy then delete, is
-recorded as `copy` followed by `delete` (the copy arrives before the
-delete, so move detection, which needs the delete first, doesn't apply);
-paths are compared exactly as Windows reported
-them.
+move between drives, which Explorer performs as copy then delete, becomes a
+`move` when the source's delete follows within 10 seconds (migration 0032,
+below), and otherwise stays `copy` followed by `delete`; paths are compared
+exactly as Windows reported them.
 
 **Move detection** (migration 0028) is the same database classifier as
 copy detection -- one trigger decides, for each `create`, between move,
@@ -916,12 +925,82 @@ than the same content living elsewhere, and the copy rule already refuses
 deleted sources. The delete row stays in `file_events` (it's the raw
 evidence) with `superseded_by` set to the move's id.
 
-Known limit, verified on Windows: a file moved within the modify debounce
-window of its last write (750 ms, up to 10 s for a file written
-continuously) stays delete + create. The write's pending `modify` is
-flushed by the delete, when the file is already gone, so it carries a NULL
-hash and A's last known content is unknown -- the rule declines rather than
-guess. A move made once the write has settled is correlated normally.
+A file moved within the modify debounce window of its last write (750 ms,
+up to 10 s for a file written continuously) has no known content at A --
+the write's pending `modify` is flushed by the delete, when the file is
+already gone -- so the content rule declines; the name rule below still
+applies.
+
+**Move detection, both orders and pre-existing files** (migration 0032).
+Each watched root has its own watcher, so a move between roots reaches the
+manager as delete-then-create *or* create-then-delete (about half of real
+pairs arrive create-first), and a file that was already at A before
+monitoring started has no recorded content there. On a live endpoint the
+0028 rule alone found no moves at all for these reasons. 0032 adds:
+
+- **Name rule.** A `create` of B becomes `move` from A when a `delete` of A
+  on the same endpoint, in a *different* folder, with the same file name
+  (case-insensitive), happened within 10 seconds before it; B's creation
+  time (`file_created_at`) is at least 2 seconds before that delete (a
+  moved file keeps its creation time on the same volume; a newly written
+  or copied file gets a fresh one); A wasn't re-created in between; and
+  **exactly one** such delete qualifies -- two candidates is ambiguous and
+  nothing is paired. It works without a hash (a large or locked file still
+  moves), but is vetoed when A's last known content and B's content are
+  both known and differ.
+- **Create-first order.** When the delete of A arrives after the create,
+  an `AFTER INSERT` trigger on deletes converts a `copy` (whose
+  `source_path` is A, nothing else at A since) or `create` recorded within
+  the previous 10 seconds into the `move` (`old_path` = A, `source_path`
+  cleared), using the same evidence: content first, else the name rule
+  with exactly one candidate. The delete is marked `superseded_by` it,
+  exactly as for the delete-first order.
+
+Unchanged: 0028's content rule and its 60-second delete-first window, the
+copy rule, endpoint identity in every match, each delete consumed by at
+most one move. A delete more than 10 seconds after a create is never its
+origin. Limits: NTFS "tunnelling" can give a file created in a folder
+where a same-named file was deleted within 15 seconds the old creation
+time, but the name rule only pairs across *different* folders; a move
+between volumes doesn't keep the creation time, so without known content
+at A it stays copy/create + delete.
+
+**Sensitive file classification** (migration 0033). Every completed PII
+discovery scan also records the file's sensitivity level in
+`file_classifications` -- including scans that found nothing, which
+`pii_scan_events` (positive matches only) never recorded. The level is a
+summary of the existing detector's findings, not a second classifier:
+
+| Level | When |
+|---|---|
+| `restricted` | a checksum-verified finding (Luhn-valid card, mod-97-valid IBAN: risk 95), or bulk (10+ instances of one detector/rule in the file) |
+| `confidential` | any other finding (pattern-only built-ins, custom regex/keyword rules) |
+| `internal` / `public` | no findings: the policy's **Files with no findings are classified as** setting (`unmatched_classification`, default `internal` -- finding nothing doesn't prove a file is public) |
+
+The table enforces that a sensitive level has findings and a non-sensitive
+one has none. It's append-only (the history is kept); a file's current
+level is its latest scan (`file_classifications_latest`, a view that keeps
+the table's row-level security). The File Activity page shows it per row
+(hover for findings, risk, when and how it was scanned); a move or rename
+the agent didn't re-scan shows the level from its previous path, marked as
+such. Files outside a `pii_discovery` policy's scope, of other types, or
+over the size limits are never classified and show "not scanned" -- never a
+guessed level.
+
+**On-demand scanning** (`force_scan`). Re-scans the files already in the
+watched locations -- files that existed before monitoring started, or
+haven't changed since -- through exactly the same gated pipeline as
+on-change scans (active `pii_discovery` policy and its locations, scanned
+extensions, the 5 MB / 25 MB size caps, extraction limits, detectors,
+masking). Only roots the agent is currently watching and the policy scopes
+are walked; reparse points, system files and cloud placeholder files
+(OneDrive "online-only", which reading would download) are skipped. One
+run at a time, at most `OnDemandScanMaxFiles` (default 2,000) candidate
+files with a `OnDemandScanFileDelayMilliseconds` (25 ms) pause between
+files; hitting the cap is stated in the command result. Reading files
+raises no file activity events. Results are ordinary `pii_scan_events`
+(so findings become incidents exactly as on-change ones do) and
+`file_classifications` rows, both marked `scan_trigger = 'on_demand'`.
 
 **Sensitive-data discovery in documents.** Besides `txt`, `csv`, `log`
 and `json`, the PII scan (still gated by an active `pii_discovery` policy,
@@ -1439,7 +1518,7 @@ Stored as one row per endpoint (`endpoint_health`), latest snapshot only -- not 
 
 From the Endpoints page's Actions menu, admin/super_admin can issue a single-endpoint command:
 
-- `force_scan` -- placeholder in this version; the agent acknowledges and reports success without performing an actual scan (sensitive-data discovery, and therefore a real scan implementation, is a future milestone).
+- `force_scan` -- an on-demand sensitive-data discovery scan of the files already in the endpoint's watched locations (see **On-demand scanning** under sensitive-data discovery). Acknowledged at once and run in the background; the command is marked completed (with a summary: files scanned, files with findings, files not scanned, and whether the file limit stopped it) or failed (no active `pii_discovery` policy, a scan already running, or the agent stopping) when it ends.
 - `collect_logs` -- zips the agent's local log file and reports a summary (path, size, line count) in the command's result. Not uploaded anywhere -- this version has no Storage bucket configured -- so retrieving the zip means pulling it directly off the endpoint by hand.
 - `refresh_policy` -- forces an immediate policy fetch/apply/ack, bypassing the normal poll interval and the resolved-hash-unchanged short-circuit. Reuses the exact same enforcement path the regular poll loop uses.
 - `lock_workstation` -- locks the endpoint's currently active interactive session. See "How lock_workstation reaches the interactive session" below -- this is not a plain `LockWorkStation()` call, and requires someone to actually be logged in at the console.

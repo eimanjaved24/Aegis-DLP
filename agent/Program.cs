@@ -105,6 +105,7 @@ builder.Services.AddSingleton<ConfigStore>();
 builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
 builder.Services.AddSingleton<PiiScanEventQueue>();
+builder.Services.AddSingleton<FileClassificationQueue>();
 builder.Services.AddSingleton<BrowserUploadEventQueue>();
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
@@ -120,7 +121,9 @@ builder.Services.AddSingleton<PhishingUrlEventQueue>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
-builder.Services.AddHostedService<FileActivityWatcher>();
+// Also a singleton: RemoteCommandWorker reaches its on-demand scanner (force_scan).
+builder.Services.AddSingleton<FileActivityWatcher>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FileActivityWatcher>());
 builder.Services.AddHostedService<BrowserUploadDetector>();
 builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();

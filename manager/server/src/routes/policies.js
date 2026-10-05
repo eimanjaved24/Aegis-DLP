@@ -21,6 +21,9 @@ const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
 const VALID_DETECTORS = new Set(['card_number', 'iban', 'national_id', 'phone', 'passport_number']);
 const VALID_TRIGGERS = new Set(['on_change']); // 'on_demand' is a future addition, see migration 0022
+// Level for a scanned file with no findings (migration 0033). Only the two
+// non-sensitive levels: confidential/restricted always come from findings.
+const VALID_UNMATCHED_CLASSIFICATIONS = new Set(['public', 'internal']);
 
 router.use(requireAuth);
 
@@ -59,7 +62,7 @@ function validateDiscoveryConfig(rawConfig) {
   }
 
   const { location_types: locationTypes, detectors, custom_regex_rules: customRegexRules,
-    custom_keyword_rules: customKeywordRules, trigger } = rawConfig;
+    custom_keyword_rules: customKeywordRules, trigger, unmatched_classification: unmatchedClassification } = rawConfig;
 
   if (!Array.isArray(locationTypes) || locationTypes.length === 0) {
     return { error: 'discovery_config.location_types must be a non-empty array' };
@@ -125,6 +128,14 @@ function validateDiscoveryConfig(rawConfig) {
     return { error: `discovery_config.trigger must be one of: ${[...VALID_TRIGGERS].join(', ')}` };
   }
 
+  // Optional; the agent defaults to 'internal' when it's absent, so a policy
+  // saved before this setting existed keeps exactly its stored config.
+  if (unmatchedClassification !== undefined && !VALID_UNMATCHED_CLASSIFICATIONS.has(unmatchedClassification)) {
+    return {
+      error: `discovery_config.unmatched_classification must be one of: ${[...VALID_UNMATCHED_CLASSIFICATIONS].join(', ')}`,
+    };
+  }
+
   return {
     value: {
       location_types: [...new Set(locationTypes)],
@@ -132,6 +143,7 @@ function validateDiscoveryConfig(rawConfig) {
       custom_regex_rules: regexRules.map((r) => ({ name: r.name.trim(), pattern: r.pattern })),
       custom_keyword_rules: keywordRules.map((r) => ({ name: r.name.trim(), keywords: r.keywords.map((k) => k.trim()) })),
       trigger: triggerValue,
+      ...(unmatchedClassification !== undefined && { unmatched_classification: unmatchedClassification }),
     },
   };
 }
@@ -549,3 +561,6 @@ router.get('/endpoints/sync-status', requireRole(null), async (req, res) => {
 });
 
 module.exports = router;
+
+// For tests (test/fileClassification.test.js); the router is still the default export.
+module.exports.validateDiscoveryConfig = validateDiscoveryConfig;
