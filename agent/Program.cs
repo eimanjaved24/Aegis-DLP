@@ -123,6 +123,9 @@ builder.Services.AddSingleton<PhishingThreatFeeds>();
 // on-screen URLs. The model file is loaded once, on first use, and a
 // missing/corrupt/tampered file only makes the ML score unavailable.
 builder.Services.AddSingleton(sp => new PhishingAnalyzer(sp.GetRequiredService<PhishingThreatFeeds>(), PhishingMlModel.Shared));
+// Email phishing: the same URL pipeline plus the CEAS-trained email model.
+builder.Services.AddSingleton(sp => new EmailPhishingAnalyzer(sp.GetRequiredService<PhishingAnalyzer>(), EmailMlModel.Shared));
+builder.Services.AddHostedService<EmailPhishingWorker>();
 builder.Services.AddSingleton<PhishingUrlEventQueue>();
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();

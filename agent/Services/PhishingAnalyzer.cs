@@ -323,18 +323,32 @@ public sealed class PhishingAnalyzer
     // low-confidence result can never be high or critical.
     internal static int ComputeRisk(double confidence, PhishingUrlFeatures f, bool feedListed, bool typosquat, int priorDetections)
     {
+        var notOfficial = !f.IsOfficialBrandDomain;
+        return ComputeRisk(
+            confidence,
+            feedListed,
+            credentialHarvesting: typosquat || (notOfficial && (f.CredentialKeywordCount > 0 || f.BrandMentioned is not null)),
+            financial: notOfficial && (f.FinancialKeywordCount > 0 || IsFinancialBrand(f.BrandMentioned)),
+            download: f.ExecutableDownload || f.SuspiciousExtension,
+            repeat: priorDetections > 0);
+    }
+
+    // The one risk formula (URL and email analysis both use it).
+    internal static int ComputeRisk(double confidence, bool feedListed, bool credentialHarvesting, bool financial, bool download, bool repeat)
+    {
         var risk = confidence * 70;
         if (feedListed) risk += 15;
-        var notOfficial = !f.IsOfficialBrandDomain;
-        if (typosquat || (notOfficial && (f.CredentialKeywordCount > 0 || f.BrandMentioned is not null))) risk += 10;
-        if (notOfficial && (f.FinancialKeywordCount > 0 || f.BrandMentioned is "paypal" or "chase" or "wellsfargo"
-                or "bankofamerica" or "citibank" or "hsbc" or "barclays" or "coinbase" or "binance" or "meezan"
-                or "easypaisa" or "jazzcash" or "hbl" or "ubl" or "metamask")) risk += 8;
-        if (f.ExecutableDownload || f.SuspiciousExtension) risk += 10;
-        if (priorDetections > 0) risk += 5;
+        if (credentialHarvesting) risk += 10;
+        if (financial) risk += 8;
+        if (download) risk += 10;
+        if (repeat) risk += 5;
         var cap = confidence < 0.5 ? 49 : 100;
         return (int)Math.Round(Math.Clamp(risk, 0, cap));
     }
+
+    internal static bool IsFinancialBrand(string? brand) => brand is "paypal" or "chase" or "wellsfargo"
+        or "bankofamerica" or "citibank" or "hsbc" or "barclays" or "coinbase" or "binance" or "meezan"
+        or "easypaisa" or "jazzcash" or "hbl" or "ubl" or "metamask";
 
     private static string BuildNotes(ParsedUrl url, PhishingUrlMatchType? type, string? source, string? brand,
         TyposquatHeuristic.TyposquatResult typosquat, IReadOnlyList<ThreatFeedMatch> feeds,

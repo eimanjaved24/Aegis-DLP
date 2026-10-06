@@ -89,6 +89,12 @@
     <None Include="PhishingModel\phishing-url-model.json" Condition="Exists('PhishingModel\phishing-url-model.json')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- The CEAS-trained email classifier (Services/EmailMlModel.cs), hash
+         pinned in Services/EmailModelManifest.cs; regenerated together by
+         tools/EmailPhishingModelTrainer. -->
+    <None Include="PhishingModel\email-phishing-model.json" Condition="Exists('PhishingModel\email-phishing-model.json')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

@@ -87,6 +87,15 @@ public class AgentOptions
     public string PhishTankFeedUrl { get; set; } = "";
     public int PhishTankRefreshIntervalSeconds { get; set; } = 21600; // 6h, floored at 1h
 
+    // Email phishing ingestion (EmailPhishingWorker): the folder .eml
+    // messages are dropped into (empty = %ProgramData%\EndpointDLP\email-inbox),
+    // how often it is checked, and whether a scanned message is removed
+    // (default yes: the agent never keeps raw mail). Only active while the
+    // detect_phishing_url policy has email_scanning_enabled.
+    public string EmailDropFolder { get; set; } = "";
+    public int EmailDropPollIntervalSeconds { get; set; } = 30;
+    public bool EmailDropDeleteAfterScan { get; set; } = true;
+
     // --- Clipboard / screen text (session helper) ------------------------
     //
     // How often SessionHelperSupervisor re-checks the active interactive

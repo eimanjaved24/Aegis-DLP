@@ -464,6 +464,8 @@ public static class PhishingFeatureExtractor
         ["ubl"] = new[] { "ubldigital.com", "ubl.com.pk" },
     };
 
+    public static bool IsSuspiciousTld(string tld) => SuspiciousTlds.Contains(tld);
+
     // Is this host one of the known brands' own domains (or a subdomain)?
     public static bool IsOfficialBrandHost(string idnHost) =>
         Brands.Values.Any(ds => ds.Any(d => idnHost == d || idnHost.EndsWith("." + d, StringComparison.Ordinal)));

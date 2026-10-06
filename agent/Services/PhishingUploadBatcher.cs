@@ -43,7 +43,7 @@ internal static class PhishingUploadBatcher
     public static PhishingUrlEventItem ForUpload(PhishingUrlEventItem item)
     {
         var truncated = new List<string>();
-        var url = Cap(item.Url, MaxUrlChars, "URL", truncated);
+        var url = item.Url is null ? null : Cap(item.Url, MaxUrlChars, "URL", truncated);
         var host = Cap(item.Host, MaxHostChars, "host", truncated);
         if (truncated.Count == 0 && item.Notes.Length <= MaxNotesChars)
         {

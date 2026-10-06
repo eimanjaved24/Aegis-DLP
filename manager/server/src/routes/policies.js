@@ -177,30 +177,37 @@ function validatePhishingConfig(rawConfig) {
   if (typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
     return { error: 'phishing_config must be an object' };
   }
-  const allowed = new Set(['ml_enabled', 'phishtank_enabled', 'min_confidence', 'min_alert_risk']);
+  const allowed = new Set([
+    'ml_enabled', 'phishtank_enabled', 'min_confidence', 'min_alert_risk',
+    // Email phishing (migration 0036). email_scanning_enabled defaults to
+    // false: reading message content is opt-in.
+    'email_scanning_enabled', 'email_model_enabled', 'email_url_checks_enabled', 'email_min_confidence', 'email_min_alert_risk',
+  ]);
   for (const key of Object.keys(rawConfig)) {
     if (!allowed.has(key)) return { error: `phishing_config.${key} is not a recognized setting` };
   }
   const value = {};
-  for (const key of ['ml_enabled', 'phishtank_enabled']) {
+  for (const key of ['ml_enabled', 'phishtank_enabled', 'email_scanning_enabled', 'email_model_enabled', 'email_url_checks_enabled']) {
     const v = rawConfig[key];
     if (v === undefined || v === null) continue;
     if (typeof v !== 'boolean') return { error: `phishing_config.${key} must be a boolean` };
     value[key] = v;
   }
-  const minConfidence = rawConfig.min_confidence;
-  if (minConfidence !== undefined && minConfidence !== null) {
-    if (typeof minConfidence !== 'number' || !Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1) {
-      return { error: 'phishing_config.min_confidence must be a number between 0 and 1' };
+  for (const key of ['min_confidence', 'email_min_confidence']) {
+    const v = rawConfig[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+      return { error: `phishing_config.${key} must be a number between 0 and 1` };
     }
-    value.min_confidence = Math.round(minConfidence * 100) / 100;
+    value[key] = Math.round(v * 100) / 100;
   }
-  const minAlertRisk = rawConfig.min_alert_risk;
-  if (minAlertRisk !== undefined && minAlertRisk !== null) {
-    if (!Number.isInteger(minAlertRisk) || minAlertRisk < 0 || minAlertRisk > 100) {
-      return { error: 'phishing_config.min_alert_risk must be an integer between 0 and 100' };
+  for (const key of ['min_alert_risk', 'email_min_alert_risk']) {
+    const v = rawConfig[key];
+    if (v === undefined || v === null) continue;
+    if (!Number.isInteger(v) || v < 0 || v > 100) {
+      return { error: `phishing_config.${key} must be an integer between 0 and 100` };
     }
-    value.min_alert_risk = minAlertRisk;
+    value[key] = v;
   }
   return { value: Object.keys(value).length === 0 ? null : value };
 }

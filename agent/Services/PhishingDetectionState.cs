@@ -28,4 +28,8 @@ public class PhishingDetectionState
     // PolicyWorker alongside Enabled. Replaced as a whole (reference write).
     public volatile PhishingAnalysisSettings Settings = PhishingAnalysisSettings.Default;
     public volatile string? PolicyId;
+
+    // phishing_config's email settings (migration 0036). Default: email
+    // scanning off.
+    public volatile EmailPhishingSettings EmailSettings = EmailPhishingSettings.Default;
 }

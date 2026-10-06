@@ -11,6 +11,8 @@ export const SOURCE_LABELS = {
   printing: 'Printing',
   browser_upload: 'Browser upload',
   phishing_url: 'Phishing URL',
+  phishing_email: 'Phishing email',
+  pii_discovery: 'Sensitive data (PII)',
   screen_text: 'Screen text',
 };
 

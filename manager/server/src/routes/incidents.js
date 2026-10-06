@@ -6,7 +6,10 @@ const { logAuditAction } = require('../lib/auditLog');
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const VALID_SOURCES = new Set(['usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'screen_text']);
+// incidents_source_check (latest restatement: migration 0036).
+const VALID_SOURCES = new Set([
+  'usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'phishing_url', 'pii_discovery', 'screen_text', 'phishing_email',
+]);
 const VALID_STATUSES = new Set(['open', 'investigating', 'resolved', 'false_positive']);
 // Statuses that close an incident out. Moving to one of these stamps
 // resolved_by with the acting user; moving back to open/investigating

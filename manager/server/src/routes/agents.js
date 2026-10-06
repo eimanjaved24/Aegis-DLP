@@ -44,7 +44,9 @@ const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const MAX_PII_SCAN_EVENTS_PER_BATCH = 1000;
 
-const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml']);
+const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml', 'email_model']);
+const VALID_PHISHING_SOURCES = new Set(['browser', 'email']);
+const EMAIL_HASH_RE = /^[0-9a-f]{64}$/;
 const VALID_PHISHING_RISK_BANDS = ['low', 'medium', 'high', 'critical'];
 // Mirrors phishing_url_events_scores (migration 0035).
 function phishingRiskBand(risk) {
@@ -987,17 +989,31 @@ function validatePhishingUrlEventItem(item, index) {
     occurred_at: occurredAt,
   } = item;
 
-  if (!url || typeof url !== 'string') {
-    return `events[${index}].url is required`;
+  // source (migration 0036): 'browser' (default, older agents) or 'email'.
+  const source = item.source ?? 'browser';
+  if (!VALID_PHISHING_SOURCES.has(source)) {
+    return `events[${index}].source must be one of: ${[...VALID_PHISHING_SOURCES].join(', ')}`;
+  }
+  if (source === 'browser') {
+    if (!url || typeof url !== 'string') {
+      return `events[${index}].url is required`;
+    }
+    if (!browserProcessName || typeof browserProcessName !== 'string') {
+      return `events[${index}].browser_process_name is required`;
+    }
+    if (!Number.isInteger(browserProcessId) || browserProcessId < 0) {
+      return `events[${index}].browser_process_id must be a non-negative integer`;
+    }
+    for (const f of ['email_sender_domain', 'email_subject', 'email_message_hash', 'email_model_score', 'email_model_version', 'email_url_count', 'email_attachments']) {
+      if (item[f] !== undefined && item[f] !== null) return `events[${index}].${f} is only for email events`;
+    }
+    if (matchType === 'email_model') return `events[${index}].match_type "email_model" is only for email events`;
+  } else {
+    const emailErr = validateEmailPhishingFields(item, index);
+    if (emailErr) return emailErr;
   }
   if (!host || typeof host !== 'string') {
     return `events[${index}].host is required`;
-  }
-  if (!browserProcessName || typeof browserProcessName !== 'string') {
-    return `events[${index}].browser_process_name is required`;
-  }
-  if (!Number.isInteger(browserProcessId) || browserProcessId < 0) {
-    return `events[${index}].browser_process_id must be a non-negative integer`;
   }
   if (!matchType || !VALID_PHISHING_URL_MATCH_TYPES.has(matchType)) {
     return `events[${index}].match_type must be one of: ${[...VALID_PHISHING_URL_MATCH_TYPES].join(', ')}`;
@@ -1009,15 +1025,15 @@ function validatePhishingUrlEventItem(item, index) {
     if (matchedBrand !== undefined && matchedBrand !== null) {
       return `events[${index}].matched_brand must not be set when match_type is "blocklist"`;
     }
-  } else if (matchType === 'ml') {
+  } else if (matchType === 'ml' || matchType === 'email_model') {
     if (blocklistSource !== undefined && blocklistSource !== null) {
-      return `events[${index}].blocklist_source must not be set when match_type is "ml"`;
+      return `events[${index}].blocklist_source must not be set when match_type is "${matchType}"`;
     }
     if (matchedBrand !== undefined && matchedBrand !== null && typeof matchedBrand !== 'string') {
       return `events[${index}].matched_brand must be a string or null`;
     }
     if (typeof item.confidence !== 'number') {
-      return `events[${index}].confidence is required when match_type is "ml"`;
+      return `events[${index}].confidence is required when match_type is "${matchType}"`;
     }
   } else {
     if (!matchedBrand || typeof matchedBrand !== 'string') {
@@ -1034,6 +1050,54 @@ function validatePhishingUrlEventItem(item, index) {
     return `events[${index}].occurred_at must be a valid timestamp`;
   }
   return validatePhishingScores(item, index);
+}
+
+// Email-source fields (migration 0036). Only metadata: never a body, never
+// attachment contents; the subject arrives already masked by the agent.
+function validateEmailPhishingFields(item, index) {
+  const has = (v) => v !== undefined && v !== null;
+  if (has(item.browser_process_name) || has(item.browser_process_id)) {
+    return `events[${index}].browser_process_name/browser_process_id must not be set for email events`;
+  }
+  if (has(item.url) && (typeof item.url !== 'string' || item.url.length > 2048)) {
+    return `events[${index}].url must be a string of at most 2048 characters or null`;
+  }
+  if (typeof item.email_message_hash !== 'string' || !EMAIL_HASH_RE.test(item.email_message_hash)) {
+    return `events[${index}].email_message_hash must be a lowercase hex SHA-256`;
+  }
+  if (has(item.email_sender_domain) && (typeof item.email_sender_domain !== 'string' || item.email_sender_domain.length > 253)) {
+    return `events[${index}].email_sender_domain must be a string of at most 253 characters`;
+  }
+  if (has(item.email_subject) && (typeof item.email_subject !== 'string' || item.email_subject.length > 150)) {
+    return `events[${index}].email_subject must be a string of at most 150 characters`;
+  }
+  if (has(item.email_model_score) && (typeof item.email_model_score !== 'number' || !(item.email_model_score >= 0 && item.email_model_score <= 1))) {
+    return `events[${index}].email_model_score must be a number between 0 and 1`;
+  }
+  if (has(item.email_model_version) && (typeof item.email_model_version !== 'string' || item.email_model_version.length > 64)) {
+    return `events[${index}].email_model_version must be a string of at most 64 characters`;
+  }
+  if (has(item.email_url_count) && (!Number.isInteger(item.email_url_count) || item.email_url_count < 0)) {
+    return `events[${index}].email_url_count must be a non-negative integer`;
+  }
+  if (has(item.email_attachments)) {
+    const a = item.email_attachments;
+    if (!Array.isArray(a) || a.length > 50 || Buffer.byteLength(JSON.stringify(a)) > 8192) {
+      return `events[${index}].email_attachments must be an array of at most 50 metadata items`;
+    }
+    for (const x of a) {
+      if (!x || typeof x !== 'object' || Array.isArray(x)
+          || typeof x.file_name !== 'string' || x.file_name.length > 100
+          || typeof x.extension !== 'string' || x.extension.length > 20
+          || !Number.isInteger(x.size) || x.size < 0
+          || typeof x.mime_type !== 'string' || x.mime_type.length > 100
+          || typeof x.dangerous !== 'boolean'
+          || Object.keys(x).some((k) => !['file_name', 'extension', 'size', 'mime_type', 'dangerous'].includes(k))) {
+        return `events[${index}].email_attachments items must be {file_name, extension, size, mime_type, dangerous} metadata`;
+      }
+    }
+  }
+  return null;
 }
 
 // The analyzer fields (migration 0035). All optional -- older agents send
@@ -1121,10 +1185,7 @@ router.post('/phishing-url-events', async (req, res) => {
 
   const rows = events.map((item) => ({
     endpoint_id: endpoint.id,
-    url: item.url,
     host: item.host,
-    browser_process_name: item.browser_process_name,
-    browser_process_id: item.browser_process_id,
     match_type: item.match_type,
     blocklist_source: item.blocklist_source || null,
     matched_brand: item.matched_brand || null,
@@ -1139,6 +1200,17 @@ router.post('/phishing-url-events', async (req, res) => {
     evidence: item.evidence ?? null,
     policy_id: item.policy_id ?? null,
     event_id: item.event_id ?? null,
+    source: item.source ?? 'browser',
+    url: item.url ?? null,
+    browser_process_name: item.browser_process_name ?? null,
+    browser_process_id: item.browser_process_id ?? null,
+    email_sender_domain: item.email_sender_domain ?? null,
+    email_subject: item.email_subject ?? null,
+    email_message_hash: item.email_message_hash ?? null,
+    email_model_score: item.email_model_score ?? null,
+    email_model_version: item.email_model_version ?? null,
+    email_url_count: item.email_url_count ?? null,
+    email_attachments: item.email_attachments ?? null,
   }));
 
   // Idempotent on event_id (migration 0035): a batch the agent re-sends

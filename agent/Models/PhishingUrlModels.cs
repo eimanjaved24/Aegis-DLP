@@ -15,6 +15,9 @@ public enum PhishingUrlMatchType
     // No rule matched; the local classifier's score crossed the model's
     // high-precision ML-only threshold (manager migration 0035).
     Ml,
+    // An email the CEAS-trained email classifier scored above its threshold,
+    // with at least one concrete phishing indicator (migration 0036).
+    EmailModel,
 }
 
 public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUrlMatchType>
@@ -25,6 +28,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
             "blocklist" => PhishingUrlMatchType.Blocklist,
             "typosquat" => PhishingUrlMatchType.Typosquat,
             "ml" => PhishingUrlMatchType.Ml,
+            "email_model" => PhishingUrlMatchType.EmailModel,
             var other => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{other}'."),
         };
 
@@ -34,6 +38,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
             PhishingUrlMatchType.Blocklist => "blocklist",
             PhishingUrlMatchType.Typosquat => "typosquat",
             PhishingUrlMatchType.Ml => "ml",
+            PhishingUrlMatchType.EmailModel => "email_model",
             _ => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{value}'."),
         });
 }
@@ -50,10 +55,14 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
 public record PhishingUrlEventItem(
     // Redacted (ParsedUrl.RedactedForStorage): query values, fragment and
     // credentials are never sent.
-    [property: JsonPropertyName("url")] string Url,
+    // Email events: the strongest URL in the message (redacted), or null.
+    [property: JsonPropertyName("url")] string? Url,
+    // Browser: the URL's host. Email: the flagged URL's host, else the
+    // sender's domain.
     [property: JsonPropertyName("host")] string Host,
-    [property: JsonPropertyName("browser_process_name")] string BrowserProcessName,
-    [property: JsonPropertyName("browser_process_id")] int BrowserProcessId,
+    // Browser events only (null for source "email").
+    [property: JsonPropertyName("browser_process_name")] string? BrowserProcessName,
+    [property: JsonPropertyName("browser_process_id")] int? BrowserProcessId,
     [property: JsonPropertyName("match_type")] PhishingUrlMatchType MatchType,
     // Populated only for MatchType.Blocklist -- which feed produced the
     // hit (currently always "urlhaus"; kept as a field rather than a fixed
@@ -82,7 +91,28 @@ public record PhishingUrlEventItem(
     // min_alert_risk is applied by the manager's incident trigger).
     [property: JsonPropertyName("policy_id")] string? PolicyId = null,
     // Idempotency key: a re-sent batch never creates a second row/incident.
-    [property: JsonPropertyName("event_id")] string? EventId = null);
+    [property: JsonPropertyName("event_id")] string? EventId = null,
+    // --- Email phishing (migration 0036). Null/absent for browser events. ---
+    // "browser" (default when absent) or "email".
+    [property: JsonPropertyName("source")] string? Source = null,
+    [property: JsonPropertyName("email_sender_domain")] string? EmailSenderDomain = null,
+    // Subject with addresses, URLs and digit runs masked (never the body).
+    [property: JsonPropertyName("email_subject")] string? EmailSubject = null,
+    // SHA-256 of the Message-ID (else of the message bytes): correlation and
+    // de-duplication without storing the identifier itself.
+    [property: JsonPropertyName("email_message_hash")] string? EmailMessageHash = null,
+    [property: JsonPropertyName("email_model_score")] double? EmailModelScore = null,
+    [property: JsonPropertyName("email_model_version")] string? EmailModelVersion = null,
+    [property: JsonPropertyName("email_url_count")] int? EmailUrlCount = null,
+    // Static metadata only: never attachment contents.
+    [property: JsonPropertyName("email_attachments")] List<EmailAttachmentMetadata>? EmailAttachments = null);
+
+public record EmailAttachmentMetadata(
+    [property: JsonPropertyName("file_name")] string FileName,
+    [property: JsonPropertyName("extension")] string Extension,
+    [property: JsonPropertyName("size")] long Size,
+    [property: JsonPropertyName("mime_type")] string MimeType,
+    [property: JsonPropertyName("dangerous")] bool Dangerous);
 
 public record PhishingUrlEventBatchRequest(
     [property: JsonPropertyName("events")] List<PhishingUrlEventItem> Events);

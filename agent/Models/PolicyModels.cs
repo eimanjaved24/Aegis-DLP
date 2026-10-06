@@ -90,7 +90,16 @@ public record PhishingConfig(
     [property: JsonPropertyName("min_confidence")] double? MinConfidence = null,
     // 0-100: reported detections below this are stored but raise no
     // incident/alert (applied by the manager's trigger).
-    [property: JsonPropertyName("min_alert_risk")] int? MinAlertRisk = null);
+    [property: JsonPropertyName("min_alert_risk")] int? MinAlertRisk = null,
+    // --- Email phishing (migration 0036); see EmailPhishingSettings. ---
+    // Scan .eml messages from the agent's email drop folder. Default OFF.
+    [property: JsonPropertyName("email_scanning_enabled")] bool? EmailScanningEnabled = null,
+    // Use the CEAS-trained email classifier (default on).
+    [property: JsonPropertyName("email_model_enabled")] bool? EmailModelEnabled = null,
+    // Run each URL in the message through the URL checks (default on).
+    [property: JsonPropertyName("email_url_checks_enabled")] bool? EmailUrlChecksEnabled = null,
+    [property: JsonPropertyName("email_min_confidence")] double? EmailMinConfidence = null,
+    [property: JsonPropertyName("email_min_alert_risk")] int? EmailMinAlertRisk = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,

@@ -94,14 +94,24 @@ describe('constraint lists (0024 rule: every earlier value is kept)', () => {
       [ep]), false);
   });
 
-  test('shipped tables are untouched: pii_scan_events and phishing_url_events keep their NOT NULLs', async () => {
+  test('shipped tables are untouched: pii_scan_events keeps its NOT NULLs; browser phishing rows still require their fields', async () => {
     const { rows } = await db.query(
       `select table_name, column_name, is_nullable from information_schema.columns
        where table_schema = 'public'
-         and ((table_name = 'pii_scan_events' and column_name in ('file_path', 'file_name', 'location_type'))
-           or (table_name = 'phishing_url_events' and column_name in ('browser_process_name', 'browser_process_id', 'url')))`);
-    assert.equal(rows.length, 6);
+         and table_name = 'pii_scan_events' and column_name in ('file_path', 'file_name', 'location_type')`);
+    assert.equal(rows.length, 3);
     assert.ok(rows.every((r) => r.is_nullable === 'NO'));
+    // Migration 0036 made url / browser_process_* nullable for email rows
+    // only: a browser row without them is still rejected (source_shape).
+    const ep = await createEndpoint(db);
+    for (const missing of ['url', 'browser_process_name', 'browser_process_id']) {
+      const cols = { url: 'https://x.example/', browser_process_name: 'msedge', browser_process_id: 1 };
+      cols[missing] = null;
+      assert.equal(await tryQuery(
+        `insert into public.phishing_url_events (endpoint_id, url, host, browser_process_name, browser_process_id, match_type, blocklist_source, notes, occurred_at)
+         values ($1, $2, 'x.example', $3, $4, 'blocklist', 'urlhaus', 'n', now())`,
+        [ep, cols.url, cols.browser_process_name, cols.browser_process_id]), false, `browser row without ${missing} accepted`);
+    }
   });
 
   test('no generic detections table exists', async () => {

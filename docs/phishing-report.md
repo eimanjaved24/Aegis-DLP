@@ -1,7 +1,7 @@
 # Phishing Detection — Completion Report (2026-10-06)
 
-**Branch:** `main`. **Migration added:** `0035_phishing_scoring.sql`.
-**Model:** `phish-lr-2026.10.06` (`agent/PhishingModel/phishing-url-model.json`, 4.8 KB, SHA-256 pinned in `agent/Services/PhishingModelManifest.cs`).
+**Branch:** `main`. **Migrations added:** `0035_phishing_scoring.sql` (URL scoring), `0036_email_phishing.sql` (email / CEAS).
+**Models:** `phish-lr-2026.10.06` URL classifier (`agent/PhishingModel/phishing-url-model.json`, 4.8 KB, SHA-256 pinned in `agent/Services/PhishingModelManifest.cs`) and `email-lr-2026.10.06` email classifier (`agent/PhishingModel/email-phishing-model.json`, 42 KB, pinned in `agent/Services/EmailModelManifest.cs`).
 
 Detection stays **detection and logging only**. No navigation blocking was
 added; nothing in the agent blocks, redirects or delays a page.
@@ -15,30 +15,189 @@ added; nothing in the agent blocks, redirects or delays a page.
 | 3 | Suspicious URL detection | DONE (rules kept, now one input to scoring) | URLhaus, typosquat near-miss, brand + keyword: unchanged, each still a detection on its own. New PhishTank feed. All of them, plus ML and lexical indicators, now produce **structured evidence** (`{code, weight, detail}`). |
 | 4 | Phishing feature extraction | DONE (new) | `PhishingFeatureExtractor` (`lexical-v1`): 48 deterministic features. Structural (lengths, dots/hyphens/underscores/digits/specials, digit ratio, %-encoding, subdomain/path depth, query params, label count). Host (IPv4/IPv6, punycode, suspicious TLD, subdomain length, host/URL entropy, unusual chars, host digit ratio, longest label, shared hosting). Security (non-standard port, HTTPS, userinfo, `@`, redirect parameters, shorteners, executable downloads, double extensions, encoded host/path, `//` in path). Brand (brand off its own domain, near-brand edit distance, brand in subdomain/path/registrable name, brand + keyword). Keywords (credential/financial/action counts). Keywords alone never make a detection. |
 | 5 | PhishTank dataset | DONE | Runtime feed (`PhishTankFeed`) via the reusable `ThreatFeed` base (URLhaus now uses it too). Verified + online rows only. Exact-URL matching always; host matching only for attacker-owned hosts. Size-capped download, validation, private/local entries rejected as poisoned, dedup, atomic on-disk cache, cache reload on restart, periodic refresh (6h), stale marking (48h), fail-soft. Optional application key via `Agent:PhishTankAppKey` (never committed or logged); without it, the public rate-limited download. Toggle: policy `phishtank_enabled`. Also the positive class for training. |
-| 6 | CEAS dataset | **NOT APPLICABLE**, documented | See below. Not integrated, and deliberately not faked. |
+| 6 | CEAS | **DONE** (email scanning, 2026-10-06 second round) | Email ingestion (`.eml` drop folder, policy-gated) → defensive MIME parser → email features → email classifier trained on **CEAS_08** (+ Nazario, SpamAssassin, Enron) → every URL through the URL pipeline → the same confidence/risk → one `source = 'email'` event → manager → `phishing_url_events` → `phishing_email` incident/alert. Tested end to end. See "Email phishing (CEAS)" below. It is a custom Aegis classifier trained on CEAS data, **not** the original CEAS challenge model. |
 | 7 | Phishing ML classifier | DONE | Local logistic regression (`PhishingMlModel`), deterministic in-process inference (dot product + sigmoid), works offline. Model file with version, feature version, standardization and weights. Hash-pinned. Integrated into every phishing analysis. |
 | 8 | Phishing confidence score | DONE | 0–1 noisy-OR evidence combination (below). Stored as `confidence`. |
 | 9 | Phishing risk score | DONE | 0–100 plus band, separate from confidence (below). Stored as `risk_score` / `risk_band`; drives alert severity. |
 | 10 | Phishing event generation | DONE (extended) | `PhishingUrlEventQueue` (encrypted, unchanged) now carries confidence, risk, band, ML score, model and feature versions, evidence, `policy_id`, `event_id`. URL redacted to scheme/host/port/path plus query parameter *names*. Idempotent ingest. Clipboard/on-screen URL findings carry the same scores. |
 
-## CEAS: why it is not applicable
+## Email phishing (CEAS)
 
-CEAS (Conference on Email and Anti-Spam, e.g. CEAS_08) is a corpus of email
-**messages** (headers + bodies). Aegis on `main` has no email scanning: no
-Outlook/IMAP integration, and no OCR (screen capture is not implemented).
-Its phishing detection analyzes **URLs** from the browser and from
-clipboard/on-screen text. There is nothing to train or evaluate with an
-email-message corpus, and mixing email bodies into a URL classifier would
-be meaningless.
+The first round of this report marked CEAS "not applicable" because Aegis had
+no email scanning. This round added an email scanning pipeline, so CEAS now
+has a real job: it is the primary training corpus of the email classifier.
 
-History, for completeness: an archived experimental branch
-(`archive/feature-OCR-2026-07-29`, commit `ac77620`, never merged) trained a
-TF-IDF email classifier on CEAS_08. It was served by a separate Python
-service and fed "email-like" fields guessed from OCR'd screen text. Neither
-that data source nor the Python service exists on `main`, and reviving them
-would mean an external runtime, which this round excludes. If real email
-scanning is added, CEAS belongs to that component's own offline
-training/evaluation, not the endpoint runtime.
+### Prior art audited
+
+An archived, never-merged branch (`archive/feature-OCR-2026-07-29`, commit
+`ac77620`) had `ml-models/email-phishing/train_email.py`. That was a TF-IDF
+classifier on `data/CEAS_08.csv`, served by a separate Python service, and
+fed "email-like" fields guessed from OCR'd screen text by
+`EmailContentExtractor.cs`. It was **not reused**:
+- It needs a second runtime: Python and scikit-learn on the endpoint.
+- It has no pinned model integrity.
+- Its input (OCR'd screens) doesn't exist on `main`.
+- It was evaluated only on CEAS's own split, which (as measured below)
+  badly overstates real-world performance.
+
+It informed the choice of corpus and features only.
+
+### Ingestion architecture
+
+```
+.eml file in %ProgramData%\EndpointDLP\email-inbox          (EmailPhishingWorker, policy-gated)
+  -> EmailMessageParser   headers, RFC 2047, MIME, base64/QP, charsets, HTML text/links,
+                          hidden text, forms, scripts, attachment METADATA; never executes,
+                          renders, fetches or opens anything; 10 MB / 256 KB headers /
+                          depth 8 / 100 parts / 1M chars / 50 attachments
+  -> EmailFeatureExtractor  email-v1 (36 dense + 4,096 hashed word bins; URL signals reuse
+                            PhishingFeatureExtractor)
+  -> EmailMlModel           CEAS-trained logistic regression, hash-pinned, offline
+  -> PhishingAnalyzer       for every URL in the message (URLhaus, PhishTank, typosquat, URL model)
+  -> EmailPhishingAnalyzer  deterministic email indicators + one decision, the shared
+                            PhishingAnalyzer.ComputeConfidence / ComputeRisk
+  -> PhishingUrlEventQueue (encrypted) -> POST /api/agents/phishing-url-events (source = 'email')
+  -> phishing_url_events -> incident source 'phishing_email' + alert
+```
+
+Aegis has no Outlook/IMAP integration. The ingestion interface is an
+agent-owned inbox folder that anything able to export `.eml` can feed: a
+mail gateway's journaling/BCC export, a "report phishing" add-in, or an
+admin. Each message is scanned once (dedup by message hash), then deleted;
+raw mail is never kept. A locked file is retried on the next poll.
+
+### Model and data
+
+`tools/phishing-model/email-model-card.md` has the full card; the training
+procedure is in `tools/phishing-model/README.md`.
+
+- **Data:** "Phishing Email Curated Datasets" (Champa et al., Zenodo record
+  8339691, CC BY 4.0), downloaded and MD5-verified by
+  `fetch_email_datasets.py`; none of it is committed.
+  - Training: **CEAS_08** (39,154 messages, primary), Nazario (1,565 phishing), SpamAssassin (5,809), Enron (29,767).
+  - External hold-outs, never trained on: Ling (2,859), Nigerian_Fraud (3,332), TREC_06 (16,399).
+- **Labels:** 1 = spam or phishing, 0 = legitimate, using each corpus's own
+  labels. CEAS's positives are mostly spam; phishing is a subset.
+- **Why not CEAS_08 alone.** Trained on it alone, the model looked perfect
+  on CEAS's own test split (ROC-AUC 0.999), but it caught only **32%** of
+  Nazario phishing and flagged **10.7%** of SpamAssassin legitimate mail.
+  Adding Nazario and SpamAssassin fixed recall but still flagged **26%** of
+  Enron corporate mail at the threshold, so Enron was added too. Each step
+  was measured on corpora outside training. This is the honest reason the
+  shipped model is "CEAS-primary" rather than "CEAS-only".
+- **Split** by SHA-256 of the sender's registrable domain, 70/10/20; no
+  sender domain is in two splits.
+- **Algorithm:** class-balanced logistic regression (L2 1e-4 dense, 3e-3
+  hashed), full-batch Adam, 600 epochs. Deterministic: two runs produced a
+  byte-identical model (SHA-256 `D93F97E3…F8B6`).
+- **Threshold 0.895:** the lowest with validation false-positive rate ≤ 0.5%
+  and precision ≥ 0.98.
+
+Test split (sender domains unseen), 14,196 messages:
+
+| Threshold | Accuracy | Precision | Recall | F1 | FPR | FNR | TP / FP / TN / FN |
+|---|---|---|---|---|---|---|---|
+| 0.50 | 0.960 | 0.952 | 0.975 | 0.963 | 5.85% | 2.51% | 7502 / 380 / 6121 / 193 |
+| 0.895 | 0.870 | 0.989 | 0.769 | 0.865 | 1.03% | 23.1% | 5919 / 67 / 6434 / 1776 |
+
+ROC-AUC **0.9905**. Results per training corpus and threshold are in the card.
+
+External corpora, never trained on (recall at 0.5 / at threshold; legitimate-mail FPR at 0.5 / at threshold):
+
+| Corpus | Recall | FPR |
+|---|---|---|
+| Nigerian_Fraud (fraud only) | 95.5% / 74.5% | n/a |
+| Ling | 92.8% / 69.0% | 13.5% / 0.83% |
+| TREC_06 | 86.9% / 49.2% | 6.1% / 0.78% |
+
+**Consequence for the decision rule.** About 1% of independent legitimate
+mail still scores above the threshold. So the model alone **never** raises
+an event: it also needs a concrete phishing indicator (see below). Below the
+threshold, its score only feeds confidence.
+
+### Email features and evidence
+
+- **Learned** (from what CEAS-style corpora contain):
+  - subject and body language: urgency, credential, financial, security, threat, call to action, password reset;
+  - money amounts, capitalisation, exclamation marks, reply/forward prefix;
+  - sender shape: display name, digits, free-mail, suspicious TLD, brand in display name off its own domain;
+  - body URLs, through the URL feature extractor: count, distinct domains, IP hosts, shorteners, suspicious TLDs, brand off its domain, credential paths, downloads, none on the sender's domain;
+  - hashed words.
+- **Deterministic** (not in the corpora). Each is evidence with a strength:
+
+| Indicator | Strength |
+|---|---|
+| Look-alike sender domain (typosquat rule) | 0.65 |
+| Double-extension attachment | 0.50 |
+| Link text shows one domain, link goes to another | 0.45 |
+| Display name names a brand sent from another domain | 0.40 |
+| Dangerous attachment type (executable, script, HTML page, macro document, disk image, shortcut) | 0.35 |
+| Reply-to on a different registrable domain | 0.30 |
+| Credential request (credential language + a link or call to action) | 0.25 |
+| HTML form in the message | 0.25 |
+| Hidden text (> 50 characters) | 0.20 |
+| Password-reset language | 0.15 |
+| Script in the message | 0.15 |
+| Several suspicious URLs | 0.15 |
+| Urgency or threat language (2+ phrases) | 0.12 |
+| Archive attachment | 0.10 |
+| Financial language (2+ phrases) | 0.10 |
+
+  Attachments are judged by **static metadata only**: name, extension, size
+  and MIME type. No attachment content is decoded, scanned or opened, and
+  CEAS does not "scan attachments".
+- **URL evidence:** the strongest URL's own evidence (feed listing, URL
+  model, brand impersonation, IP host…) is carried into the email decision.
+  A message with many URLs is still one event.
+
+### Integration with confidence and risk
+
+There is one scoring system:
+- **Confidence** is `PhishingAnalyzer.ComputeConfidence` over all evidence:
+  email model `0.9 × (p − 0.5)/0.5`, the deterministic indicators above, and
+  URL evidence. If the email model is clearly benign (p < 0.1) and no feed
+  lists a URL, the result is damped × 0.85.
+- **Risk** is `PhishingAnalyzer.ComputeRisk` (refactored into one shared
+  function, browser behaviour unchanged): confidence × 70, plus 15 for a feed
+  listing, 10 for credential harvesting (credential request, password reset,
+  impersonation, look-alike sender, link mismatch or a typosquat URL), 8 for
+  financial signals, and 10 for a dangerous attachment or download URL. Risk
+  is capped at 49 while confidence < 0.5, so a weak result can't become
+  high or critical.
+
+**Reported** when one of these holds, checked in this order:
+1. a URL rule match (feed or typosquat);
+2. a look-alike sender;
+3. the email model at or above 0.895 **plus** at least one concrete
+   indicator (reply-to mismatch, impersonation, link mismatch, credential
+   request, password reset, hidden text, form, dangerous attachment, or a URL
+   scoring ≥ 0.5);
+4. a URL the URL classifier alone flags.
+
+Then `email_min_confidence` applies.
+
+### Policy, events, privacy
+
+- **Settings** (`phishing_config`, migration 0036): `email_scanning_enabled`
+  (**default off**, because reading mail content must be an explicit admin
+  decision and needs an ingestion source), `email_model_enabled`,
+  `email_url_checks_enabled`, `email_min_confidence` and
+  `email_min_alert_risk`. They are validated by the API and a table check,
+  delivered in the effective policy (a change changes the hash), and
+  editable in the console.
+- **Policy off:** with the policy disabled or email scanning off, no file is
+  read.
+- **Event:** the existing `phishing_url_events` row with `source = 'email'`.
+  It stores the sender domain, the subject with addresses, URLs and digit
+  runs masked, the SHA-256 of the Message-ID (never the ID), the email and
+  URL model scores and versions, evidence, the strongest URL (redacted like
+  browser URLs), the URL count, and attachment metadata.
+- **Never stored:** bodies, recipients, the sender's local part, or
+  attachment contents.
+- **Idempotency:** `event_id` is derived from the message hash, so
+  re-submitting the same message is one row and one incident.
+- **Incidents:** source `phishing_email`, with severity from the risk band
+  and `email_min_alert_risk` applied by the trigger.
 
 ### Feeds and datasets by role
 
@@ -48,7 +207,8 @@ training/evaluation, not the endpoint runtime.
 | PhishTank online-valid | yes (URL / attacker-host blocklist) | yes: phishing | yes: test split |
 | OpenPhish | no | no | yes: external hold-out (unseen domains) |
 | Tranco top-1M + Common Crawl CDX | no | yes: benign | yes: test split |
-| CEAS | no | no | no (not applicable) |
+| CEAS_08 (+ Nazario, SpamAssassin, Enron) | no | yes: email classifier | yes: email test split |
+| Ling, Nigerian_Fraud, TREC_06 | no | no | yes: email external hold-outs |
 
 No dataset is committed; `tools/phishing-model/fetch_datasets.py`
 downloads them. The UCI PhiUSIIL dataset was evaluated and rejected: every
@@ -151,6 +311,18 @@ one default-on addition is ML-only detections above 0.975.
 - `clipboard_events` / `screen_text_events`: URL findings may carry confidence/risk and `ml`; their triggers use the same severity mapping.
 - Additive and idempotent. 0025 and 0031 were not edited.
 
+## Database (migration 0036, email)
+
+- `phishing_url_events` changes:
+  - New columns: `source` (`browser` default | `email`), `email_sender_domain`, `email_subject` (≤ 150, masked), `email_message_hash` (64 hex), `email_model_score`, `email_model_version`, `email_url_count`, and `email_attachments` (jsonb metadata, ≤ 8 KB).
+  - `url` and `browser_process_*` are now nullable, but a `source_shape` check still requires them for browser rows and forbids them for email rows.
+  - `match_type` gains `email_model`, which is allowed for email rows only.
+- `policies_phishing_config_shape` is restated through `phishing_config_is_valid()` with the email keys and their ranges; unknown keys are rejected.
+- `incidents_source_check` restates the full list plus `phishing_email`.
+- The trigger writes email summaries and uses `email_min_alert_risk` for email rows. Severity still comes from the risk bands.
+- Additive and idempotent; 0025, 0031 and 0035 were not edited.
+- Also fixed: the console's incident filter (`routes/incidents.js`) rejected the existing `phishing_url` and `pii_discovery` sources; it now accepts every source, including `phishing_email`.
+
 ## Security / performance audit
 
 - **URL parsing** is bounded (4,096 chars analyzed, 253-char hosts) and never throws. Free-text extraction keeps its bounds and regex timeout. Feature extraction is linear, and the bounded Levenshtein stops early.
@@ -164,14 +336,20 @@ one default-on addition is ML-only detections above 0.975.
 
 | Suite | Before | After |
 |---|---|---|
-| Agent `dotnet test EndpointDlp.Agent.Tests` | 835 | **916 passed, 0 failed** |
-| Server `npm test` (includes PGlite tests with every migration applied) | 296 | **313 passed, 0 failed** |
+| Agent `dotnet test EndpointDlp.Agent.Tests` | 835 | 916 (URL round) → **955 passed, 0 failed** (email round) |
+| Server `npm test` (includes PGlite tests with every migration applied) | 296 | 313 (URL round) → **324 passed, 0 failed** (email round) |
 | Frontend `vite build`, `oxlint` | builds | builds; 0 lint errors (1 pre-existing warning) |
 
 New and extended tests:
 - **Agent:** `PhishingAnalysisTests` (parsing/domains, each feature group, determinism, PhishTank/URLhaus parsing and poisoning, feed cache/restart/fail-soft/oversize/stale, model load/missing/corrupt/tampered/incompatible/NaN, shipped model sanity, analyzer rules, ML-only, fallbacks, bounds, confidence ≠ risk, `min_confidence`, settings, redaction, free-text pipeline). `PhishingDetectorIntegrationTests` (detector → encrypted queue → upload, policy-off gate, re-analysis suppression, cooldown, repeats, retry with stable `event_id`s, unreadable lines, restart).
 - **Server:** `phishingScoring.test.js` (config validation, event validation, migration constraints, risk-band severity, `min_alert_risk`, idempotent re-send, legacy rows, clipboard scores, effective policy and hash change).
 - **Updated tests:** the reliability test's detector construction, and two tests that used `ml` as their example of an invalid match type.
+- **Email round, agent:** `EmailPhishingTests` (39 tests):
+  - **parser:** plain, HTML (scripts/styles excluded, hidden text, forms, links), multipart/alternative with QP + base64 and charsets, RFC 2047 headers, attachments as metadata (RFC 2231 names, path stripping, never parsed), malformed and garbage input, missing headers, reply-to, size/depth/part limits, random-byte fuzz;
+  - **features and model:** feature determinism, shipped email model pinned and separating phishing from benign, and missing / corrupt / tampered / incompatible models;
+  - **analyzer:** credential, financial, password-reset, impersonation/threat, benign colleague / newsletter / marketing, URL feed match / typosquat link / multiple URLs / no URLs, look-alike sender, dangerous attachments, model off / URL checks off / model unavailable, model alone not enough, min confidence, privacy masking, stable message hash and event id, settings defaults;
+  - **worker:** policy off reads nothing, policy on queues one email event and removes messages, upload carries no body/recipient/local part, duplicates, locked files.
+- **Email round, server:** `phishingEmail.test.js` (email settings, email event validation, browser/email field separation, 0036 table shape, `phishing_email` incidents and wording, idempotent re-submission, `email_min_alert_risk` vs `min_alert_risk`, existing rows default to `browser`). Updated: the 0031 test that asserted `phishing_url_events.url` / `browser_process_*` are `NOT NULL` now asserts that browser rows still can't omit them (0036 relaxed the column constraint for email rows only).
 
 ## Live verification (synthetic data only)
 
@@ -201,6 +379,33 @@ does.
 
 **Deployment order:** apply 0035, then deploy the manager (its phishing ingest names the new columns), then update agents.
 
+### Email live verification (second round, synthetic messages only)
+
+Same setup as above: the real manager router over HTTP on PGlite with
+migrations 0001–0036, and synthetic URLhaus/PhishTank fixtures. Real agent
+code (`EmailPhishingWorker`, `EmailMessageParser`, the shipped email and URL
+models, `EmailPhishingAnalyzer`, the encrypted queue and upload) applied the
+fetched policy as `PolicyWorker` does. Messages were written into the drop
+folder.
+
+| # | Scenario | Result |
+|---|---|---|
+| 1 | Credential phishing (impersonated display name, reply-to elsewhere, link text ≠ target) | detected `email_model`; email model 1.00; confidence 0.99, risk 87 critical |
+| 2 | Financial phishing (overdue invoice, wire transfer) | detected `email_model`; 0.99 / 87 critical |
+| 3 | Password-reset phishing | detected `email_model`; 0.99 / 79 critical |
+| 4 | Benign colleague email | email model 0.28, confidence 0.00, **no event** |
+| 5 | Phishing with a PhishTank-listed synthetic URL | detected `blocklist` / `phishtank`; 0.99 / 84 critical |
+| 6 | Duplicate submission (same Message-ID) | not re-scanned by the agent; re-sending the stored events directly to the manager created no new rows or incidents |
+| 7 | Email scanning OFF | nothing read; the message stayed in the folder; no event |
+| 8 | CEAS model OFF | still detected (`ml`: URL classifier + deterministic indicators); email model score null, status `disabled` |
+
+The database ended with 5 email rows, each `source = 'email'` with
+redacted URLs, masked subjects (`Overdue invoice ####### - …`), message
+hashes, scores, evidence and model versions, and no browser fields. There
+were 5 `phishing_email` incidents, all `critical`. A full-dump search found
+no recipient address, body text, sender local part, query value or amount.
+Every scanned message was removed from the drop folder after scanning.
+
 ## Remaining limitations
 
 - **Lexical-only model.** It sees the URL, not the page: no HTML, certificate, WHOIS or DNS age. Phishing on compromised legitimate sites with clean URLs, or on shared platforms with innocuous paths, is hard for it; feeds remain the main signal there.
@@ -208,4 +413,8 @@ does.
 - **Registrable domains** use a curated suffix list, not the full Public Suffix List.
 - **PhishTank without a key** is rate-limited per IP; fleets should configure `PhishTankAppKey`.
 - **`min_alert_risk`** applies to browser events (`phishing_url_events`). Clipboard/on-screen URL findings follow the risk bands but have no per-policy alert minimum, because they're filed under the clipboard policy.
-- No email phishing (see CEAS), no display-text-vs-href checks, and no navigation blocking: all by scope.
+- **Email ingestion is a drop folder**, not a mailbox connector: no Outlook/IMAP/Graph integration. Messages must be exported as `.eml` (Outlook `.msg` is not parsed).
+- **The email model is content-based and corpus-limited.** About 1% false positives on independent legitimate mail at its threshold (hence the indicator requirement), lower stand-alone recall at that threshold (49–75% on external corpora), and its positives are mostly spam rather than phishing. CEAS_08 is from 2008; the newest training corpus is older than current phishing styles.
+- **No header authentication:** SPF, DKIM and DMARC results are not checked; there is no sending-infrastructure reputation.
+- **Attachments: static metadata only.** No content scanning, sandboxing or macro analysis.
+- No browser display-text-vs-href checks (that applies only to email HTML links), and no navigation blocking: by scope.

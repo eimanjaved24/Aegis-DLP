@@ -9,7 +9,7 @@ const POLICY_TYPES = [
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_printing', label: 'Block printing' },
   { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
-  { value: 'detect_phishing_url', label: 'Detect phishing URLs (browser)' },
+  { value: 'detect_phishing_url', label: 'Detect phishing (browser URLs, optional email)' },
   { value: 'monitor_clipboard', label: 'Monitor clipboard' },
   { value: 'block_sensitive_clipboard', label: 'Block pasting sensitive clipboard data (best effort; also turns on clipboard monitoring)' },
 ];
@@ -111,6 +111,12 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [phishTankEnabled, setPhishTankEnabled] = useState(policy?.phishing_config?.phishtank_enabled ?? true);
   const [phishingMinConfidence, setPhishingMinConfidence] = useState(String(policy?.phishing_config?.min_confidence ?? 0));
   const [phishingMinAlertRisk, setPhishingMinAlertRisk] = useState(String(policy?.phishing_config?.min_alert_risk ?? 0));
+  // Email phishing (migration 0036). Off by default: scanning mail content is opt-in.
+  const [emailScanning, setEmailScanning] = useState(policy?.phishing_config?.email_scanning_enabled ?? false);
+  const [emailModelEnabled, setEmailModelEnabled] = useState(policy?.phishing_config?.email_model_enabled ?? true);
+  const [emailUrlChecks, setEmailUrlChecks] = useState(policy?.phishing_config?.email_url_checks_enabled ?? true);
+  const [emailMinConfidence, setEmailMinConfidence] = useState(String(policy?.phishing_config?.email_min_confidence ?? 0));
+  const [emailMinAlertRisk, setEmailMinAlertRisk] = useState(String(policy?.phishing_config?.email_min_alert_risk ?? 0));
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -276,11 +282,26 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         setError('Phishing minimum alert risk must be a whole number between 0 and 100.');
         return;
       }
+      const emailConfidence = emailMinConfidence.trim() === '' ? 0 : Number(emailMinConfidence);
+      if (!Number.isFinite(emailConfidence) || emailConfidence < 0 || emailConfidence > 1) {
+        setError('Email minimum confidence must be a number between 0 and 1.');
+        return;
+      }
+      const emailRisk = emailMinAlertRisk.trim() === '' ? 0 : Number(emailMinAlertRisk);
+      if (!Number.isInteger(emailRisk) || emailRisk < 0 || emailRisk > 100) {
+        setError('Email minimum alert risk must be a whole number between 0 and 100.');
+        return;
+      }
       phishingConfig = {
         ml_enabled: phishingMlEnabled,
         phishtank_enabled: phishTankEnabled,
         min_confidence: minConfidence,
         min_alert_risk: minAlertRisk,
+        email_scanning_enabled: emailScanning,
+        email_model_enabled: emailModelEnabled,
+        email_url_checks_enabled: emailUrlChecks,
+        email_min_confidence: emailConfidence,
+        email_min_alert_risk: emailRisk,
       };
     }
 
@@ -440,6 +461,58 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
               0 and 0 report and alert on everything, as before. Detections below the risk minimum are still recorded,
               just without an incident or alert.
             </p>
+
+            <div className="space-y-2 border-t border-slate-200 pt-3">
+              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <input type="checkbox" checked={emailScanning} onChange={(e) => setEmailScanning(e.target.checked)} />
+                Email phishing scanning
+              </label>
+              <p className="text-xs text-slate-400">
+                Off by default. Scans email messages (.eml) placed in the agent&apos;s email inbox folder -- for example by a
+                mail gateway export or a &quot;report phishing&quot; tool. Only the sender&apos;s domain, a masked subject and
+                attachment names/types are kept; message bodies are never stored.
+              </p>
+              {emailScanning && (
+                <div className="space-y-2 pl-6">
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input type="checkbox" checked={emailModelEnabled} onChange={(e) => setEmailModelEnabled(e.target.checked)} />
+                    Use the email classifier (trained on the CEAS email corpus)
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input type="checkbox" checked={emailUrlChecks} onChange={(e) => setEmailUrlChecks(e.target.checked)} />
+                    Check links in the email (feeds, look-alike domains, URL classifier)
+                  </label>
+                  <div className="flex flex-wrap gap-4">
+                    <div>
+                      <label className="mb-1 block text-sm text-slate-700" htmlFor="email-min-confidence">Minimum confidence to report</label>
+                      <input
+                        id="email-min-confidence"
+                        type="number"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={emailMinConfidence}
+                        onChange={(e) => setEmailMinConfidence(e.target.value)}
+                        className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-sm text-slate-700" htmlFor="email-min-alert-risk">Minimum risk to raise an alert</label>
+                      <input
+                        id="email-min-alert-risk"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={emailMinAlertRisk}
+                        onChange={(e) => setEmailMinAlertRisk(e.target.value)}
+                        className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

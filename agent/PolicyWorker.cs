@@ -269,6 +269,12 @@ public class PolicyWorker : BackgroundService
         var shouldDetectPhishing = phishingItem?.Enabled ?? false;
         var phishingSettings = PhishingAnalysisSettings.From(phishingItem?.PhishingConfig);
         _phishingDetectionState.Settings = phishingSettings;
+        var emailSettings = EmailPhishingSettings.From(phishingItem?.PhishingConfig);
+        _phishingDetectionState.EmailSettings = emailSettings;
+        _logger.LogInformation(
+            "[POLICY] email phishing scanning = {Email} (email model {Model}, URL checks {Urls}, min confidence {MinConfidence}, min alert risk {MinAlertRisk}).",
+            shouldDetectPhishing && emailSettings.Enabled, emailSettings.ModelEnabled, emailSettings.UrlChecksEnabled,
+            emailSettings.MinConfidence, emailSettings.MinAlertRisk);
         _phishingDetectionState.PolicyId = phishingItem?.Id;
         _phishingDetectionState.Enabled = shouldDetectPhishing;
         _logger.LogInformation(

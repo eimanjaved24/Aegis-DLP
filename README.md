@@ -2475,18 +2475,57 @@ replaced by `*`); fragment and credentials dropped. Events are idempotent
 severity follows the risk band (critical -> `critical`, high/medium ->
 `warning`, low -> `info`; unscored rows from older agents stay `warning`).
 
-**CEAS.** CEAS is an email-message corpus. Aegis has no email scanning
-(see below), so it is not used anywhere -- not at runtime, not in
-training. See `tools/phishing-model/README.md` for which data is a
-runtime feed, training data or evaluation data.
+### Email phishing scanning (CEAS-trained, migration 0036)
 
-**Scope: URL detection only.** Email phishing detection is
-explicitly out of scope and deferred -- **there is no real mail-client
-hook on this agent today (no Outlook/IMAP read access), and won't be
-until a separate EmailDLP module exists.** An earlier, unmerged branch
-(`split/phishing-detection`) built an interim email extractor on top of
-OCR'd screen text; that data source is out of scope for this round and
-was not reused -- see "What was investigated but not reused" below.
+Off by default (`phishing_config.email_scanning_enabled`): reading mail
+content is an explicit admin decision. When on, the agent scans RFC 5322
+messages (`.eml`) dropped into its email inbox folder
+(`Agent:EmailDropFolder`, default `%ProgramData%\EndpointDLP\email-inbox`).
+Aegis has no Outlook/IMAP integration; anything that can export a message
+as `.eml` can feed it -- a mail gateway's journaling/BCC export, a "report
+phishing" add-in or script, an admin submitting a suspicious mail. Each
+message is scanned once and then removed; raw mail is never kept.
+
+`agent/Services/EmailPhishingAnalyzer.cs`, per message:
+
+1. **Parse** (`EmailMessageParser`): headers (RFC 2047 encoded words),
+   MIME (multipart, base64, quoted-printable, charsets), plain and HTML
+   bodies, HTML link targets with their visible text, hidden-text/forms/
+   scripts counts, attachment **metadata only**. Nothing is executed,
+   rendered, fetched or opened. Limits: 10 MB per message, 256 KB of headers,
+   MIME depth 8, 100 parts, 1M body characters, 50 attachments.
+2. **Email classifier** (`EmailMlModel`, `email-lr-*`): logistic regression
+   over subject/body/sender/URL features and hashed words, trained on
+   **CEAS_08 plus Nazario, SpamAssassin and Enron** (`tools/phishing-model/
+   email-model-card.md`). It is a custom model, not the original CEAS
+   challenge system. Hash-pinned; if unavailable, scanning continues
+   without it.
+3. **Every URL in the message** through the browser URL pipeline (URLhaus,
+   PhishTank, typosquat, URL classifier).
+4. **Deterministic email indicators**: reply-to domain mismatch, display
+   name naming a brand off its domain, look-alike sender domain, link text
+   showing one domain and going to another, credential requests,
+   password-reset and urgency/threat language, hidden text, forms, scripts,
+   dangerous and double-extension attachments.
+5. **One decision**: the same noisy-OR confidence and the same risk formula
+   as browser URLs. It is reported for a URL rule match, a look-alike
+   sender, or the email classifier above its threshold **with** a concrete
+   phishing indicator. The classifier alone (about 1% false positives on
+   independent legitimate mail) never raises an event.
+
+Events go on the existing queue and table (`phishing_url_events`, `source =
+'email'`) as a `phishing_email` incident: sender domain, masked subject,
+SHA-256 of the Message-ID, scores, evidence, the strongest URL (redacted)
+and attachment metadata -- never bodies, recipients or attachment contents.
+The same message submitted twice is one event. Settings:
+`email_model_enabled`, `email_url_checks_enabled`, `email_min_confidence`,
+`email_min_alert_risk`.
+
+**Mail-client integration** (reading an Outlook/IMAP mailbox directly) is
+still not implemented; email reaches the agent as `.eml` files in its
+inbox folder (above). An earlier, unmerged branch built an interim email
+extractor on top of OCR'd screen text; that approach was not reused -- see
+"What was investigated but not reused" below.
 
 ### Detection targets, and exactly what data each one actually uses
 
@@ -2521,8 +2560,9 @@ was not reused -- see "What was investigated but not reused" below.
   somewhere else). That would require real page-DOM access this agent
   does not have -- a browser-extension-based approach, not a UI-
   Automation one. Explicitly deferred, not quietly dropped.
-- **Email attachment/sender patterns -- NOT implemented, explicitly
-  deferred.** See the scope note above.
+- **Email sender/attachment patterns** -- implemented for scanned email
+  messages (see "Email phishing scanning" above); attachments are judged
+  by static metadata only, never opened.
 
 ### What was investigated but not reused
 
@@ -2548,9 +2588,10 @@ section 9). None of it was ported in:
   cost. The current classifier (migration 0035 round) is instead a few-KB
   logistic regression evaluated in-process by the agent, retrained
   reproducibly from documented sources (`tools/phishing-model/`), with its
-  hash pinned in the build. Its email model was trained on CEAS_08 and fed
-  from OCR'd screen text through that Python service; neither an email
-  source nor OCR exists on main, so it was not revived.
+  hash pinned in the build. Its email model (TF-IDF on CEAS_08, fed from
+  OCR'd screen text through that Python service) was used as a reference
+  only: the current email classifier is in-process, trained reproducibly on
+  CEAS_08 plus three other corpora, and fed real `.eml` messages.
 - Its policy-gating pattern (a policy flips an injected singleton boolean
   flag, a worker reads it) *was* reused conceptually -- see
   `PhishingDetectionState`/`PolicyWorker.cs` -- hand-written fresh against
