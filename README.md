@@ -80,9 +80,10 @@ ever come from the agent's own token-authenticated batch upload call -- see
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
    `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0017_notifications.sql` as of this milestone; the audit-log and
-   notification migrations are included in that sequence, and each one builds
-   on the last, so skipping ahead will fail).
+   `0036_ueba_foundation.sql` as of this milestone -- there is no `0021`;
+   run every file that exists, in order; the audit-log, notification, phishing,
+   clipboard and UEBA migrations are all part of that sequence, and each one
+   builds on the last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
 3. In **Project Settings -> API**, note down:
@@ -128,6 +129,11 @@ a secret).
 
 `AGENT_UPDATE_SIGNING_PRIVATE_KEY` isn't a Supabase key -- it's generated
 locally, once per deployment, not per team member. See section 11 for how.
+
+Optional, server-only (`manager/server/.env`): `UEBA_SYNC_ENABLED` (default
+`false`; set `true` only after applying migration `0036`),
+`UEBA_SYNC_INTERVAL_SECONDS` (default 60) and `UEBA_BACKFILL_DAYS` (default
+30). See section 15.
 
 ## 3. Run the manager locally
 
@@ -216,6 +222,10 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   of print job detection/enforcement events and bulk-inserts them into
   `print_events`. Same buffer-locally-and-flush-periodically shape as
   `POST /api/agents/file-events` -- see "Printing control" below.
+- `GET /api/ueba/events`, `GET /api/ueba/events/:userId`,
+  `GET /api/ueba/activity/:userId` -- read-only UEBA-Lite event and activity
+  queries. `admin`/`auditor`/`super_admin` only (MFA for admin roles). See
+  section 15.
 - `GET /health` -- basic liveness check.
 
 All routes above except the agent-facing ones and `/health` require
@@ -2761,11 +2771,82 @@ before stopping the old service, which fails while it runs. Stop it first
 `install.ps1`, which re-applies the recovery settings.
 
 
+## 15. UEBA-Lite foundation (Round 1 -- data only)
+
+The first of several UEBA rounds. **Round 1 builds the data foundation and
+nothing else**: a consistent, indexed, privacy-minimal stream of per-user
+activity for later behavioural baselines. There are **no** baselines,
+z-scores, anomaly detection, risk scores, behavioural alerts or escalation
+yet -- those are Rounds 2 and 3.
+
+Full reference: `docs/ueba-foundation.md`. Test and verification record:
+`VERIFICATION-ueba-round1.md`.
+
+### How it works
+
+Existing Aegis events live in seven differently-shaped tables
+(`file_events`, `clipboard_events`, `screen_text_events`, `print_events`,
+`browser_upload_events`, `pii_scan_events`, `phishing_url_events`). A
+background sync in the manager (`manager/server/src/lib/ueba/sync.js`) reads
+new rows in bounded keyset batches, normalizes each in Node
+(`normalize.js` -- pure and deterministic, reusable by baseline code), and
+stores a compact copy in one table, `ueba_events` (migration
+`0036_ueba_foundation.sql`). The agent and the agent ingest routes are
+untouched, so no per-event work is added to the endpoint.
+
+- **User identity** is the event's own Windows account, lower-cased
+  (`domain\user`). Sources with no user (`browser_upload_events`,
+  `pii_scan_events`, `phishing_url_events`) are stored as `unresolved` and
+  excluded from per-user queries. `endpoints.logged_in_user` is never used to
+  fill gaps -- it is who is logged in *now*, not who did something earlier.
+- **Privacy**: file paths and names, document names, masked values, URLs and
+  clipboard/OCR text are never copied. Only coarse categories are kept; the
+  source row (`source` + `source_event_id`) remains the system of record.
+- **Data quality**: duplicates are impossible (unique on source + source
+  id); malformed rows are counted and logged, never silently dropped;
+  anything unusual the normalizer decides is recorded in `quality_flags`
+  (`user_unresolved`, `timestamp_missing`, `unknown_event_type`,
+  `pre_ueba`, ...).
+
+### Turning it on
+
+1. Apply `0036_ueba_foundation.sql`.
+2. Set `UEBA_SYNC_ENABLED=true` in `manager/server/.env` (off by default so a
+   deployment without the migration is unaffected) and restart the manager.
+3. Check it: `select source, rows_synced, rows_rejected, last_error from
+   ueba_sync_state;`
+
+Per run, per source, the sync reads at most 20 batches of 500 rows.
+
+### API (read-only)
+
+`GET /api/ueba/events`, `/events/:userId` and `/activity/:userId`.
+`admin`, `auditor` or `super_admin` only (admin roles also need MFA) --
+stricter than the detection-log pages because these rows describe named
+people. Time windows are capped at 90 days, pages at 500 rows, and
+pagination is keyset (`limit` + `next_cursor`). Parameters and response shapes
+are in `docs/ueba-foundation.md`.
+
+### Limitations that matter for Round 2
+
+- Three sources carry no user, so their rows cannot feed per-user baselines
+  until `user_name` is added to those tables and the agent payloads.
+- Clipboard and screen-text rows exist only for sensitive findings, and only
+  while the matching policy (`monitor_clipboard`, `detect_screen_text`) is
+  enabled -- not general clipboard or application usage.
+- No Aegis source records customer/profile access, general application usage
+  or endpoint authentication yet. The schema accepts those categories; nothing
+  fills them.
+- File events recorded by an agent older than migration `0023` have no user,
+  permanently.
+- No retention/pruning of `ueba_events` (same open follow-up as the other
+  event tables).
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events, UEBA event foundation)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -2830,3 +2911,8 @@ logging only, same as browser upload detection), and the ML-classifier
 approach an earlier unmerged branch explored (see section 13's "What was
 investigated but not reused" -- a deliberate scope decision, not a gap).
 All come later.
+
+Also explicitly out of scope for UEBA-Lite Round 1: user baselines (activity,
+application, file, clipboard, customer-profile, after-hours, daily),
+statistical deviation and z-scores, anomaly and persistent-anomaly detection,
+user risk scores, behavioural alerts and risk escalation -- all later rounds.
