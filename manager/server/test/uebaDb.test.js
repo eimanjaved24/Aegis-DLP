@@ -50,8 +50,9 @@ before(async () => {
 after(async () => { await db.close(); });
 
 describe('migration 0036', () => {
-  test('is the last migration and applies on top of the existing schema', () => {
-    assert.equal(migrationFiles().at(-1), '0036_ueba_foundation.sql');
+  test('is present and applies on top of the existing schema', () => {
+    // Later UEBA migrations (0037 baselines) build on it; it must stay in the chain.
+    assert.ok(migrationFiles().includes('0036_ueba_foundation.sql'));
   });
 
   test('creates the tables, the lookup indexes and the functions', async () => {

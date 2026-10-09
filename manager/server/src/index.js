@@ -22,9 +22,11 @@ const agentBuildsRouter = require('./routes/agentBuilds');
 const notificationSettingsRouter = require('./routes/notificationSettings');
 const auditLogsRouter = require('./routes/auditLogs');
 const uebaRouter = require('./routes/ueba');
+const uebaBaselinesRouter = require('./routes/uebaBaselines');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startUebaSync } = require('./lib/ueba/sync');
+const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -67,6 +69,7 @@ app.use('/api', agentBuildsRouter);
 app.use('/api', notificationSettingsRouter);
 app.use('/api', auditLogsRouter);
 app.use('/api', uebaRouter);
+app.use('/api', uebaBaselinesRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });
@@ -83,4 +86,5 @@ app.listen(PORT, () => {
   startOfflineSweeper();
   startNotifier();
   startUebaSync();
+  startUebaBaselineRefresh();
 });

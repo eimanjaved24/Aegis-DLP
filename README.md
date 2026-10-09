@@ -80,9 +80,9 @@ ever come from the agent's own token-authenticated batch upload call -- see
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
    `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0036_ueba_foundation.sql` as of this milestone -- there is no `0021`;
+   `0037_ueba_baselines.sql` as of this milestone -- there is no `0021`;
    run every file that exists, in order; the audit-log, notification, phishing,
-   clipboard and UEBA migrations are all part of that sequence, and each one
+   clipboard and UEBA (event foundation, baselines) migrations are all part of that sequence, and each one
    builds on the last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
@@ -133,7 +133,9 @@ locally, once per deployment, not per team member. See section 11 for how.
 Optional, server-only (`manager/server/.env`): `UEBA_SYNC_ENABLED` (default
 `false`; set `true` only after applying migration `0036`),
 `UEBA_SYNC_INTERVAL_SECONDS` (default 60) and `UEBA_BACKFILL_DAYS` (default
-30). See section 15.
+30). See section 15. UEBA baselines (section 16) add
+`UEBA_BASELINE_REFRESH_ENABLED` (default `false`; apply migration `0037`
+first) and optional tuning variables listed in `manager/server/.env.example`.
 
 ## 3. Run the manager locally
 
@@ -226,6 +228,10 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   `GET /api/ueba/activity/:userId` -- read-only UEBA-Lite event and activity
   queries. `admin`/`auditor`/`super_admin` only (MFA for admin roles). See
   section 15.
+- `POST /api/ueba/baselines/:userId`, `POST /api/ueba/baselines/:userId/recalculate`,
+  `GET /api/ueba/baselines/:userId`, `GET /api/ueba/baselines/:userId/statistics`
+  -- UEBA-Lite user baselines. Reads: `admin`/`auditor`/`super_admin`; writes:
+  `admin`/`super_admin` (MFA for admin roles). See section 16.
 - `GET /health` -- basic liveness check.
 
 All routes above except the agent-facing ones and `/health` require
@@ -2842,11 +2848,93 @@ are in `docs/ueba-foundation.md`.
 - No retention/pruning of `ueba_events` (same open follow-up as the other
   event tables).
 
+## 16. UEBA-Lite baselines (Round 2 -- normal behaviour only)
+
+Round 2 builds, per user, a statistical description of **normal** behaviour
+from the Round 1 event stream: overall activity, application usage and file
+access. It does **not** score, flag or alert on anything -- there is no z-score,
+anomaly detection, risk score or escalation yet, and the clipboard-frequency,
+customer-profile, after-hours and daily-activity baselines are not built.
+
+Full reference (rules, schema, API, the contract for the anomaly engine, known
+limitations): `docs/ueba-baselines.md`. Test and verification record:
+`VERIFICATION-ueba-round2.md`.
+
+### How it works
+
+`ueba_baseline_aggregate` (migration `0037_ueba_baselines.sql`) reads one
+user's events for a window of whole local days in a single SQL pass and
+returns, for each measured behaviour, the mean and sample standard deviation of
+its **daily count** (missing days count as 0). `service.js` applies the
+sufficiency rules and `ueba_baseline_store` saves the result atomically into
+`ueba_user_baselines` (one row per user) and `ueba_baseline_stats` (one row per
+behaviour -- the table the anomaly engine reads). A baseline with too little
+data is stored as `insufficient_data` or `inactive` with **no statistics**.
+
+### Turning it on
+
+1. Apply `0037_ueba_baselines.sql` (after `0036`) and keep `UEBA_SYNC_ENABLED=true`.
+2. Build one on demand: `POST /api/ueba/baselines/<url-encoded DOMAIN\user>`
+   as an admin (with MFA). Or set `UEBA_BASELINE_REFRESH_ENABLED=true` to let
+   the manager build and refresh baselines in the background.
+3. Check it: `select user_id, status, status_reason, sample_count from
+   ueba_user_baselines;`
+
+Defaults are deliberately conservative: a baseline is `ready` only with at
+least 50 events, 7 observed days and 5 active days in the window (30 days).
+All of this is configurable (`UEBA_BASELINE_*` in `.env.example`); the
+thresholds in force are stored on each baseline (`thresholds`). Environment
+changes need a manager restart.
+
+### OPEN DECISION (team): filter file-system noise out of the file-access baseline?
+
+**Status: not decided, not implemented.** Today the file-access baseline keeps
+**every** file event, on purpose ("outliers are history"). A real run on a
+developer machine showed what that costs:
+
+- About 40% of one user's 12,582 events had no extension, and most of the rest
+  were tool/build churn -- `.lck`, `.lock`, `.tmp`, `.pyc`, `.pdb`, `.cache`,
+  `.crdownload`, VM files (`.vmem`, `.nvram`) -- not something the person did.
+- That inflates the means and standard deviations (daily total mean 1,797,
+  standard deviation 1,379), so the numbers describe the tools, not the user.
+- 99.9% of events were in one location (`downloads`), so the location
+  breakdown carried almost no information for that user.
+
+Options for the team:
+
+| | Option | Trade-off |
+|---|---|---|
+| A | **Keep as is** (current) | Nothing hidden; statistics are noisy on developer/VM machines and a later z-score engine will see wide deviations. |
+| B | **Configurable extension ignore-list in the baseline aggregation** (suggested starting point), e.g. `UEBA_BASELINE_IGNORE_EXTENSIONS=tmp,lock,lck,pyc,pdb,cache,crdownload`. Ignored events are left out of the per-behaviour statistics but **counted** in the baseline (like `excluded_event_count` for bad timestamps), so nothing disappears silently. | Cleaner statistics. Risk: an attacker can hide behind an ignored extension -- mitigated by keeping a separate `file_access / noise:total` statistic so a surge in ignored files is still measurable. |
+| C | Filter in the Round 1 normalizer / `ueba_events` | **Not recommended**: it discards data for every later consumer and cannot be undone. |
+| D | Per-process filtering (ignore files written by build tools/IDEs) | Most accurate, but needs the agent to report the writing process, which no Aegis file event carries today. |
+
+Open questions to settle first: which extensions belong on the list and who
+owns it; whether files with no extension should be ignored or stay as
+`type:__unknown__`; whether the ignore-list applies to the activity baseline
+(`overall_activity`) as well as `file_access`; whether Teammate 2's statistical
+engine should receive the noise statistic.
+
+Where it would change: the `ev` CTE of `ueba_baseline_aggregate` in a new
+migration (do not edit `0037` after it has been applied), `config.js`
+(parse/validate the list), the `thresholds` snapshot stored on each baseline
+(so a baseline records which list it used), and `uebaBaselineDb.test.js`.
+Existing baselines would need a recalculation to pick the change up.
+
+### Other known limitations
+
+- Application usage only reflects screen-text and clipboard findings, not full
+  application use; distinct files cannot be counted (no path or hash stored).
+- No baseline history -- a recalculation overwrites the previous numbers.
+- Creating or recalculating a baseline is not written to `audit_logs`.
+
+The complete list is in `docs/ueba-baselines.md`.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events, UEBA event foundation)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events, UEBA event foundation, UEBA baselines)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
