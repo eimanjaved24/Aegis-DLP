@@ -281,7 +281,9 @@ module.exports = {
   resolveConfig,
   validateObservation,
   validateBaseline,
-  // exported for the engine/tests
+  // exported for the engine/tests and the anomaly layer
   isFiniteNumber,
+  isPlainObject,
+  isValidId,
   normalizeTime,
 };
