@@ -286,11 +286,17 @@ public class PolicyWorker : BackgroundService
         // detect_phishing_url above, so nothing here can fail. The
         // clipboard/screen pipelines read them before touching the
         // clipboard or the screen at all.
-        var clipboard = ClipboardPolicySnapshot.FromPolicies(policy.Policies);
+        // Clipboard security is configured only by its own two policies
+        // (clipboard_config); it does not depend on pii_discovery.
+        var clipboard = ClipboardPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
         _clipboardPolicyState.Apply(clipboard);
+        var clipboardSettings = clipboard.EffectiveSettings;
         _logger.LogInformation(
-            "[POLICY] monitor_clipboard = {Monitor}, block_sensitive_clipboard = {Block} (clipboard monitoring active = {Active}).",
-            clipboard.MonitorClipboardPolicy, clipboard.BlockSensitiveClipboardPolicy, clipboard.MonitoringActive);
+            "[POLICY] monitor_clipboard = {Monitor}, block_sensitive_clipboard = {Block} (clipboard monitoring active = {Active}; " +
+            "{Detectors} detector(s), min confidence {MinConfidence}, min risk {MinRisk}, block mode {Mode}, {Allowed} allowed / {Blocked} blocked app(s), enforcement {Enforcement}).",
+            clipboard.MonitorClipboardPolicy, clipboard.BlockSensitiveClipboardPolicy, clipboard.MonitoringActive,
+            clipboardSettings.Detection.EnabledDetectors.Count, clipboardSettings.Detection.MinConfidence, clipboardSettings.MinRisk,
+            clipboardSettings.BlockMode, clipboardSettings.AllowedApps.Count, clipboardSettings.BlockedApps.Count, clipboardSettings.Enforcement);
         if (clipboard.MonitoringImpliedByBlocking)
         {
             _logger.LogWarning(

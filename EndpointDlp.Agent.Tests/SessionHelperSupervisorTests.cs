@@ -148,7 +148,7 @@ public class SessionHelperSupervisorTests
         h.Sessions.Active.Add(Alice);
         h.Clipboard.Apply(new ClipboardPolicySnapshot(false, true));
         await h.Tick();
-        Assert.Equal(new HelperPolicy(true, true, false, 45), Assert.Single(h.Factory.Started).Policy);
+        Assert.Equal(new HelperPolicy(true, true, false, 45, ClipboardSecuritySettings.Default.ToHelperPastePolicy()), Assert.Single(h.Factory.Started).Policy);
     }
 
     [Fact]
@@ -165,7 +165,7 @@ public class SessionHelperSupervisorTests
         await h.Tick(); // unchanged -> not re-sent
 
         var i = Assert.Single(h.Factory.Started);
-        Assert.Equal(new[] { new HelperPolicy(true, true, true, 45) }, i.Updates);
+        Assert.Equal(new[] { new HelperPolicy(true, true, true, 45, ClipboardSecuritySettings.Default.ToHelperPastePolicy()) }, i.Updates);
     }
 
     [Fact]

@@ -1,55 +1,52 @@
 namespace EndpointDlp.Agent.Services;
 
-// A sensitive verdict for one specific clipboard content, identified by
-// the Windows clipboard sequence number (GetClipboardSequenceNumber) it was
-// scanned at. Holds nothing about the content itself -- the helper that
-// enforces it only needs to know "this sequence is sensitive".
-public sealed record ClipboardSensitivity(uint Sequence);
+// A verdict for one specific clipboard content, identified by the Windows
+// clipboard sequence number (GetClipboardSequenceNumber) it was scanned at.
+// Holds nothing about the content itself. Block: the clipboard policy blocks
+// pastes of it (subject to the destination rules); otherwise pastes of it
+// are only reported.
+public sealed record ClipboardSensitivity(uint Sequence, bool Block = true);
 
 // Hand-off between clipboard scanning (which decides whether the current
-// clipboard content is sensitive) and paste interception (which has to
-// answer "is what's about to be pasted sensitive?" synchronously, on the
-// keyboard-hook thread).
+// clipboard content is sensitive) and paste handling (which has to answer
+// "is what's about to be pasted sensitive?" synchronously, on the
+// keyboard-hook thread or the clipboard guard's render callback).
 //
-// Corrected from split/clipboard-monitoring's version, which held "the
-// last sensitive copy" with a time-based expiry: copying a card number
-// and then copying plain text left the card number pending, so pasting
-// the plain text was blocked. Here every verdict is tied to the sequence
-// number of the content it describes, and is only ever reported for that
-// same sequence number:
+// Every verdict is tied to the sequence number of the content it describes,
+// and is only ever reported for that same sequence number:
 //
 //   * ObserveChange(seq): the clipboard changed -- any verdict for an
 //     older content is dropped immediately, before the new content is
 //     even scanned.
 //   * RecordVerdict(seq, ...): accepted only if seq is still the latest
 //     observed change, so a slow scan can't resurrect a stale verdict.
-//   * TryGetActive(currentSeq): returns the verdict only if it is for
-//     currentSeq -- even if a change was never observed (a missed poll),
-//     a different sequence number can never match.
+//   * TryGetActive(currentSeq) / TryGetNow: the verdict only if it is for
+//     currentSeq -- a different sequence number can never match.
+//   * Alias(original, current): the clipboard guard re-published the SAME
+//     content (delayed rendering), which gives it a new sequence number;
+//     the verdict follows it, and reports keep naming the original
+//     sequence the service scanned.
 //
 // No time-based expiry: with the verdict tied to content, "sensitive"
 // stays true exactly as long as that content is on the clipboard.
-//
-// Not static and holds no global state: one instance per clipboard
-// session owner (a DI singleton, or one per helper process).
 public sealed class ClipboardSensitivityTracker
 {
     private readonly object _lock = new();
     private uint? _latestObserved;
-    private ClipboardSensitivity? _sensitive;
 
-    // Lock-free copy of _sensitive?.Sequence (-1: none) for the paste hook,
-    // which must never wait on a lock. Written only under _lock.
-    private long _sensitiveSequence = -1;
+    // Immutable, swapped whole, read lock-free by the paste hook.
+    private sealed record Active(uint Original, uint Current, bool Block);
+    private Active? _active;
 
     public void ObserveChange(uint sequence)
     {
         lock (_lock)
         {
             _latestObserved = sequence;
-            if (_sensitive is not null && _sensitive.Sequence != sequence)
+            var active = _active;
+            if (active is not null && active.Current != sequence && active.Original != sequence)
             {
-                SetSensitive(null);
+                Volatile.Write(ref _active, null);
             }
         }
     }
@@ -69,17 +66,47 @@ public sealed class ClipboardSensitivityTracker
             {
                 return false;
             }
-            SetSensitive(verdict);
+            Volatile.Write(ref _active, verdict is null ? null : new Active(sequence, sequence, verdict.Block));
+            return true;
+        }
+    }
+
+    // The guard re-published the content of `original` as `current`.
+    public bool Alias(uint original, uint current)
+    {
+        lock (_lock)
+        {
+            var active = _active;
+            if (active is null || active.Original != original)
+            {
+                return false;
+            }
+            _latestObserved = current;
+            Volatile.Write(ref _active, active with { Current = current });
             return true;
         }
     }
 
     public ClipboardSensitivity? TryGetActive(uint currentSequence)
     {
-        lock (_lock)
+        var active = Volatile.Read(ref _active);
+        return active is not null && active.Current == currentSequence ? new ClipboardSensitivity(active.Original, active.Block) : null;
+    }
+
+    // For the paste hook: no lock, no allocation. reportSequence is the
+    // sequence the service knows the content by.
+    public bool TryGetNow(uint currentSequence, out uint reportSequence, out bool block)
+    {
+        var active = Volatile.Read(ref _active);
+        if (active is not null && active.Current == currentSequence)
         {
-            return _sensitive is not null && _sensitive.Sequence == currentSequence ? _sensitive : null;
+            reportSequence = active.Original;
+            block = active.Block;
+            return true;
         }
+        reportSequence = 0;
+        block = false;
+        return false;
     }
 
     // Policy turned off, or the process that owns the clipboard session is
@@ -89,18 +116,11 @@ public sealed class ClipboardSensitivityTracker
         lock (_lock)
         {
             _latestObserved = null;
-            SetSensitive(null);
+            Volatile.Write(ref _active, null);
         }
     }
 
-    // For the paste hook: no lock, no allocation. True only if the verdict
-    // in force is a sensitive one for exactly currentSequence.
-    public bool IsSensitiveNow(uint currentSequence) =>
-        Volatile.Read(ref _sensitiveSequence) == currentSequence;
-
-    private void SetSensitive(ClipboardSensitivity? verdict)
-    {
-        _sensitive = verdict;
-        Volatile.Write(ref _sensitiveSequence, verdict is null ? -1 : verdict.Sequence);
-    }
+    // True only if the verdict in force is a BLOCKING one for exactly
+    // currentSequence.
+    public bool IsSensitiveNow(uint currentSequence) => TryGetNow(currentSequence, out _, out var block) && block;
 }

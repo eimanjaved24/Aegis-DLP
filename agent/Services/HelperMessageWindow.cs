@@ -18,6 +18,12 @@ namespace EndpointDlp.Agent.Services;
 // The window itself never reads the clipboard -- ClipboardSettled's
 // handler decides that.
 //
+// It is also the clipboard owner while the clipboard guard (ClipboardGuard)
+// protects sensitive content with delayed rendering: WM_RENDERFORMAT /
+// WM_RENDERALLFORMATS / WM_DESTROYCLIPBOARD and the guard's timer are
+// forwarded to ClipboardOwner, on this thread. Invoke runs guard actions
+// here too, so every clipboard-ownership operation is single-threaded.
+//
 // Never shown, never activated, no taskbar entry (WS_EX_TOOLWINDOW).
 [SupportedOSPlatform("windows")]
 public sealed class HelperMessageWindow : IDisposable
@@ -49,6 +55,33 @@ public sealed class HelperMessageWindow : IDisposable
     public event Action? ClipboardSettled;
 
     internal IntPtr Handle => _hwnd;
+
+    // Receives clipboard-owner messages (window thread). Null: none.
+    public IClipboardOwnerHandler? ClipboardOwner { get; set; }
+
+    // Runs action on the window thread and waits for it. False if the
+    // window is gone. Exceptions from action are swallowed (the pump must
+    // survive) and reported as false.
+    public bool Invoke(Action action)
+    {
+        if (_hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+        var handle = GCHandle.Alloc(action);
+        try
+        {
+            return SendMessageW(_hwnd, WM_APP_INVOKE, GCHandle.ToIntPtr(handle), IntPtr.Zero) != IntPtr.Zero;
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
+
+    // Window thread only (from Invoke or an owner callback).
+    public void ScheduleGuardTimer(TimeSpan delay) =>
+        SetTimer(_hwnd, GuardTimerId, (uint)Math.Clamp(delay.TotalMilliseconds, 10, 60_000), IntPtr.Zero);
 
     // Null (with the reason) if the window can't be created; the helper then
     // still works, it just can't announce a logoff.
@@ -170,6 +203,29 @@ public sealed class HelperMessageWindow : IDisposable
                     }
                 }
                 return IntPtr.Zero;
+            case WM_TIMER when wParam == GuardTimerId:
+                KillTimer(hwnd, GuardTimerId);
+                SafeOwner(o => o.OnGuardTimer());
+                return IntPtr.Zero;
+            case WM_RENDERFORMAT:
+                SafeOwner(o => o.OnRenderFormat((uint)wParam.ToInt64()));
+                return IntPtr.Zero;
+            case WM_RENDERALLFORMATS:
+                SafeOwner(o => o.OnRenderAllFormats());
+                return IntPtr.Zero;
+            case WM_DESTROYCLIPBOARD:
+                SafeOwner(o => o.OnDestroyClipboard());
+                return IntPtr.Zero;
+            case WM_APP_INVOKE:
+                try
+                {
+                    ((Action)GCHandle.FromIntPtr(wParam).Target!)();
+                    return new IntPtr(1);
+                }
+                catch (Exception)
+                {
+                    return IntPtr.Zero;
+                }
             case WM_CLOSE:
                 if (_listening)
                 {
@@ -191,8 +247,27 @@ public sealed class HelperMessageWindow : IDisposable
     internal const uint WM_ENDSESSION = 0x0016;
     internal const uint WM_TIMER = 0x0113;
     internal const uint WM_CLIPBOARDUPDATE = 0x031D;
+    internal const uint WM_RENDERFORMAT = 0x0305;
+    internal const uint WM_RENDERALLFORMATS = 0x0306;
+    internal const uint WM_DESTROYCLIPBOARD = 0x0307;
     private const uint WM_APP_SET_LISTENING = 0x8001;
+    private const uint WM_APP_INVOKE = 0x8002;
     private static readonly IntPtr ClipboardTimerId = new(1);
+    private static readonly IntPtr GuardTimerId = new(2);
+
+    private void SafeOwner(Action<IClipboardOwnerHandler> call)
+    {
+        var owner = ClipboardOwner;
+        if (owner is null) return;
+        try
+        {
+            call(owner);
+        }
+        catch (Exception)
+        {
+            // A guard failure must not take down the message pump.
+        }
+    }
     private const uint WS_POPUP = 0x80000000;
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
 
@@ -275,4 +350,13 @@ public sealed class HelperMessageWindow : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string? moduleName);
+}
+
+// Clipboard-owner callbacks, raised on the helper window's thread.
+public interface IClipboardOwnerHandler
+{
+    void OnRenderFormat(uint format);
+    void OnRenderAllFormats();
+    void OnDestroyClipboard();
+    void OnGuardTimer();
 }

@@ -3,6 +3,8 @@ import Modal from './Modal';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { useGroups } from '../hooks/useGroups';
 import { createPolicy, updatePolicy } from '../lib/api';
+import ClipboardSecuritySettings from './ClipboardSecuritySettings';
+import { buildClipboardConfig, clipboardFormState } from '../lib/clipboardConfig';
 
 const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
@@ -10,8 +12,8 @@ const POLICY_TYPES = [
   { value: 'block_printing', label: 'Block printing' },
   { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
   { value: 'detect_phishing_url', label: 'Detect phishing (browser URLs, optional email)' },
-  { value: 'monitor_clipboard', label: 'Monitor clipboard' },
-  { value: 'block_sensitive_clipboard', label: 'Block pasting sensitive clipboard data (best effort; also turns on clipboard monitoring)' },
+  { value: 'monitor_clipboard', label: 'Clipboard security: monitor (independent of PII discovery)' },
+  { value: 'block_sensitive_clipboard', label: 'Clipboard security: block pasting sensitive data (best effort; also monitors)' },
 ];
 
 // Types the API and database accept but the agent does not implement yet
@@ -117,6 +119,11 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [emailUrlChecks, setEmailUrlChecks] = useState(policy?.phishing_config?.email_url_checks_enabled ?? true);
   const [emailMinConfidence, setEmailMinConfidence] = useState(String(policy?.phishing_config?.email_min_confidence ?? 0));
   const [emailMinAlertRisk, setEmailMinAlertRisk] = useState(String(policy?.phishing_config?.email_min_alert_risk ?? 0));
+
+  // Clipboard security settings (migration 0037) -- their own section,
+  // not part of PII discovery.
+  const [clipboardState, setClipboardState] = useState(() => clipboardFormState(policy?.clipboard_config));
+  const isClipboardType = type === 'monitor_clipboard' || type === 'block_sensitive_clipboard';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -305,6 +312,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       };
     }
 
+    let clipboardConfig = null;
+    if (isClipboardType) {
+      const built = buildClipboardConfig(clipboardState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      clipboardConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -318,6 +335,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       excluded_group_id: excludedGroupId || null,
       discovery_config: discoveryConfig,
       phishing_config: phishingConfig,
+      clipboard_config: clipboardConfig,
     };
 
     try {
@@ -408,6 +426,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
               drives only -- see the Policies page note below.
             </p>
           </div>
+        )}
+
+        {isClipboardType && (
+          <ClipboardSecuritySettings type={type} state={clipboardState} onChange={setClipboardState} />
         )}
 
         {type === 'detect_phishing_url' && (

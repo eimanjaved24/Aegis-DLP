@@ -133,7 +133,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
             WatchClipboard: clipboard.MonitoringActive,
             InterceptPaste: clipboard.BlockingActive,
             CaptureScreenText: _screenPolicy.Enabled,
-            ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400));
+            ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400),
+            Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

@@ -284,6 +284,10 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for detect_phishing_url (migration 0035); null =
       // every phishing setting at its default.
       phishing_config: p.phishing_config ?? null,
+      // Only meaningful for monitor_clipboard / block_sensitive_clipboard
+      // (migration 0037); null = every clipboard setting at its default.
+      // Clipboard security reads nothing else -- not discovery_config.
+      clipboard_config: p.clipboard_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -1232,7 +1236,7 @@ router.post('/phishing-url-events', async (req, res) => {
 // Shared batch-ingest body for the two text-finding sources below. Same
 // shape as every other event route: authenticate, validate the whole batch
 // first (all-or-nothing), insert, return the count.
-async function ingestTextFindingBatch(req, res, { table, validate, toRow }) {
+async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempotent = false }) {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 
@@ -1255,7 +1259,12 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow }) {
   }
 
   const rows = events.map((item) => toRow(endpoint.id, item));
-  const { error } = await supabase.from(table).insert(rows);
+  // idempotent: rows carry an agent event_id (clipboard security, 0037); a
+  // re-sent batch is ignored row by row. Rows without one (older agents)
+  // never conflict and insert as before.
+  const { error } = idempotent
+    ? await supabase.from(table).upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true })
+    : await supabase.from(table).insert(rows);
   if (error) {
     console.error(`[${table}] batch insert failed:`, error.message);
     return res.status(500).json({ error: 'internal error' });
@@ -1271,11 +1280,15 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow }) {
 // this route -- masked PII values and URL hosts, never clipboard text.
 // Every row is converted to an incident + alert by
 // incidentize_clipboard_event.
+// Since 0037: clipboard-security rows (finding_kind 'clipboard'), one per
+// operation with masked findings, risk and decision, de-duplicated by
+// event_id.
 router.post('/clipboard-events', (req, res) =>
   ingestTextFindingBatch(req, res, {
     table: 'clipboard_events',
     validate: validateClipboardEventItem,
     toRow: toClipboardRow,
+    idempotent: true,
   }));
 
 // POST /api/agents/screen-text-events

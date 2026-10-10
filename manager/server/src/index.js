@@ -41,7 +41,10 @@ app.use(
     origin: allowedOrigins.length > 0 ? allowedOrigins : '*',
   })
 );
-app.use(express.json());
+// Express's 100kb default is smaller than a full agent batch (up to 1000
+// file events, each carrying paths and a hash), which rejected every upload
+// once a backlog built up. 2mb fits the largest accepted batch.
+app.use(express.json({ limit: '2mb' }));
 app.use(morgan('dev'));
 
 app.get('/health', (req, res) => res.json({ ok: true }));

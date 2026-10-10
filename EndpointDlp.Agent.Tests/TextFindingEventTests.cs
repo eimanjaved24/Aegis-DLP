@@ -32,6 +32,9 @@ public class TextFindingModelTests
         "has_checksum", "checksum_valid", "host", "match_type", "blocklist_source", "matched_brand",
         "windows_session_id", "user_name", "policy_id", "occurred_at",
         "event_type", "content_kind", "file_name", "destination_process", "destination_label",
+        // Clipboard security events (migration 0037).
+        "event_id", "text_type", "sensitivity", "primary_detector", "findings", "risk_band", "risk_reasons", "decision",
+        "decision_reason", "destination_category", "paste_method", "policy_hash", "content_meta",
     };
 
     private static readonly string[] ServerScreenTextFields =

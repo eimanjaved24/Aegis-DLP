@@ -29,6 +29,9 @@ public static class SessionHelperProtocol
     public const int MaxTextChars = 100_000;
     public const int MaxFiles = 32;
     public const int MaxPathChars = 1024;
+    public const int MaxFileNameChars = 260;
+    public const int MaxApps = 200;
+    public const int MaxAppNameChars = 64;
     public const int MaxProcessNameChars = 260;
     public const int MaxReasonChars = 256;
 
@@ -246,43 +249,112 @@ public static class ClipboardContent
 {
     public const string Text = "text";
     public const string Files = "files";
-    public const string Other = "other"; // images, custom formats -- not scanned
+    public const string Other = "other"; // images, excluded content, custom formats -- no text
 }
 
-// The clipboard changed to sequence number Sequence. Text is set for
-// Kind=text, Files (full paths, so the service can read them) for
-// Kind=files; neither for Kind=other. TextTruncated: the helper cut the
-// text at MaxTextChars.
-public sealed record ClipboardChanged(uint Sequence, string Kind, string? Text, bool TextTruncated, List<string>? Files) : HelperMessage
+// What formats were on the clipboard and what the helper could extract,
+// without any content: flags, counts and image dimensions only.
+//   TextSource: where Text came from -- unicode (CF_UNICODETEXT), ansi
+//   (CF_TEXT), html (visible text of "HTML Format", scripts/styles
+//   dropped, nothing loaded), rtf (plain text of "Rich Text Format").
+//   ExtractionStatus: ok | truncated | excluded (the source asked monitors
+//   to skip it) | empty | unsupported | failed.
+public sealed record ClipboardFormatInfo(
+    bool HasUnicodeText = false,
+    bool HasAnsiText = false,
+    bool HasHtml = false,
+    bool HasRtf = false,
+    bool HasFiles = false,
+    bool HasImage = false,
+    bool Excluded = false,
+    int FormatCount = 0,
+    string? TextSource = null,
+    int? ImageWidth = null,
+    int? ImageHeight = null,
+    int? ImageBitsPerPixel = null,
+    string? ImageFormat = null,
+    long? ImageBytes = null,
+    string ExtractionStatus = ClipboardExtractionStatus.Ok)
+{
+    public static readonly IReadOnlySet<string> TextSources = new HashSet<string>(StringComparer.Ordinal) { "unicode", "ansi", "html", "rtf" };
+    public static readonly IReadOnlySet<string> ImageFormats = new HashSet<string>(StringComparer.Ordinal) { "dib", "dibv5", "bitmap", "png" };
+
+    public string? Validate() =>
+        FormatCount is < 0 or > 1024 ? "format_count out of range"
+        : TextSource is not null && !TextSources.Contains(TextSource) ? "unknown text_source"
+        : ImageFormat is not null && !ImageFormats.Contains(ImageFormat) ? "unknown image_format"
+        : ImageWidth is < 0 or > 1_000_000 || ImageHeight is < -1_000_000 or > 1_000_000 ? "image size out of range"
+        : ImageBitsPerPixel is < 0 or > 64 ? "image bit depth out of range"
+        : ImageBytes is < 0 or > (1L << 40) ? "image byte size out of range"
+        : !ClipboardExtractionStatus.All.Contains(ExtractionStatus) ? "unknown extraction_status"
+        : null;
+}
+
+public static class ClipboardExtractionStatus
+{
+    public const string Ok = "ok";
+    public const string Truncated = "truncated";
+    public const string Excluded = "excluded";
+    public const string Empty = "empty";
+    public const string Unsupported = "unsupported";
+    public const string Failed = "failed";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal) { Ok, Truncated, Excluded, Empty, Unsupported, Failed };
+}
+
+// The clipboard changed to sequence number Sequence.
+//   Kind=text: Text is set (from the best text format available); Files
+//     may also be set when files were copied along with text.
+//   Kind=files: Files is set, no Text.
+//   Kind=other: neither (images, excluded content, custom formats).
+// Files are BASE NAMES only (never paths): clipboard security judges copied
+// files by name/extension and never opens them. Formats describes what was
+// on the clipboard (optional for compatibility). TextTruncated: the helper
+// cut the text at MaxTextChars.
+public sealed record ClipboardChanged(
+    uint Sequence, string Kind, string? Text, bool TextTruncated, List<string>? Files,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClipboardFormatInfo? Formats = null) : HelperMessage
 {
     public const string TypeName = "clipboard_changed";
     [JsonIgnore] public override string Type => TypeName;
 
-    public override string? Validate() => Kind switch
+    public override string? Validate() => Formats?.Validate() ?? (Kind switch
     {
         ClipboardContent.Text when Text is null => "text is required",
-        ClipboardContent.Text when Files is not null => "files not allowed",
-        ClipboardContent.Text => SessionHelperProtocol.CheckText(Text, SessionHelperProtocol.MaxTextChars, "text", true),
+        ClipboardContent.Text => SessionHelperProtocol.CheckText(Text, SessionHelperProtocol.MaxTextChars, "text", true) ?? CheckFiles(Files, false),
         ClipboardContent.Files when Text is not null => "text not allowed",
-        ClipboardContent.Files when Files is null || Files.Count == 0 => "files are required",
-        ClipboardContent.Files when Files.Count > SessionHelperProtocol.MaxFiles => "too many files",
-        ClipboardContent.Files when Files.Any(f => string.IsNullOrEmpty(f) || f.Length > SessionHelperProtocol.MaxPathChars || f.Contains('\0'))
-            => "invalid file path",
-        ClipboardContent.Files => null,
+        ClipboardContent.Files => CheckFiles(Files, true),
         ClipboardContent.Other when Text is not null || Files is not null => "content not allowed",
         ClipboardContent.Other => null,
         _ => "unknown kind",
-    };
+    });
+
+    private static string? CheckFiles(List<string>? files, bool required) =>
+        files is null ? (required ? "files are required" : null)
+        : files.Count == 0 ? "files are required"
+        : files.Count > SessionHelperProtocol.MaxFiles ? "too many files"
+        : files.Any(f => string.IsNullOrEmpty(f) || f.Length > SessionHelperProtocol.MaxFileNameChars || f.Contains('\0') || f.Contains('\\') || f.Contains('/') || f.Contains(':'))
+            ? "invalid file name"
+        : null;
 }
 
 // A paste keystroke/command reached the helper while clipboard sequence
 // Sequence was current. Intercepted: the helper suppressed it.
-public sealed record PasteAttempted(uint Sequence, string DestinationProcess, bool Intercepted) : HelperMessage
+//   Method: keyboard (Ctrl+V / Ctrl+Shift+V / Shift+Insert seen by the
+//   keyboard hook) or clipboard_read (an application asked the helper's
+//   clipboard guard for the guarded text -- menu/right-click paste,
+//   toolbar paste, a clipboard manager, or an app reading the clipboard).
+public sealed record PasteAttempted(
+    uint Sequence, string DestinationProcess, bool Intercepted,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Method = null) : HelperMessage
 {
     public const string TypeName = "paste_attempted";
+    public const string Keyboard = "keyboard";
+    public const string ClipboardRead = "clipboard_read";
     [JsonIgnore] public override string Type => TypeName;
     public override string? Validate() =>
         string.IsNullOrEmpty(DestinationProcess) ? "destination_process is required"
+        : Method is not null and not Keyboard and not ClipboardRead ? "unknown method"
         : SessionHelperProtocol.CheckText(DestinationProcess, SessionHelperProtocol.MaxProcessNameChars, "destination_process", true);
 }
 
@@ -321,7 +393,13 @@ public sealed record SessionEnding() : HelperMessage
 
 // The complete set of things the helper may do. Anything false must be
 // fully stopped (no clipboard reads, hook removed, no capture).
-public sealed record HelperPolicy(bool WatchClipboard, bool InterceptPaste, bool CaptureScreenText, int ScreenIntervalSeconds) : HelperMessage
+// Clipboard: WatchClipboard (monitor_clipboard or block_sensitive_clipboard)
+// and InterceptPaste (block_sensitive_clipboard). Paste carries the
+// clipboard policy's destination rules for the helper to apply at paste
+// time; absent = defaults (block everywhere, no lists, keyboard + guard).
+public sealed record HelperPolicy(
+    bool WatchClipboard, bool InterceptPaste, bool CaptureScreenText, int ScreenIntervalSeconds,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperPastePolicy? Paste = null) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;
@@ -331,14 +409,43 @@ public sealed record HelperPolicy(bool WatchClipboard, bool InterceptPaste, bool
     public override string? Validate() =>
         InterceptPaste && !WatchClipboard ? "paste interception requires clipboard watching"
         : ScreenIntervalSeconds is < 5 or > 86_400 ? "screen interval out of range"
+        : Paste?.Validate();
+}
+
+// Destination rules for sensitive pastes (see ClipboardApplications.Decide):
+// executable names only, already normalized by the service. GuardClipboard:
+// also protect plain-text content with the clipboard guard (delayed
+// rendering), which covers pastes the keyboard hook cannot see.
+public sealed record HelperPastePolicy(string BlockMode, List<string> AllowedApps, List<string> BlockedApps, bool GuardClipboard)
+{
+    public string? Validate() =>
+        BlockMode is not ClipboardBlockModes.Everywhere and not ClipboardBlockModes.ListedAppsOnly ? "unknown block_mode"
+        : AllowedApps is null || BlockedApps is null ? "app lists are required"
+        : AllowedApps.Count + BlockedApps.Count > 2 * SessionHelperProtocol.MaxApps ? "too many apps"
+        : AllowedApps.Concat(BlockedApps).Any(a => ClipboardApplications.Normalize(a) != a || a.Length > SessionHelperProtocol.MaxAppNameChars)
+            ? "invalid app name"
         : null;
+
+    // Value equality over the lists (records compare List<T> by reference),
+    // so an unchanged policy is not re-sent on every supervisor tick.
+    public bool Equals(HelperPastePolicy? other) =>
+        other is not null && BlockMode == other.BlockMode && GuardClipboard == other.GuardClipboard
+        && AllowedApps.SequenceEqual(other.AllowedApps) && BlockedApps.SequenceEqual(other.BlockedApps);
+
+    public override int GetHashCode() => HashCode.Combine(BlockMode, GuardClipboard, AllowedApps.Count, BlockedApps.Count);
 }
 
 // The service's verdict for clipboard sequence Sequence: whether that exact
 // content is sensitive. Sensitive=false clears any earlier verdict. Carries
 // nothing about the finding -- the helper only enforces the verdict, and the
 // masked finding stays in the service for the audit event.
-public sealed record ClipboardVerdict(uint Sequence, bool Sensitive) : HelperMessage
+// Sensitive: the service found something the clipboard policy reports, so
+// pastes of this sequence are reported. Block: the clipboard policy blocks
+// it (block_sensitive_clipboard on and a finding whose category is set to
+// block); the helper still applies the destination rules at paste time.
+public sealed record ClipboardVerdict(
+    uint Sequence, bool Sensitive,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Block = false) : HelperMessage
 {
     public const string TypeName = "clipboard_verdict";
     [JsonIgnore] public override string Type => TypeName;

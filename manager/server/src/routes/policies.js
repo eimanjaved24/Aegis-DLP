@@ -5,6 +5,7 @@ const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policy
 const { createAlert } = require('../lib/alerts');
 const { logAuditAction } = require('../lib/auditLog');
 const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectionTypes');
+const { validateClipboardConfig } = require('../lib/clipboardSecurity');
 
 const router = express.Router();
 
@@ -13,10 +14,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // constraint (latest restatement: migrations 0024/0025).
 const VALID_TYPES = new Set([
   'block_usb_storage', 'block_file_copy', 'block_printing', 'pii_discovery', 'detect_phishing_url',
-  // Migration 0031. None of these carry config; block_sensitive_clipboard
-  // implies clipboard monitoring on the agent.
+  // Migration 0031. block_sensitive_clipboard implies clipboard monitoring
+  // on the agent. The two clipboard types carry clipboard_config (0037).
   'monitor_clipboard', 'block_sensitive_clipboard', 'detect_screen_text',
 ]);
+const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -239,6 +241,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
+    clipboard_config: clipboardConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -323,6 +326,18 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // clipboard_config: optional, only for the two clipboard policy types.
+  // Independent of pii_discovery: nothing here looks at discovery_config.
+  if (clipboardConfig !== undefined && clipboardConfig !== null) {
+    if (type !== undefined && !CLIPBOARD_TYPES.has(type)) {
+      return 'clipboard_config can only be set on a monitor_clipboard or block_sensitive_clipboard policy';
+    }
+    const result = validateClipboardConfig(clipboardConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -372,6 +387,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
+    clipboard_config: clipboardConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -387,6 +403,9 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       // forced null for every other type, same reasoning as extensions.
       discovery_config: type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null,
       phishing_config: type === 'detect_phishing_url' ? validatePhishingConfig(phishingConfig).value : null,
+      // Only clipboard types carry the column (0037), so other policy types
+      // still insert on a database without that migration.
+      ...(CLIPBOARD_TYPES.has(type) ? { clipboard_config: validateClipboardConfig(clipboardConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -436,6 +455,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     excluded_group_id: excludedGroupId,
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
+    clipboard_config: clipboardConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -452,6 +472,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     update.extensions = type === 'block_file_copy' ? normalizeExtensions(extensions) : null;
     update.discovery_config = type === 'pii_discovery' ? validateDiscoveryConfig(discoveryConfig).value : null;
     update.phishing_config = type === 'detect_phishing_url' ? validatePhishingConfig(phishingConfig).value : null;
+    if (CLIPBOARD_TYPES.has(type)) {
+      update.clipboard_config = validateClipboardConfig(clipboardConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -461,6 +484,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     }
     if (phishingConfig !== undefined) {
       update.phishing_config = validatePhishingConfig(phishingConfig).value;
+    }
+    if (clipboardConfig !== undefined) {
+      update.clipboard_config = validateClipboardConfig(clipboardConfig).value;
     }
   }
   if (excludedGroupId !== undefined) {
@@ -648,3 +674,4 @@ module.exports = router;
 // For tests (test/fileClassification.test.js); the router is still the default export.
 module.exports.validateDiscoveryConfig = validateDiscoveryConfig;
 module.exports.validatePhishingConfig = validatePhishingConfig;
+module.exports.validatePolicyInput = validatePolicyInput;

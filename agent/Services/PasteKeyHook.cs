@@ -3,6 +3,10 @@ using System.Runtime.Versioning;
 
 namespace EndpointDlp.Agent.Services;
 
+// What the helper does with one paste attempt: Ignore (nothing sensitive on
+// the clipboard), Allow (sensitive, but allowed -- reported), Block.
+public enum PasteDecision { Ignore, Allow, Block }
+
 // Which keystrokes count as a paste. Keyboard paste only -- the only paste
 // mechanism a low-level keyboard hook can see:
 //   * Ctrl+V, and Ctrl+Shift+V (terminals, "paste as plain text")
@@ -10,7 +14,8 @@ namespace EndpointDlp.Agent.Services;
 // Not Ctrl+Alt+V: Ctrl+Alt is AltGr, which types characters on some
 // layouts. Not with the Windows key held. Context-menu/Edit-menu/toolbar
 // paste, drag-and-drop and remote-session paste produce no such keystroke
-// and are not covered.
+// and are not seen by the hook (the clipboard guard, ClipboardGuard,
+// covers menu/toolbar/app-initiated reads of plain text).
 public static class PasteKeystroke
 {
     public const uint VK_V = 0x56;
@@ -46,9 +51,8 @@ public sealed class PasteKeyHook : IDisposable
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
 
-    private readonly ClipboardSensitivityTracker _tracker;
     private readonly Func<uint> _currentSequence;
-    private readonly Action<uint, uint> _onBlocked; // (sequence, foreground pid); must not block
+    private readonly Func<uint, uint, PasteDecision> _decide; // (sequence, foreground pid); must not block
     private readonly HookProc _proc; // kept alive while installed
     private readonly ManualResetEventSlim _started = new();
     private Thread? _thread;
@@ -57,11 +61,10 @@ public sealed class PasteKeyHook : IDisposable
     private int _installError;
     private volatile bool _installed;
 
-    public PasteKeyHook(ClipboardSensitivityTracker tracker, Func<uint> currentSequence, Action<uint, uint> onBlocked)
+    public PasteKeyHook(Func<uint> currentSequence, Func<uint, uint, PasteDecision> decide)
     {
-        _tracker = tracker;
         _currentSequence = currentSequence;
-        _onBlocked = onBlocked;
+        _decide = decide;
         _proc = Callback;
     }
 
@@ -167,22 +170,21 @@ public sealed class PasteKeyHook : IDisposable
         {
             return false; // the common case: one comparison and out
         }
+        if (!PasteKeystroke.IsPaste(vk, ctrl, shift, alt, win))
+        {
+            return false;
+        }
         var sequence = _currentSequence();
         if (sequence == 0)
         {
             return false; // GetClipboardSequenceNumber failed: no basis to block
         }
-        if (!PasteKeystroke.ShouldBlock(PasteKeystroke.IsPaste(vk, ctrl, shift, alt, win), sequence, _tracker))
-        {
-            return false;
-        }
-        _onBlocked(sequence, ForegroundProcessId());
-        return true;
+        return _decide(sequence, ForegroundProcessId()) == PasteDecision.Block;
     }
 
     private static bool Down(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
-    private static uint ForegroundProcessId()
+    internal static uint ForegroundProcessId()
     {
         var window = GetForegroundWindow();
         return window == IntPtr.Zero ? 0 : GetWindowThreadProcessId(window, out var pid) == 0 ? 0 : pid;

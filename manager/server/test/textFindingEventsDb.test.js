@@ -122,6 +122,11 @@ describe('constraint lists (0024 rule: every earlier value is kept)', () => {
 
 describe('what the new tables can hold', () => {
   const RAW_CONTENT_COLUMN = /^(text|raw_\w+|content|url|full_url|ocr_text|screenshot|image|window_title|clipboard_text)$/;
+  // The only jsonb columns allowed (migration 0037), each locked to a fixed
+  // shape by a CHECK -- clipboard_findings_are_valid (masked values only),
+  // clipboard_risk_reasons_are_valid, and a size-capped object for
+  // content_meta. clipboardSecurity.test.js proves free-form JSON is refused.
+  const JSONB_ALLOWED = { clipboard_events: new Set(['findings', 'risk_reasons', 'content_meta']), screen_text_events: new Set() };
 
   for (const table of ['clipboard_events', 'screen_text_events']) {
     test(`${table} has no column that could hold raw text, a full URL or an image`, async () => {
@@ -131,7 +136,9 @@ describe('what the new tables can hold', () => {
       for (const r of rows) {
         assert.doesNotMatch(r.column_name, RAW_CONTENT_COLUMN, `${table}.${r.column_name}`);
         assert.notEqual(r.data_type, 'bytea', `${table}.${r.column_name}`);
-        assert.notEqual(r.data_type, 'jsonb', `${table}.${r.column_name}`);
+        if (r.data_type === 'jsonb') {
+          assert.ok(JSONB_ALLOWED[table].has(r.column_name), `${table}.${r.column_name}`);
+        }
       }
     });
   }

@@ -12,10 +12,14 @@ using Xunit;
 
 namespace EndpointDlp.Agent.Tests;
 
-// Phase 4: clipboard observation end to end inside the agent -- the
-// service-side scan handler (policy gates, current-main detectors, phishing
-// host checks, sequence handling, privacy), the helper-side sensors and the
-// uploader. The pipe itself is covered by SessionHelperIpcTests.
+// Clipboard security end to end inside the agent: the service-side handler
+// (policy gates, clipboard's own detectors, classification, risk, the
+// destination rules, sequence handling, privacy), the helper-side sensors
+// and the uploader. The pipe itself is covered by SessionHelperIpcTests.
+//
+// Every policy set here is built WITHOUT a pii_discovery policy unless a
+// test says otherwise: clipboard security must work with PII discovery off.
+// All values are synthetic (generated Luhn/IBAN numbers, made-up names).
 public sealed class ClipboardPipelineTests : IDisposable
 {
     private const string MonitorId = "11111111-1111-1111-1111-111111111111";
@@ -25,7 +29,15 @@ public sealed class ClipboardPipelineTests : IDisposable
     // Never allowed to appear anywhere but the helper's message.
     private const string Canary = "CANARY-7f3a91";
 
-    private static readonly string[] AllDetectors = PiiDetectionTypes.BuiltInDetectors.ToArray();
+    // Synthetic, Luhn-valid, not a published test number.
+    internal const string Card = "4532 0151 1283 0366";
+    internal const string CardDigits = "4532015112830366";
+    internal const string Cnic = "35202-8765432-1";
+    internal const string Email = "zara.synthetic@example-corp.test";
+    internal const string Phone = "+92 301 7654321";
+    // Built at run time so no token-shaped literal sits in the repository.
+    internal static readonly string GitHubToken = "gh" + "p_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2";
+
     private static readonly InteractiveSessionInfo Alice = new(2, "CORP\\alice");
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "AegisDlpClipboardTests-" + Guid.NewGuid().ToString("N"));
@@ -34,14 +46,12 @@ public sealed class ClipboardPipelineTests : IDisposable
     private readonly PhishingDetectionState _phishing = new();
     private readonly CapturingLogger _log = new();
     private readonly HashSet<string> _blocklist = new(StringComparer.OrdinalIgnoreCase);
-    private PolicyResponse? _policy;
 
     public ClipboardPipelineTests()
     {
         Directory.CreateDirectory(_dir);
         _queue = new ClipboardEventQueue(_dir);
-        _clipboard.Apply(new ClipboardPolicySnapshot(true, false));
-        _policy = Policies(monitor: true, detectors: AllDetectors);
+        UsePolicies(monitor: true);
     }
 
     public void Dispose()
@@ -53,30 +63,26 @@ public sealed class ClipboardPipelineTests : IDisposable
     // Fixtures
     // ------------------------------------------------------------------
 
-    private static PolicyResponse Policies(
-        bool monitor = false, bool block = false, string[]? detectors = null,
-        List<CustomRegexRuleConfig>? regex = null, List<CustomKeywordRuleConfig>? keywords = null, bool piiEnabled = true)
+    // Applies a policy set the way PolicyWorker does. pii: add an ENABLED
+    // pii_discovery policy too (independence tests).
+    private void UsePolicies(bool monitor = false, bool block = false, ClipboardConfig? monitorConfig = null,
+        ClipboardConfig? blockConfig = null, bool pii = false, string hash = "hash-1")
     {
         var items = new List<PolicyItem>();
-        if (monitor) items.Add(new PolicyItem(MonitorId, "monitor_clipboard", true, "2026-10-03T00:00:00Z"));
-        if (block) items.Add(new PolicyItem(BlockId, "block_sensitive_clipboard", true, "2026-10-03T00:00:00Z"));
-        if (detectors is not null || regex is not null || keywords is not null)
+        if (monitor) items.Add(new PolicyItem(MonitorId, "monitor_clipboard", true, "2026-10-03T00:00:00Z", ClipboardConfig: monitorConfig));
+        if (block) items.Add(new PolicyItem(BlockId, "block_sensitive_clipboard", true, "2026-10-03T00:00:00Z", ClipboardConfig: blockConfig));
+        if (pii)
         {
-            items.Add(new PolicyItem(PiiId, "pii_discovery", piiEnabled, "2026-10-03T00:00:00Z",
-                DiscoveryConfig: new DiscoveryConfig(
-                    new List<string> { "desktop" },
-                    (detectors ?? Array.Empty<string>()).ToList(),
-                    regex ?? new(),
-                    keywords ?? new(),
-                    "on_change")));
+            items.Add(new PolicyItem(PiiId, "pii_discovery", true, "2026-10-03T00:00:00Z",
+                DiscoveryConfig: new DiscoveryConfig(new List<string> { "desktop" }, new List<string> { "iban" }, new(), new(), "on_change")));
         }
-        return new PolicyResponse(items, "hash-" + Guid.NewGuid().ToString("N"), 60);
+        _clipboard.Apply(ClipboardPolicySnapshot.FromPolicies(items, hash));
     }
 
     private DateTimeOffset _clock = new(2026, 10, 3, 12, 0, 0, TimeSpan.Zero);
 
     private ClipboardScanHandler Handler() =>
-        new(_clipboard, _phishing, h => _blocklist.Contains(h), () => _policy, _queue, _log, () => _clock);
+        new(_clipboard, _phishing, h => _blocklist.Contains(h), _queue, _log, () => _clock);
 
     internal sealed class RecordingChannel : ISessionHelperChannel
     {
@@ -99,7 +105,8 @@ public sealed class ClipboardPipelineTests : IDisposable
             Lines.Enqueue(formatter(state, exception) + (exception is null ? "" : " | " + exception));
     }
 
-    private static ClipboardChanged Text(uint seq, string text) => new(seq, ClipboardContent.Text, text, false, null);
+    private static ClipboardChanged Text(uint seq, string text) =>
+        new(seq, ClipboardContent.Text, text, false, null, new ClipboardFormatInfo(HasUnicodeText: true, FormatCount: 3, TextSource: "unicode"));
 
     private async Task<(List<ClipboardEventItem> Events, ClipboardVerdict? Verdict)> Scan(ClipboardChanged change, ClipboardScanHandler? handler = null)
     {
@@ -114,155 +121,291 @@ public sealed class ClipboardPipelineTests : IDisposable
         ? Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(_dir, ClipboardEventQueue.FileName)))
         : "";
 
+    private List<ClipboardEventItem> PasteEvents() =>
+        _queue.PeekBatch(10_000).Where(e => e.EventType != ClipboardEventType.Copy).ToList();
+
+    private static Task Paste(ClipboardScanHandler handler, uint seq, string exe, bool intercepted, string method = PasteAttempted.Keyboard) =>
+        handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(seq, exe, intercepted, method), default);
+
+    // ------------------------------------------------------------------
+    // Independence from PII discovery
+    // ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("card_number", "Card on file: " + Card, CardDigits)]
+    [InlineData("national_id", "CNIC: " + Cnic, "8765432")]
+    [InlineData("email", "Reach me at " + Email, "zara.synthetic")]
+    [InlineData("phone", "Mobile " + Phone, "7654321")]
+    public async Task PiiDiscoveryOff_MonitoringOn_BlockingOff_DetectsAndLogs(string detector, string text, string raw)
+    {
+        UsePolicies(monitor: true); // no pii_discovery policy at all
+
+        var (events, verdict) = await Scan(Text(5, text));
+
+        var e = Assert.Single(events);
+        Assert.Equal((ClipboardEventType.Copy, TextFindingKind.Clipboard, detector, ClipboardDecisions.Logged),
+            (e.EventType, e.FindingKind, e.PrimaryDetector, e.Decision));
+        var json = JsonSerializer.Serialize(e);
+        Assert.DoesNotContain(raw, json);
+        Assert.DoesNotContain(raw, json.Replace(" ", "").Replace("-", ""));
+        Assert.Equal((2, "CORP\\alice", MonitorId), (e.WindowsSessionId, e.UserName, e.PolicyId));
+        Assert.True(verdict!.Sensitive);
+        Assert.False(verdict.Block); // blocking is off
+    }
+
+    [Fact]
+    public async Task PiiDiscoveryOff_MonitoringOn_BlockingOn_BlocksThePaste()
+    {
+        UsePolicies(monitor: true, block: true);
+        var handler = Handler();
+
+        var (copies, verdict) = await Scan(Text(10, "Card " + Card), handler);
+        Assert.True(verdict!.Block);
+        Assert.Equal("card_number", Assert.Single(copies).PrimaryDetector);
+
+        await Paste(handler, 10, "chrome.exe", intercepted: true);
+
+        var e = Assert.Single(PasteEvents());
+        Assert.Equal((ClipboardEventType.PasteBlocked, ClipboardDecisions.Blocked, "default_block", "chrome.exe", "browser"),
+            (e.EventType, e.Decision, e.DecisionReason, e.DestinationProcess, e.DestinationCategory));
+        Assert.Equal(BlockId, e.PolicyId);
+        Assert.DoesNotContain(CardDigits, JsonSerializer.Serialize(e));
+    }
+
+    [Fact]
+    public async Task PiiDiscoveryPolicy_DoesNotChangeClipboardDetection()
+    {
+        // pii_discovery on with ONLY the iban detector: clipboard still finds
+        // the card, the CNIC and the email -- its own detector set applies.
+        UsePolicies(monitor: true, pii: true);
+        var (events, _) = await Scan(Text(1, $"Card {Card}; CNIC {Cnic}; {Email}"));
+        var detectors = Assert.Single(events).Findings!.Select(f => f.Detector).OrderBy(d => d).ToArray();
+        Assert.Equal(new[] { "card_number", "email", "national_id" }, detectors);
+    }
+
+    [Fact]
+    public async Task ClipboardOff_PiiDiscoveryOn_NothingIsScanned()
+    {
+        UsePolicies(pii: true);
+        var (events, verdict) = await Scan(Text(1, "Card " + Card));
+        Assert.Empty(events);
+        Assert.Null(verdict);
+    }
+
     // ------------------------------------------------------------------
     // Ordinary content
     // ------------------------------------------------------------------
 
-    [Fact]
-    public async Task OrdinaryText_NoEvents_NotSensitive()
+    [Theory]
+    [InlineData("Lunch at 1? The report is on the shared drive.")]
+    [InlineData("Order 1234567812345678 shipped")] // 16 digits, not Luhn-valid, no card context
+    [InlineData("var password = getPassword();\nif (password == null) return;")]
+    [InlineData("See https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard")]
+    public async Task OrdinaryText_NoEvents_NotSensitive(string text)
     {
-        var (events, verdict) = await Scan(Text(1, "Lunch at 1? The report is on the shared drive."));
+        var (events, verdict) = await Scan(Text(1, text));
         Assert.Empty(events);
         Assert.Equal(new ClipboardVerdict(1, false), verdict);
     }
 
     [Fact]
-    public async Task NonTextContent_IsNotScanned()
+    public async Task ImageContent_IsIgnoredByDefault_AndNeverRead()
     {
-        var (events, verdict) = await Scan(new ClipboardChanged(1, ClipboardContent.Other, null, false, null));
-        Assert.Empty(events);
-        Assert.False(verdict!.Sensitive);
-    }
-
-    // ------------------------------------------------------------------
-    // PII -- the current-main detector, the policy's own settings
-    // ------------------------------------------------------------------
-
-    [Theory]
-    [InlineData("card_number", "Card on file: 4111 1111 1111 1111", "4111 1111 1111 1111")]
-    [InlineData("iban", "Beneficiary IBAN: GB29NWBK60161331926819", "GB29NWBK60161331926819")]
-    [InlineData("national_id", "CNIC: 42101-1234567-1", "42101-1234567-1")]
-    [InlineData("phone", "Contact: +923001234567", "+923001234567")]
-    [InlineData("passport_number", "Passport no. AB1234567 issued 2022.", "AB1234567")]
-    [InlineData("email", "Email: ayesha.khan@contoso-corp.com", "ayesha.khan@contoso-corp.com")]
-    [InlineData("bank_account", "Bank account no: 0012 3456 7890", "0012 3456 7890")]
-    [InlineData("customer_id", "Customer ID: CUST-48213", "CUST-48213")]
-    [InlineData("order_id", "Order ID: ORD-2026-00123", "ORD-2026-00123")]
-    [InlineData("address", "Address: House 12, Street 4, F-8, Islamabad", "House 12, Street 4")]
-    [InlineData("date_of_birth", "Date of Birth: 14 August 1991", "14 August")]
-    public async Task EachDetector_ProducesOneMaskedCopyEvent(string detector, string text, string raw)
-    {
-        _policy = Policies(monitor: true, detectors: new[] { detector });
-
-        var (events, verdict) = await Scan(Text(5, text));
-
-        var e = Assert.Single(events);
-        Assert.Equal((ClipboardEventType.Copy, ClipboardContentKind.Text, TextFindingKind.Pii, detector),
-            (e.EventType, e.ContentKind, e.FindingKind, e.DetectionType));
-        Assert.NotNull(e.MaskedValue);
-        Assert.DoesNotContain(raw, e.MaskedValue);
-        Assert.DoesNotContain(raw, JsonSerializer.Serialize(e));
-        Assert.Null(e.Host);
-        Assert.Equal((2, "CORP\\alice", MonitorId), (e.WindowsSessionId, e.UserName, e.PolicyId));
-
-        Assert.Equal(new ClipboardVerdict(5, true), verdict); // nothing about the finding
-    }
-
-    [Fact]
-    public async Task OnlyTheDetectorsThePolicyEnables_Run()
-    {
-        _policy = Policies(monitor: true, detectors: new[] { "iban" });
-        var (events, _) = await Scan(Text(1, "Card 4111 1111 1111 1111, IBAN GB29NWBK60161331926819"));
-        Assert.Equal(new[] { "iban" }, events.Select(e => e.DetectionType));
-    }
-
-    [Fact]
-    public async Task CustomRules_FromThePolicy_AreApplied()
-    {
-        _policy = Policies(monitor: true, detectors: Array.Empty<string>(),
-            regex: new() { new("Employee ID", @"\bEMP-\d{6}\b") },
-            keywords: new() { new("Project codename", new List<string> { "Falcon" }) });
-
-        var (events, verdict) = await Scan(Text(1, "Badge EMP-123456 for Project Falcon."));
-
-        Assert.Equal(new[] { ("custom_keyword", "Project codename"), ("custom_regex", "Employee ID") },
-            events.Select(e => (e.DetectionType!, e.RuleName!)).OrderBy(x => x.Item1));
-        Assert.DoesNotContain("EMP-123456", JsonSerializer.Serialize(events));
-        Assert.True(verdict!.Sensitive);
-    }
-
-    [Fact]
-    public async Task NoPiiDiscoveryPolicy_NoPiiDetectorRuns()
-    {
-        _policy = Policies(monitor: true);
-        var (events, verdict) = await Scan(Text(1, "Card on file: 4111 1111 1111 1111"));
+        var image = new ClipboardChanged(1, ClipboardContent.Other, null, false, null,
+            new ClipboardFormatInfo(HasImage: true, FormatCount: 2, ImageFormat: "dibv5", ImageWidth: 800, ImageHeight: 600, ImageBitsPerPixel: 32, ImageBytes: 1_920_124));
+        var (events, verdict) = await Scan(image);
         Assert.Empty(events);
         Assert.False(verdict!.Sensitive);
     }
 
     [Fact]
-    public async Task DisabledPiiDiscoveryPolicy_NoPiiDetectorRuns()
+    public async Task ImageContent_LoggedWhenThePolicySaysSo_MetadataOnly()
     {
-        _policy = Policies(monitor: true, detectors: AllDetectors, piiEnabled: false);
-        var (events, _) = await Scan(Text(1, "Card on file: 4111 1111 1111 1111"));
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(Handling: new() { ["images"] = "log" }));
+        var image = new ClipboardChanged(1, ClipboardContent.Other, null, false, null,
+            new ClipboardFormatInfo(HasImage: true, FormatCount: 2, ImageFormat: "png", ImageWidth: 800, ImageHeight: 600, ImageBytes: 1000));
+        var e = Assert.Single((await Scan(image)).Events);
+        Assert.Equal((ClipboardContentKinds.Image, "image", ClipboardSensitivityLevels.Internal), (e.ContentKind, e.PrimaryDetector, e.Sensitivity));
+        Assert.Equal((800, 600, "png"), (e.ContentMeta!.ImageWidth, e.ContentMeta.ImageHeight, e.ContentMeta.ImageFormat));
+    }
+
+    [Fact]
+    public async Task ExcludedContent_IsNeverScanned()
+    {
+        var excluded = new ClipboardChanged(1, ClipboardContent.Other, null, false, null,
+            new ClipboardFormatInfo(Excluded: true, ExtractionStatus: ClipboardExtractionStatus.Excluded));
+        var (events, verdict) = await Scan(excluded);
         Assert.Empty(events);
+        Assert.False(verdict!.Sensitive);
     }
 
+    // ------------------------------------------------------------------
+    // Detection categories and the event shape
+    // ------------------------------------------------------------------
+
     [Fact]
-    public async Task BulkMatches_CollapseIntoOneEvent()
+    public async Task Secret_IsRestricted_WithMaskedEvidence_AndAnExplainedRisk()
     {
-        var cards = string.Join("\n", Enumerable.Range(0, 12).Select(_ => "Card 4111 1111 1111 1111"));
-        var (events, _) = await Scan(Text(1, cards));
+        var (events, _) = await Scan(Text(1, "export GITHUB_TOKEN=" + GitHubToken));
+
         var e = Assert.Single(events);
-        Assert.Contains("+11 more instances of card_number in this clipboard content", e.MaskedValue);
+        Assert.Equal((ClipboardDetectors.ApiKey, ClipboardSensitivityLevels.Restricted, ClipboardTextTypes.ApiKey),
+            (e.PrimaryDetector, e.Sensitivity, e.TextType));
+        var finding = Assert.Single(e.Findings!);
+        Assert.StartsWith("ghp_****", finding.MaskedValue);
+        Assert.DoesNotContain(GitHubToken, JsonSerializer.Serialize(e));
+        Assert.DoesNotContain(GitHubToken[4..12], JsonSerializer.Serialize(e));
+        Assert.True(e.RiskScore >= 50);
+        Assert.Equal(ClipboardRiskScorer.BandOf(e.RiskScore!.Value), e.RiskBand);
+        Assert.Contains(e.RiskReasons!, r => r.Code == "content:api_key");
+        Assert.Equal(e.RiskScore, Math.Clamp(e.RiskReasons!.Sum(r => r.Points), 0, 100));
+    }
+
+    [Fact]
+    public async Task Event_HasAUniqueId_PolicyHash_AndContentMetadata()
+    {
+        UsePolicies(monitor: true, hash: "resolved-hash-abc");
+        var handler = Handler();
+        var a = Assert.Single((await Scan(Text(1, "Card " + Card), handler)).Events);
+        var b = Assert.Single((await Scan(Text(2, "Card " + Card), handler)).Events);
+
+        Assert.True(Guid.TryParse(a.EventId, out _));
+        Assert.NotEqual(a.EventId, b.EventId);
+        Assert.Equal("resolved-hash-abc", a.PolicyHash);
+        Assert.Equal(("Card ".Length + Card.Length, "unicode", "ok"), (a.ContentMeta!.SizeChars, a.ContentMeta.TextSource, a.ContentMeta.ExtractionStatus));
+    }
+
+    [Fact]
+    public async Task CopiedFiles_AreJudgedByNameOnly_AndNamesAreOmittedByDefault()
+    {
+        var change = new ClipboardChanged(1, ClipboardContent.Files, null, false, new List<string> { "id_rsa", "notes.txt", "prod-backup.sql" },
+            new ClipboardFormatInfo(HasFiles: true, FormatCount: 4));
+        var e = Assert.Single((await Scan(change)).Events);
+        Assert.Equal((ClipboardContentKinds.Files, ClipboardDetectors.SensitiveFile), (e.ContentKind, e.PrimaryDetector));
+        Assert.Equal(3, e.ContentMeta!.FileCount);
+        Assert.Equal(new[] { "(none)", "sql", "txt" }, e.ContentMeta.FileExtensions);
+        Assert.Null(e.ContentMeta.FileNames);
+        Assert.DoesNotContain("prod-backup", JsonSerializer.Serialize(e));
+    }
+
+    [Fact]
+    public async Task CopiedFiles_NamesIncluded_OnlyWhenThePolicyAllows()
+    {
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(IncludeFileNames: true));
+        var change = new ClipboardChanged(1, ClipboardContent.Files, null, false, new List<string> { "vault.kdbx" }, new ClipboardFormatInfo(HasFiles: true));
+        var e = Assert.Single((await Scan(change)).Events);
+        Assert.Equal(new[] { "vault.kdbx" }, e.ContentMeta!.FileNames);
+    }
+
+    [Fact]
+    public async Task HtmlCopy_IsClassifiedAsHtml()
+    {
+        var change = new ClipboardChanged(1, ClipboardContent.Text, "IBAN GB02NWBK60161331926820", false, null,
+            new ClipboardFormatInfo(HasHtml: true, FormatCount: 5, TextSource: "html"));
+        var e = Assert.Single((await Scan(change)).Events);
+        Assert.Equal((ClipboardContentKinds.Html, ClipboardDetectors.Iban, ClipboardTextTypes.Iban), (e.ContentKind, e.PrimaryDetector, e.TextType));
     }
 
     // ------------------------------------------------------------------
-    // Phishing -- detect_phishing_url, shared feed + typosquat heuristic
+    // Suspicious URLs: the shared analyzer, through clipboard's own detector
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task KnownBadUrl_IsReportedByHostOnly()
+    public async Task KnownBadUrl_IsReportedByHostOnly_EvenWithPhishingPolicyOff()
     {
-        _phishing.Enabled = true;
+        _phishing.Enabled = false; // clipboard's suspicious_url detector does not need detect_phishing_url
         _blocklist.Add("malware.example.net");
 
         var (events, verdict) = await Scan(Text(1, "open https://malware.example.net/payload?token=s3cr3t-" + Canary));
 
         var e = Assert.Single(events);
-        Assert.Equal((TextFindingKind.PhishingUrl, "malware.example.net", PhishingUrlMatchType.Blocklist, PhishingBlocklistFeed.SourceName),
-            (e.FindingKind, e.Host, e.MatchType, e.BlocklistSource));
-        Assert.Null(e.MaskedValue);
+        var finding = Assert.Single(e.Findings!);
+        Assert.Equal((ClipboardDetectors.SuspiciousUrl, "malware.example.net/****"), (finding.Detector, finding.MaskedValue));
         var json = JsonSerializer.Serialize(e);
         Assert.DoesNotContain("payload", json);
         Assert.DoesNotContain(Canary, json);
-        Assert.False(verdict!.Sensitive); // a URL alone doesn't make a paste sensitive
+        Assert.True(verdict!.Sensitive);
+        Assert.False(verdict.Block); // URLs are logged, not blocked, by default
     }
 
     [Fact]
-    public async Task TyposquatUrl_IsReported()
+    public async Task UrlDetector_CanBeSwitchedOff()
     {
-        _phishing.Enabled = true;
-        var (events, _) = await Scan(Text(1, "Please log in at https://paypa1.com/login"));
-        var e = Assert.Single(events);
-        Assert.Equal((PhishingUrlMatchType.Typosquat, "paypa1.com", "paypal.com"), (e.MatchType!.Value, e.Host, e.MatchedBrand));
-    }
-
-    [Fact]
-    public async Task PhishingPolicyOff_NoUrlChecks()
-    {
-        _phishing.Enabled = false;
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(Handling: new() { ["urls"] = "ignore" }));
         _blocklist.Add("malware.example.net");
-        var (events, _) = await Scan(Text(1, "https://malware.example.net/ and https://paypa1.com/"));
-        Assert.Empty(events);
+        Assert.Empty((await Scan(Text(1, "https://malware.example.net/"))).Events);
+    }
+
+    // ------------------------------------------------------------------
+    // Clipboard policy settings
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public async Task OnlyTheDetectorsThePolicyEnables_Run()
+    {
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(Detectors: new() { "iban" }));
+        var e = Assert.Single((await Scan(Text(1, $"Card {Card}, IBAN GB02NWBK60161331926820"))).Events);
+        Assert.Equal(new[] { "iban" }, e.Findings!.Select(f => f.Detector));
     }
 
     [Fact]
-    public async Task PiiAndUrl_InOneCopy_AreSeparateEvents()
+    public async Task MinConfidence_DropsWeakFindings()
     {
-        _phishing.Enabled = true;
-        var (events, _) = await Scan(Text(1, "Card 4111 1111 1111 1111 -> https://paypa1.com/pay"));
-        Assert.Equal(new[] { TextFindingKind.Pii, TextFindingKind.PhishingUrl }, events.Select(e => e.FindingKind));
+        // An email address alone is 0.6 confidence.
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(MinConfidence: 0.7));
+        Assert.Empty((await Scan(Text(1, "Reach me at " + Email))).Events);
+    }
+
+    [Fact]
+    public async Task MinRisk_DropsLowRiskEvents()
+    {
+        UsePolicies(monitor: true, monitorConfig: new ClipboardConfig(MinRisk: 40));
+        var (events, verdict) = await Scan(Text(1, "Reach me at " + Email)); // risk ~12
+        Assert.Empty(events);
+        Assert.False(verdict!.Sensitive);
+        Assert.Single((await Scan(Text(2, "Card " + Card))).Events);
+    }
+
+    [Fact]
+    public async Task HandlingLog_ReportsButDoesNotBlock()
+    {
+        UsePolicies(monitor: true, block: true, monitorConfig: new ClipboardConfig(Handling: new() { ["financial"] = "log" }));
+        var (_, verdict) = await Scan(Text(1, "Card " + Card));
+        Assert.True(verdict!.Sensitive);
+        Assert.False(verdict.Block);
+    }
+
+    [Fact]
+    public async Task IdentityData_IsLoggedNotBlocked_ByDefault()
+    {
+        UsePolicies(monitor: true, block: true);
+        var (_, verdict) = await Scan(Text(1, "Reach me at " + Email));
+        Assert.True(verdict!.Sensitive);
+        Assert.False(verdict.Block);
+    }
+
+    [Fact]
+    public void Settings_FromTheTwoPolicies_DetectionFromMonitor_DestinationRulesFromBlock()
+    {
+        var s = ClipboardSecuritySettings.From(
+            new ClipboardConfig(Detectors: new() { "card_number" }, MinConfidence: 0.8, BlockedApps: new() { "ignored.exe" }),
+            new ClipboardConfig(PasteBlockMode: "listed_apps_only", BlockedApps: new() { "Slack.exe", "C:\\Tools\\PuTTY.EXE" }, AllowedApps: new() { "code" }));
+        Assert.Equal(new[] { "card_number" }, s.Detection.EnabledDetectors);
+        Assert.Equal(0.8, s.Detection.MinConfidence);
+        Assert.Equal(ClipboardBlockModes.ListedAppsOnly, s.BlockMode);
+        Assert.Equal(new[] { "putty.exe", "slack.exe" }, s.BlockedApps);
+        Assert.Equal(new[] { "code.exe" }, s.AllowedApps);
+        Assert.Equal(ClipboardEnforcement.KeyboardAndClipboard, s.Enforcement);
+    }
+
+    [Fact]
+    public void Settings_Equality_IsByValue()
+    {
+        var a = ClipboardSecuritySettings.From(new ClipboardConfig(BlockedApps: new() { "slack.exe" }), null);
+        var b = ClipboardSecuritySettings.From(new ClipboardConfig(BlockedApps: new() { "SLACK.EXE" }), null);
+        var c = ClipboardSecuritySettings.From(new ClipboardConfig(BlockedApps: new() { "teams.exe" }), null);
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, c);
     }
 
     // ------------------------------------------------------------------
@@ -273,75 +416,127 @@ public sealed class ClipboardPipelineTests : IDisposable
     public async Task MonitoringOff_DroppedUnscanned_NoVerdict()
     {
         _clipboard.Apply(ClipboardPolicySnapshot.Off);
-        _phishing.Enabled = true;
-        var (events, verdict) = await Scan(Text(1, "Card 4111 1111 1111 1111 https://paypa1.com"));
+        var (events, verdict) = await Scan(Text(1, "Card " + Card));
         Assert.Empty(events);
         Assert.Null(verdict);
     }
 
     [Fact]
-    public async Task BlockingAlone_ImpliesMonitoring_AndIsTheEventsPolicy()
+    public async Task BlockingAlone_ImpliesMonitoring_AndAttributesCopiesToIt()
     {
-        _clipboard.Apply(new ClipboardPolicySnapshot(false, true));
-        _policy = Policies(block: true, detectors: AllDetectors);
-
-        var (events, verdict) = await Scan(Text(1, "Card 4111 1111 1111 1111"));
-
+        UsePolicies(block: true);
+        var (events, verdict) = await Scan(Text(1, "Card " + Card));
         var e = Assert.Single(events);
-        Assert.Equal(ClipboardEventType.Copy, e.EventType); // observation only -- nothing is blocked in this build
+        Assert.Equal(ClipboardEventType.Copy, e.EventType);
         Assert.Equal(BlockId, e.PolicyId);
-        Assert.True(verdict!.Sensitive);
+        Assert.True(verdict!.Block);
     }
 
     [Fact]
     public async Task ScreenReports_AreNotAcceptedInThisBuild()
     {
         var handler = Handler();
-        await handler.OnScreenTextAsync(Alice, new ScreenTextCaptured("Card 4111 1111 1111 1111", false, "x.exe"), default);
+        await handler.OnScreenTextAsync(Alice, new ScreenTextCaptured("Card " + Card, false, "x.exe"), default);
         Assert.Equal(0, _queue.Count());
     }
 
     // ------------------------------------------------------------------
-    // Blocked pastes: validated against the service's own record
+    // Pastes: allowed and blocked, validated against the service's record
     // ------------------------------------------------------------------
 
-    private void BlockingOn()
-    {
-        _clipboard.Apply(new ClipboardPolicySnapshot(true, true));
-        _policy = Policies(monitor: true, block: true, detectors: AllDetectors);
-    }
-
-    private List<ClipboardEventItem> PasteEvents() =>
-        _queue.PeekBatch(10_000).Where(e => e.EventType != ClipboardEventType.Copy).ToList();
+    private void BlockingOn(ClipboardConfig? blockConfig = null) => UsePolicies(monitor: true, block: true, blockConfig: blockConfig);
 
     [Fact]
-    public async Task BlockedPaste_OfTheServicesSensitiveSequence_BecomesAPasteBlockedEvent()
+    public async Task BlockingOff_SensitivePaste_IsAllowedAndLogged()
+    {
+        var handler = Handler(); // monitor_clipboard only
+        await Scan(Text(10, "Card " + Card), handler);
+
+        await Paste(handler, 10, "notepad.exe", intercepted: false);
+
+        var e = Assert.Single(PasteEvents());
+        Assert.Equal((ClipboardEventType.Paste, ClipboardDecisions.Allowed, "blocking_off", PasteAttempted.Keyboard),
+            (e.EventType, e.Decision, e.DecisionReason, e.PasteMethod));
+        Assert.Equal(MonitorId, e.PolicyId);
+    }
+
+    [Fact]
+    public async Task BlockedReport_WhileOnlyMonitoring_IsDropped()
+    {
+        var handler = Handler();
+        await Scan(Text(10, "Card " + Card), handler);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
+        Assert.Empty(PasteEvents());
+    }
+
+    [Fact]
+    public async Task BlockedPaste_CarriesTheServicesOwnFindings_AndNoRawContent()
     {
         BlockingOn();
         var handler = Handler();
-        var (copies, _) = await Scan(Text(10, Canary + " Card 4111 1111 1111 1111"), handler);
+        var (copies, _) = await Scan(Text(10, Canary + " Card " + Card), handler);
 
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
 
         var e = Assert.Single(PasteEvents());
-        Assert.Equal((ClipboardEventType.PasteBlocked, TextFindingKind.Pii, "card_number", "notepad.exe"),
-            (e.EventType, e.FindingKind, e.DetectionType, e.DestinationProcess));
-        Assert.Equal(copies.Single().MaskedValue, e.MaskedValue); // the service's own finding
+        Assert.Equal(copies.Single().Findings!.Select(f => f.MaskedValue), e.Findings!.Select(f => f.MaskedValue));
         Assert.Equal((2, "CORP\\alice", BlockId), (e.WindowsSessionId, e.UserName, e.PolicyId));
-        Assert.Null(e.DestinationLabel);
+        Assert.True(e.RiskScore > copies.Single().RiskScore); // a blocked paste adds operation risk
         var json = JsonSerializer.Serialize(e);
         Assert.DoesNotContain(Canary, json);
-        Assert.DoesNotContain("4111 1111 1111 1111", json);
+        Assert.DoesNotContain(CardDigits, json);
         Assert.DoesNotContain(Canary, string.Join("\n", _log.Lines));
     }
 
     [Fact]
-    public async Task PasteReport_WhileOnlyMonitoring_IsDropped()
+    public async Task BlockedApp_TakesPrecedence_OverAllowedApp()
     {
-        var handler = Handler(); // monitor_clipboard only
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
-        Assert.Empty(PasteEvents());
+        BlockingOn(new ClipboardConfig(BlockedApps: new() { "slack.exe" }, AllowedApps: new() { "slack.exe", "code.exe" }));
+        var handler = Handler();
+        await Scan(Text(10, "Card " + Card), handler);
+
+        await Paste(handler, 10, "slack.exe", intercepted: true);
+        await Paste(handler, 10, "code.exe", intercepted: false);
+
+        var events = PasteEvents();
+        Assert.Equal(new[] { ("paste_blocked", "blocked_app"), ("paste", "allowed_app") },
+            events.Select(e => (e.EventType, e.DecisionReason!)));
+        Assert.Contains(events[0].RiskReasons!, r => r.Code == "destination:blocked_app");
+        Assert.Contains(events[1].RiskReasons!, r => r.Code == "destination:allowed_app");
+    }
+
+    [Fact]
+    public async Task ListedAppsOnlyMode_AllowsUnlistedDestinations()
+    {
+        BlockingOn(new ClipboardConfig(PasteBlockMode: "listed_apps_only", BlockedApps: new() { "chrome.exe" }));
+        var handler = Handler();
+        await Scan(Text(10, "Card " + Card), handler);
+
+        await Paste(handler, 10, "notepad.exe", intercepted: false);
+        Assert.Equal("default_allow", Assert.Single(PasteEvents()).DecisionReason);
+    }
+
+    [Fact]
+    public async Task HandlingLog_PasteIsAllowed_WithReason()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Reach me at " + Email), handler); // identity: logged by default
+
+        await Paste(handler, 10, "chrome.exe", intercepted: false);
+        Assert.Equal("handling_log", Assert.Single(PasteEvents()).DecisionReason);
+    }
+
+    [Fact]
+    public async Task ClipboardReadPaste_IsRecordedWithItsMethod()
+    {
+        BlockingOn();
+        var handler = Handler();
+        await Scan(Text(10, "Card " + Card), handler);
+
+        await Paste(handler, 10, "winword.exe", intercepted: true, PasteAttempted.ClipboardRead);
+        var e = Assert.Single(PasteEvents());
+        Assert.Equal((PasteAttempted.ClipboardRead, "office"), (e.PasteMethod, e.DestinationCategory));
     }
 
     [Fact]
@@ -351,8 +546,9 @@ public sealed class ClipboardPipelineTests : IDisposable
         var handler = Handler();
         await Scan(Text(10, "nothing sensitive here"), handler);
 
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default); // not sensitive
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(99, "notepad.exe", true), default); // never seen
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
+        await Paste(handler, 99, "notepad.exe", intercepted: true); // never seen
+        await Paste(handler, 10, "notepad.exe", intercepted: false);
         Assert.Empty(PasteEvents());
     }
 
@@ -361,11 +557,11 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
         await Scan(Text(11, "plain text"), handler); // replaced
 
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(11, "notepad.exe", true), default);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
+        await Paste(handler, 11, "notepad.exe", intercepted: true);
         Assert.Empty(PasteEvents());
     }
 
@@ -374,19 +570,9 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
         await handler.OnPasteAttemptedAsync(new InteractiveSessionInfo(3, "CORP\\bob"), new PasteAttempted(10, "notepad.exe", true), default);
-        Assert.Empty(PasteEvents());
-    }
-
-    [Fact]
-    public async Task PasteReport_NotIntercepted_IsDropped()
-    {
-        BlockingOn();
-        var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", false), default);
         Assert.Empty(PasteEvents());
     }
 
@@ -395,40 +581,40 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
-        _clipboard.Apply(new ClipboardPolicySnapshot(true, false));
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        UsePolicies(monitor: true);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Empty(PasteEvents());
     }
 
-    // The trust gap: a finding from an earlier blocking period must never
-    // back a report after blocking was switched off and on again.
+    // A finding from an earlier blocking period must never back a blocked
+    // report after blocking was switched off and on again.
     [Fact]
     public async Task PasteReport_AfterBlockingToggledOffAndOn_IsDropped_UntilNewContent()
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
-        _clipboard.Apply(new ClipboardPolicySnapshot(true, false)); // blocking off
-        _clipboard.Apply(new ClipboardPolicySnapshot(true, true));  // and on again
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        UsePolicies(monitor: true);               // blocking off
+        UsePolicies(monitor: true, block: true);  // and on again
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Empty(PasteEvents());
 
-        await Scan(Text(11, "Card 4111 1111 1111 1111"), handler); // copied in this period
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(11, "notepad.exe", true), default);
+        await Scan(Text(11, "Card " + Card), handler); // copied in this period
+        await Paste(handler, 11, "notepad.exe", intercepted: true);
         Assert.Single(PasteEvents());
     }
 
     [Fact]
-    public async Task PasteReport_ForAFindingMadeWhileOnlyMonitoring_IsDropped()
+    public async Task BlockedReport_ForAFindingMadeWhileOnlyMonitoring_IsDropped()
     {
         var handler = Handler(); // monitor_clipboard only
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
         BlockingOn();
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Empty(PasteEvents());
     }
 
@@ -437,10 +623,10 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
-        _clipboard.Apply(new ClipboardPolicySnapshot(false, true)); // monitor_clipboard off, blocking still on
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        UsePolicies(block: true); // monitor_clipboard off, blocking still on
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Single(PasteEvents());
     }
 
@@ -449,10 +635,10 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
         handler.OnDisconnected(Alice); // helper restarted: nothing carried over
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Empty(PasteEvents());
     }
 
@@ -461,16 +647,16 @@ public sealed class ClipboardPipelineTests : IDisposable
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
         for (var i = 0; i < 5; i++)
         {
-            await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+            await Paste(handler, 10, "notepad.exe", intercepted: true);
         }
         Assert.Single(PasteEvents());
 
         _clock += ClipboardScanHandler.PasteEventInterval;
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "notepad.exe", true), default);
+        await Paste(handler, 10, "notepad.exe", intercepted: true);
         Assert.Equal(2, PasteEvents().Count);
     }
 
@@ -495,28 +681,53 @@ public sealed class ClipboardPipelineTests : IDisposable
         Assert.Equal(expected, PasteDestinationLabels.ForProcess(process));
 
     [Fact]
-    public async Task BlockedPaste_IntoAKnownApp_CarriesItsLabel()
+    public async Task BlockedPaste_IntoAKnownApp_CarriesItsLabelAndCategory()
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "slack.exe", true), default);
+        await Paste(handler, 10, "slack.exe", intercepted: true);
 
         var e = Assert.Single(PasteEvents());
-        Assert.Equal(("slack.exe", "Slack"), (e.DestinationProcess, e.DestinationLabel));
-        Assert.Contains("\"destination_label\":\"Slack\"", JsonSerializer.Serialize(e));
+        Assert.Equal(("slack.exe", "Slack", "messaging"), (e.DestinationProcess, e.DestinationLabel, e.DestinationCategory));
     }
 
     [Fact]
-    public async Task DestinationName_FromTheHelper_IsSanitized()
+    public async Task DestinationName_FromTheHelper_IsSanitizedAndNormalized()
     {
         BlockingOn();
         var handler = Handler();
-        await Scan(Text(10, "Card 4111 1111 1111 1111"), handler);
+        await Scan(Text(10, "Card " + Card), handler);
 
-        await handler.OnPasteAttemptedAsync(Alice, new PasteAttempted(10, "bad\r\nname.exe", true), default);
+        await Paste(handler, 10, "Bad\r\nName.EXE", intercepted: true);
         Assert.Equal("badname.exe", Assert.Single(PasteEvents()).DestinationProcess);
+    }
+
+    [Fact]
+    public async Task RapidCopyThenPaste_AddsBehaviourRisk()
+    {
+        var handler = Handler();
+        await Scan(Text(10, "Card " + Card), handler);
+        _clock += TimeSpan.FromSeconds(3);
+        await Paste(handler, 10, "powershell.exe", intercepted: false);
+
+        var e = Assert.Single(PasteEvents());
+        Assert.Contains(e.RiskReasons!, r => r.Code == "behavior:rapid_copy_paste");
+        Assert.Contains(e.RiskReasons!, r => r.Code == "destination:terminal");
+    }
+
+    [Fact]
+    public async Task RepeatedSensitiveCopies_AddBehaviourRisk()
+    {
+        var handler = Handler();
+        ClipboardEventItem? last = null;
+        for (uint seq = 1; seq <= 3; seq++)
+        {
+            last = Assert.Single((await Scan(Text(seq, "Card " + Card), handler)).Events);
+            _clock += TimeSpan.FromMinutes(1);
+        }
+        Assert.Contains(last!.RiskReasons!, r => r.Code == "behavior:repeated_sensitive_copies");
     }
 
     // ------------------------------------------------------------------
@@ -527,7 +738,7 @@ public sealed class ClipboardPipelineTests : IDisposable
     public async Task DuplicateAndOlderSequences_AreIgnored()
     {
         var handler = Handler();
-        const string card = "Card 4111 1111 1111 1111";
+        var card = "Card " + Card;
 
         Assert.Single((await Scan(Text(10, card), handler)).Events);
         var dup = await Scan(Text(10, card), handler);
@@ -566,7 +777,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         var verdicts = 0;
         for (uint seq = 1; seq <= 40; seq++)
         {
-            var r = await Scan(Text(seq, seq % 2 == 0 ? "Card 4111 1111 1111 1111" : "nothing here"), handler);
+            var r = await Scan(Text(seq, seq % 2 == 0 ? "Card " + Card : "nothing here"), handler);
             verdicts += r.Verdict is null ? 0 : 1;
         }
         Assert.Equal(40, verdicts);
@@ -578,23 +789,29 @@ public sealed class ClipboardPipelineTests : IDisposable
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task RawText_NeverReachesLogsOrTheQueueFile()
+    public async Task RawSecrets_NeverReachLogsOrTheQueueFile()
     {
-        _phishing.Enabled = true;
-        var text = $"{Canary} card 4111 1111 1111 1111 iban GB29NWBK60161331926819 https://paypa1.com/{Canary}";
+        _blocklist.Add("malware.example.net");
+        var privateKey = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA" + Canary + "q8\n-----END RSA PRIVATE KEY-----";
+        var text = $"{Canary} card {Card} iban GB02NWBK60161331926820 password: Hunter{Canary}!9 token={GitHubToken}\n{privateKey}\nhttps://malware.example.net/{Canary}";
 
         await Scan(Text(1, text));
 
         Assert.NotEqual(0, _queue.Count());
         var all = string.Join("\n", _log.Lines);
-        Assert.DoesNotContain(Canary, all);
-        Assert.DoesNotContain("4111", all);
-        Assert.DoesNotContain("GB29NWBK", all);
+        foreach (var secret in new[] { Canary, CardDigits, "4532", "GB02NWBK", GitHubToken, "MIIEow" })
+        {
+            Assert.DoesNotContain(secret, all);
+        }
 
         var file = QueueFileText(); // DPAPI envelopes on disk
         Assert.DoesNotContain(Canary, file);
-        Assert.DoesNotContain("paypa1", file);
-        Assert.DoesNotContain(Canary, JsonSerializer.Serialize(_queue.PeekBatch(100))); // even decrypted
+        Assert.DoesNotContain("malware", file);
+        var decrypted = JsonSerializer.Serialize(_queue.PeekBatch(100)); // even decrypted
+        foreach (var secret in new[] { Canary, CardDigits, Card, "GB02NWBK6016", GitHubToken, "MIIEow", "Hunter" })
+        {
+            Assert.DoesNotContain(secret, decrypted);
+        }
     }
 
     private sealed class ThrowingHandler : StatusOnlySessionHelperHandler
@@ -618,7 +835,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         var run = connection.RunAsync(default);
         await SessionHelperProtocol.WriteAsync(client, new HelperHello(4242, 2), default);
         await SessionHelperProtocol.ReadAsync(client, SessionHelperProtocol.Direction.ServiceToHelper, default); // policy
-        await SessionHelperProtocol.WriteAsync(client, Text(1, Canary + " 4111 1111 1111 1111"), default);
+        await SessionHelperProtocol.WriteAsync(client, Text(1, Canary + " " + Card), default);
         await Eventually(() => _log.Lines.Any(l => l.Contains("handling a clipboard_changed message failed")));
         client.Dispose();
         await run.WaitAsync(TimeSpan.FromSeconds(10));
@@ -626,7 +843,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         var all = string.Join("\n", _log.Lines);
         Assert.Contains("InvalidOperationException", all);
         Assert.DoesNotContain(Canary, all);
-        Assert.DoesNotContain("4111", all);
+        Assert.DoesNotContain("4532", all);
     }
 
     [Fact]
@@ -645,6 +862,26 @@ public sealed class ClipboardPipelineTests : IDisposable
         Assert.DoesNotContain("xxxx", ex.Message);
     }
 
+    [Theory]
+    [InlineData("C:\\Users\\alice\\secret.txt")]
+    [InlineData("../secret.txt")]
+    [InlineData("D:secret.txt")]
+    public void FilePaths_AreProtocolViolations_OnlyBaseNamesCross(string path)
+    {
+        var change = new ClipboardChanged(1, ClipboardContent.Files, null, false, new List<string> { path });
+        Assert.Equal("invalid file name", change.Validate());
+        Assert.Null(new ClipboardChanged(1, ClipboardContent.Files, null, false, new List<string> { "secret.txt" }).Validate());
+    }
+
+    [Fact]
+    public void FormatInfo_IsValidated()
+    {
+        Assert.NotNull(new ClipboardChanged(1, ClipboardContent.Other, null, false, null, new ClipboardFormatInfo(TextSource: "ole")).Validate());
+        Assert.NotNull(new ClipboardChanged(1, ClipboardContent.Other, null, false, null, new ClipboardFormatInfo(ExtractionStatus: "weird")).Validate());
+        Assert.Null(new ClipboardChanged(1, ClipboardContent.Text, "x", false, new List<string> { "a.txt" },
+            new ClipboardFormatInfo(HasUnicodeText: true, HasFiles: true, TextSource: "unicode")).Validate()); // mixed
+    }
+
     // ------------------------------------------------------------------
     // Helper-side sensors (real hidden window, fake clipboard)
     // ------------------------------------------------------------------
@@ -654,6 +891,8 @@ public sealed class ClipboardPipelineTests : IDisposable
         public uint Sequence;
         public string Kind = ClipboardContent.Text;
         public string? Text = "hello";
+        public List<string>? Files;
+        public ClipboardFormatInfo? Formats;
         public int Reads;
         public bool Busy;
 
@@ -662,7 +901,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         public ClipboardSnapshot? Read(IntPtr owner, int maxTextChars)
         {
             Interlocked.Increment(ref Reads);
-            return Busy ? null : new ClipboardSnapshot(Sequence, Kind, Kind == ClipboardContent.Text ? Text : null, false);
+            return Busy ? null : new ClipboardSnapshot(Sequence, Kind, Kind == ClipboardContent.Text ? Text : null, false, Files, Formats);
         }
     }
 
@@ -679,13 +918,23 @@ public sealed class ClipboardPipelineTests : IDisposable
     private static void ClipboardUpdate(HelperMessageWindow window) =>
         HelperMessageWindow.SendMessageW(window.Handle, HelperMessageWindow.WM_CLIPBOARDUPDATE, IntPtr.Zero, IntPtr.Zero);
 
+    private sealed class NoHook : IPasteHook
+    {
+        public bool IsInstalled => true;
+        public bool TryStart(out string? error) { error = null; return true; }
+        public void Dispose() { }
+    }
+
+    private static ClipboardHelperSensors Sensors(RecordingChannel channel, HelperMessageWindow window, FakeReader reader) =>
+        new(channel, window, reader, (_, _) => new NoHook(), enableGuard: false);
+
     [Fact]
     public async Task Sensors_ReadNothingUntilPolicyAllows_AndStopWhenItDoesNot()
     {
         using var window = HelperMessageWindow.TryCreate(out _)!;
         var reader = new FakeReader { Sequence = 1 };
         var channel = new RecordingChannel();
-        await using var sensors = new ClipboardHelperSensors(channel, window, reader);
+        await using var sensors = Sensors(channel, window, reader);
 
         ClipboardUpdate(window);
         await Task.Delay(HelperMessageWindow.ClipboardSettleDelay * 3);
@@ -706,6 +955,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         ClipboardUpdate(window);
         await Task.Delay(HelperMessageWindow.ClipboardSettleDelay * 3);
         Assert.Single(channel.Sent);
+        Assert.Equal(1, reader.Reads); // nothing read while off
     }
 
     [Fact]
@@ -714,7 +964,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         using var window = HelperMessageWindow.TryCreate(out _)!;
         var reader = new FakeReader { Sequence = 1 };
         var channel = new RecordingChannel();
-        await using var sensors = new ClipboardHelperSensors(channel, window, reader);
+        await using var sensors = Sensors(channel, window, reader);
         sensors.Apply(new HelperPolicy(true, false, false, 30));
 
         for (uint i = 2; i < 12; i++)
@@ -735,7 +985,7 @@ public sealed class ClipboardPipelineTests : IDisposable
         using var window = HelperMessageWindow.TryCreate(out _)!;
         var reader = new FakeReader { Sequence = 7 };
         var channel = new RecordingChannel();
-        await using var sensors = new ClipboardHelperSensors(channel, window, reader);
+        await using var sensors = Sensors(channel, window, reader);
         sensors.Apply(new HelperPolicy(true, false, false, 30));
 
         ClipboardUpdate(window);
@@ -746,18 +996,24 @@ public sealed class ClipboardPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Sensors_NonTextContent_IsReportedWithoutContent()
+    public async Task Sensors_ForwardFileNamesAndFormatMetadata()
     {
         using var window = HelperMessageWindow.TryCreate(out _)!;
-        var reader = new FakeReader { Sequence = 4, Kind = ClipboardContent.Other };
+        var reader = new FakeReader
+        {
+            Sequence = 4, Kind = ClipboardContent.Files, Files = new() { "report.xlsx" },
+            Formats = new ClipboardFormatInfo(HasFiles: true, FormatCount: 6),
+        };
         var channel = new RecordingChannel();
-        await using var sensors = new ClipboardHelperSensors(channel, window, reader);
+        await using var sensors = Sensors(channel, window, reader);
         sensors.Apply(new HelperPolicy(true, false, false, 30));
 
         ClipboardUpdate(window);
         await Eventually(() => channel.Sent.Count == 1);
         var changed = Assert.IsType<ClipboardChanged>(channel.Sent.Single());
-        Assert.Equal((ClipboardContent.Other, (string?)null, (List<string>?)null), (changed.Kind, changed.Text, changed.Files));
+        Assert.Equal((ClipboardContent.Files, (string?)null), (changed.Kind, changed.Text));
+        Assert.Equal(new[] { "report.xlsx" }, changed.Files);
+        Assert.Equal(6, changed.Formats!.FormatCount);
         Assert.Null(changed.Validate());
     }
 
@@ -765,7 +1021,7 @@ public sealed class ClipboardPipelineTests : IDisposable
     public async Task Sensors_NeverCaptureScreens_AndSaySo()
     {
         using var window = HelperMessageWindow.TryCreate(out _)!;
-        await using var sensors = new ClipboardHelperSensors(new RecordingChannel(), window, new FakeReader());
+        await using var sensors = Sensors(new RecordingChannel(), window, new FakeReader());
 
         var screen = sensors.Apply(new HelperPolicy(false, false, true, 30));
         Assert.False(screen.ScreenCaptureActive);
@@ -808,21 +1064,24 @@ public sealed class ClipboardPipelineTests : IDisposable
     [Fact]
     public async Task Uploader_SendsQueuedEvents_AndRemovesThemOnSuccess()
     {
-        await Scan(Text(1, "Card 4111 1111 1111 1111"));
+        await Scan(Text(1, "Card " + Card));
         var http = new RecordingHttp();
 
         await Uploader(http).FlushOnceAsync(default);
 
         Assert.Equal("/api/agents/clipboard-events", Assert.Single(http.Paths));
         Assert.Contains("\"event_type\":\"copy\"", http.Bodies[0]);
-        Assert.DoesNotContain("4111 1111 1111 1111", http.Bodies[0]);
+        Assert.Contains("\"finding_kind\":\"clipboard\"", http.Bodies[0]);
+        Assert.Contains("\"event_id\":", http.Bodies[0]);
+        Assert.DoesNotContain(CardDigits, http.Bodies[0]);
+        Assert.DoesNotContain(Card, http.Bodies[0]);
         Assert.Equal(0, _queue.Count());
     }
 
     [Fact]
     public async Task Uploader_Failure_KeepsEventsQueued()
     {
-        await Scan(Text(1, "Card 4111 1111 1111 1111"));
+        await Scan(Text(1, "Card " + Card));
         var http = new RecordingHttp { Status = HttpStatusCode.InternalServerError };
 
         await Uploader(http).FlushOnceAsync(default);

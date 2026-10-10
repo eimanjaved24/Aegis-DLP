@@ -89,48 +89,47 @@ public class PasteInterceptionTests
     {
         public uint Sequence = 10;
         public int SequenceReads;
-        public List<(uint Sequence, uint Pid)> Blocked { get; } = new();
-        public PasteKeyHook Hook(ClipboardSensitivityTracker tracker) =>
-            new(tracker, () => { SequenceReads++; return Sequence; }, (s, p) => Blocked.Add((s, p)));
+        public PasteDecision Answer = PasteDecision.Block;
+        public List<uint> Asked { get; } = new();
+        public PasteKeyHook Hook() =>
+            new(() => { SequenceReads++; return Sequence; }, (s, _) => { Asked.Add(s); return Answer; });
     }
 
     [Fact]
-    public void HookDecision_BlocksAndReports_OnlyForSensitiveCurrentContent()
+    public void HookDecision_SwallowsOnlyWhenTheSensorsSayBlock()
     {
         var probe = new HookProbe();
-        var tracker = SensitiveAt(10);
-        var hook = probe.Hook(tracker);
+        var hook = probe.Hook();
 
         Assert.True(hook.Decide(V, ctrl: true, shift: false, alt: false, win: false));
         Assert.True(hook.Decide(Insert, ctrl: false, shift: true, alt: false, win: false));
-        Assert.Equal(new uint[] { 10, 10 }, probe.Blocked.Select(b => b.Sequence));
-
-        probe.Sequence = 11; // user copied something else
+        probe.Answer = PasteDecision.Allow;
         Assert.False(hook.Decide(V, true, false, false, false));
-        Assert.Equal(2, probe.Blocked.Count);
+        probe.Answer = PasteDecision.Ignore;
+        Assert.False(hook.Decide(V, true, false, false, false));
+        Assert.Equal(new uint[] { 10, 10, 10, 10 }, probe.Asked);
     }
 
     [Fact]
     public void HookDecision_OrdinaryKeys_DoNotEvenReadTheSequence()
     {
         var probe = new HookProbe();
-        var hook = probe.Hook(SensitiveAt(10));
+        var hook = probe.Hook();
         foreach (var vk in new uint[] { 0x41, 0x43, 0x0D, 0x20 })
         {
             Assert.False(hook.Decide(vk, true, false, false, false));
         }
+        Assert.False(hook.Decide(V, false, false, false, false)); // plain 'v'
         Assert.Equal(0, probe.SequenceReads);
+        Assert.Empty(probe.Asked);
     }
 
     [Fact]
     public void HookDecision_SequenceUnavailable_Allows()
     {
         var probe = new HookProbe { Sequence = 0 }; // GetClipboardSequenceNumber failed
-        var tracker = new ClipboardSensitivityTracker();
-        tracker.ObserveChange(0);
-        tracker.RecordVerdict(0, new ClipboardSensitivity(0));
-        Assert.False(probe.Hook(tracker).Decide(V, true, false, false, false));
-        Assert.Empty(probe.Blocked);
+        Assert.False(probe.Hook().Decide(V, true, false, false, false));
+        Assert.Empty(probe.Asked);
     }
 
     [Fact]
@@ -139,12 +138,92 @@ public class PasteInterceptionTests
         // Holding Ctrl+V repeats the key-down; each must be swallowed (the
         // reporter, not the hook, rate-limits the reports).
         var probe = new HookProbe();
-        var hook = probe.Hook(SensitiveAt(10));
+        var hook = probe.Hook();
         for (var i = 0; i < 20; i++)
         {
             Assert.True(hook.Decide(V, true, false, false, false));
         }
-        Assert.Equal(20, probe.Blocked.Count);
+        Assert.Equal(20, probe.Asked.Count);
+    }
+
+    // ------------------------------------------------------------------
+    // The sensors' paste decision: verdict + destination rules
+    // ------------------------------------------------------------------
+
+    private static HelperPolicy BlockWith(string mode = ClipboardBlockModes.Everywhere, string[]? allowed = null, string[]? blocked = null) =>
+        new(true, true, false, 30, new HelperPastePolicy(mode, (allowed ?? Array.Empty<string>()).ToList(), (blocked ?? Array.Empty<string>()).ToList(), GuardClipboard: false));
+
+    private static void Verdict(Sensors s, uint seq, bool sensitive, bool block)
+    {
+        s.Instance.Tracker.ObserveChange(seq);
+        s.Instance.OnVerdict(new ClipboardVerdict(seq, sensitive, block));
+    }
+
+    [Fact]
+    public async Task SensorsDecision_NoVerdict_Ignores()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(BlockWith());
+        Assert.Equal(PasteDecision.Ignore, s.Instance.DecideKeyboardPaste(5, 1234));
+    }
+
+    [Fact]
+    public async Task SensorsDecision_SensitiveButLogOnly_AllowsAndReports()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(BlockWith());
+        Verdict(s, 5, sensitive: true, block: false);
+        Assert.Equal(PasteDecision.Allow, s.Instance.DecideKeyboardPaste(5, 1234));
+        var report = Assert.Single(await Reports(s.Channel, 1));
+        Assert.Equal((5u, false, PasteAttempted.Keyboard, "notepad.exe"), (report.Sequence, report.Intercepted, report.Method, report.DestinationProcess));
+    }
+
+    [Theory]
+    [InlineData(ClipboardBlockModes.Everywhere, null, null, "notepad.exe", PasteDecision.Block)]          // default: block everywhere
+    [InlineData(ClipboardBlockModes.Everywhere, "notepad.exe", null, "notepad.exe", PasteDecision.Allow)] // allowed app
+    [InlineData(ClipboardBlockModes.Everywhere, "notepad.exe", "notepad.exe", "notepad.exe", PasteDecision.Block)] // blocked beats allowed
+    [InlineData(ClipboardBlockModes.ListedAppsOnly, null, null, "notepad.exe", PasteDecision.Allow)]      // only listed apps blocked
+    [InlineData(ClipboardBlockModes.ListedAppsOnly, null, "notepad.exe", "notepad.exe", PasteDecision.Block)]
+    [InlineData(ClipboardBlockModes.ListedAppsOnly, null, "chrome.exe", "notepad.exe", PasteDecision.Allow)]
+    public async Task SensorsDecision_DestinationRules(string mode, string? allowed, string? blocked, string destination, PasteDecision expected)
+    {
+        await using var s = new Sensors { ProcessName = _ => destination };
+        s.Instance.Apply(BlockWith(mode, allowed is null ? null : new[] { allowed }, blocked is null ? null : new[] { blocked }));
+        Verdict(s, 5, sensitive: true, block: true);
+        Assert.Equal(expected, s.Instance.DecideKeyboardPaste(5, 1234));
+        var report = Assert.Single(await Reports(s.Channel, 1));
+        Assert.Equal(expected == PasteDecision.Block, report.Intercepted);
+    }
+
+    [Fact]
+    public async Task SensorsDecision_BlockingOff_NeverBlocks()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(Monitor);
+        Verdict(s, 5, sensitive: true, block: true); // a stale "block" can't block without InterceptPaste
+        Assert.Equal(PasteDecision.Allow, s.Instance.DecideKeyboardPaste(5, 1234));
+    }
+
+    [Fact]
+    public async Task SensorsDecision_ClipboardChangedSinceTheVerdict_Ignores()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(BlockWith());
+        Verdict(s, 5, sensitive: true, block: true);
+        Assert.Equal(PasteDecision.Ignore, s.Instance.DecideKeyboardPaste(6, 1234));
+    }
+
+    [Fact]
+    public void Tracker_Alias_FollowsTheGuardsRepublication_AndReportsTheOriginal()
+    {
+        var t = SensitiveAt(10);
+        Assert.True(t.Alias(10, 12));
+        Assert.True(t.TryGetNow(12, out var report, out var block));
+        Assert.Equal((10u, true), (report, block));
+        Assert.False(t.TryGetNow(10, out _, out _)); // the old number is no longer current
+        Assert.False(t.Alias(99, 13)); // only the content it knows
+        t.ObserveChange(14); // a real new copy
+        Assert.False(t.TryGetNow(12, out _, out _));
     }
 
     // ------------------------------------------------------------------
@@ -155,7 +234,7 @@ public class PasteInterceptionTests
     [Fact]
     public void RealHook_InstallsOnItsOwnThread_AndIsRemovedOnDispose()
     {
-        var hook = new PasteKeyHook(new ClipboardSensitivityTracker(), () => 1, (_, _) => { });
+        var hook = new PasteKeyHook(() => 1, (_, _) => PasteDecision.Ignore);
         Assert.False(hook.IsInstalled);
 
         Assert.True(hook.TryStart(out var error), error);
@@ -169,7 +248,7 @@ public class PasteInterceptionTests
     [Fact]
     public void RealHook_DisposeWithoutStart_IsSafe()
     {
-        new PasteKeyHook(new ClipboardSensitivityTracker(), () => 1, (_, _) => { }).Dispose();
+        new PasteKeyHook(() => 1, (_, _) => PasteDecision.Ignore).Dispose();
     }
 
     [Fact]
@@ -177,7 +256,7 @@ public class PasteInterceptionTests
     {
         for (var i = 0; i < 10; i++)
         {
-            var hook = new PasteKeyHook(new ClipboardSensitivityTracker(), () => 1, (_, _) => { });
+            var hook = new PasteKeyHook(() => 1, (_, _) => PasteDecision.Ignore);
             Assert.True(hook.TryStart(out _));
             hook.Dispose();
             Assert.False(hook.IsInstalled);
@@ -185,7 +264,8 @@ public class PasteInterceptionTests
     }
 
     // ------------------------------------------------------------------
-    // Sensors: the hook exists only while block_sensitive_clipboard needs it
+    // Sensors: the hook exists while the clipboard is watched (it reports
+    // pastes of sensitive content; it blocks only with blocking on)
     // ------------------------------------------------------------------
 
     private sealed class FakeHook : IPasteHook
@@ -218,16 +298,18 @@ public class PasteInterceptionTests
         public ClipboardPipelineTests.RecordingChannel Channel { get; } = new();
         public List<FakeHook> Hooks { get; } = new();
         public bool FailHookStart { get; set; }
-        public ClipboardHelperSensors Instance { get; }
+        public Func<uint, string> ProcessName { get; set; } = _ => "notepad.exe";
+        private readonly Lazy<ClipboardHelperSensors> _instance;
+        public ClipboardHelperSensors Instance => _instance.Value;
 
         public Sensors()
         {
-            Instance = new ClipboardHelperSensors(Channel, Window, new FakeReader(), (_, _, _) =>
+            _instance = new(() => new ClipboardHelperSensors(Channel, Window, new FakeReader(), (_, _) =>
             {
                 var h = new FakeHook { FailStart = FailHookStart };
                 Hooks.Add(h);
                 return h;
-            });
+            }, pid => ProcessName(pid), enableGuard: false));
         }
 
         public async ValueTask DisposeAsync()
@@ -241,11 +323,20 @@ public class PasteInterceptionTests
     private static readonly HelperPolicy Block = new(true, true, false, 30);
 
     [Fact]
-    public async Task MonitoringOnly_NoHook()
+    public async Task MonitoringOnly_InstallsTheHook_ForReportingPastes()
     {
         await using var s = new Sensors();
         var status = s.Instance.Apply(Monitor);
         Assert.True(status.ClipboardWatching);
+        Assert.True(status.PasteHookInstalled);
+        Assert.Single(s.Hooks);
+    }
+
+    [Fact]
+    public async Task NothingWatched_NoHook()
+    {
+        await using var s = new Sensors();
+        var status = s.Instance.Apply(new HelperPolicy(false, false, true, 30)); // screen only
         Assert.False(status.PasteHookInstalled);
         Assert.Empty(s.Hooks);
     }
@@ -262,22 +353,22 @@ public class PasteInterceptionTests
     }
 
     [Fact]
-    public async Task BlockingTurnedOff_RemovesTheHook_ThenOnAgain_InstallsAFreshOne()
+    public async Task MonitoringOff_RemovesTheHook_ThenOnAgain_InstallsAFreshOne()
     {
         await using var s = new Sensors();
         s.Instance.Apply(Block);
 
-        var monitor = s.Instance.Apply(Monitor);
-        Assert.False(monitor.PasteHookInstalled);
+        var monitor = s.Instance.Apply(Monitor); // blocking off, still watching: hook stays
+        Assert.True(monitor.PasteHookInstalled);
+        Assert.Single(s.Hooks);
+
+        var off = s.Instance.Apply(HelperPolicy.AllOff);
+        Assert.False(off.PasteHookInstalled);
         Assert.True(s.Hooks[0].Disposed);
 
         s.Instance.Apply(Block);
         Assert.Equal(2, s.Hooks.Count);
         Assert.False(s.Hooks[1].Disposed);
-
-        var off = s.Instance.Apply(HelperPolicy.AllOff);
-        Assert.False(off.PasteHookInstalled);
-        Assert.True(s.Hooks[1].Disposed);
     }
 
     [Fact]
@@ -309,10 +400,10 @@ public class PasteInterceptionTests
         s.Instance.OnVerdict(new ClipboardVerdict(5, true)); // judged while only monitoring
 
         s.Instance.Apply(Block);
-        Assert.False(s.Instance.Tracker.IsSensitiveNow(5));
+        Assert.False(s.Instance.Tracker.TryGetNow(5, out _, out _));
 
         s.Instance.Tracker.ObserveChange(6); // new content in the blocking period
-        s.Instance.OnVerdict(new ClipboardVerdict(6, true));
+        s.Instance.OnVerdict(new ClipboardVerdict(6, true, Block: true));
         Assert.True(s.Instance.Tracker.IsSensitiveNow(6));
     }
 
@@ -322,9 +413,10 @@ public class PasteInterceptionTests
         await using var s = new Sensors();
         s.Instance.Apply(Block);
         s.Instance.Tracker.ObserveChange(5);
-        s.Instance.OnVerdict(new ClipboardVerdict(5, true));
+        s.Instance.OnVerdict(new ClipboardVerdict(5, true, Block: true));
 
-        s.Instance.Apply(Monitor); // hook removed, watching continues
+        s.Instance.Apply(Monitor); // blocking off, watching continues
+        Assert.False(s.Instance.Tracker.TryGetNow(5, out _, out _));
         s.Instance.Apply(Block);
         Assert.False(s.Instance.Tracker.IsSensitiveNow(5));
     }
@@ -335,7 +427,7 @@ public class PasteInterceptionTests
         await using var s = new Sensors();
         s.Instance.Apply(Block);
         s.Instance.Tracker.ObserveChange(5);
-        s.Instance.OnVerdict(new ClipboardVerdict(5, true));
+        s.Instance.OnVerdict(new ClipboardVerdict(5, true, Block: true));
         Assert.True(s.Instance.Tracker.IsSensitiveNow(5));
 
         s.Instance.Apply(HelperPolicy.AllOff);
@@ -368,11 +460,11 @@ public class PasteInterceptionTests
         var report = Assert.Single(await Reports(s.Channel, 1));
         Assert.Equal(42u, report.Sequence);
         Assert.True(report.Intercepted);
-        Assert.Equal(Process.GetCurrentProcess().ProcessName + ".exe", report.DestinationProcess);
+        Assert.Equal((Process.GetCurrentProcess().ProcessName + ".exe").ToLowerInvariant(), report.DestinationProcess);
         Assert.Null(report.Validate());
 
         var body = JsonSerializer.SerializeToElement(report, SessionHelperProtocol.JsonOptions);
-        Assert.Equal(new[] { "destination_process", "intercepted", "sequence" },
+        Assert.Equal(new[] { "destination_process", "intercepted", "method", "sequence" },
             body.EnumerateObject().Select(p => p.Name).OrderBy(n => n));
     }
 
@@ -414,7 +506,7 @@ public class PasteInterceptionTests
     {
         using var window = HelperMessageWindow.TryCreate(out _)!;
         var channel = new HeldChannel();
-        await using var sensors = new ClipboardHelperSensors(channel, window, new FakeReader(), (_, _, _) => new FakeHook());
+        await using var sensors = new ClipboardHelperSensors(channel, window, new FakeReader(), (_, _) => new FakeHook(), enableGuard: false);
         sensors.Apply(Block);
 
         sensors.OnPasteBlocked(1, 0);

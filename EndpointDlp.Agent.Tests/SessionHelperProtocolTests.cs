@@ -34,7 +34,7 @@ public class SessionHelperProtocolTests
     {
         new object[] { new HelperHello(1234, 2) },
         new object[] { new ClipboardChanged(7, ClipboardContent.Text, "hello", false, null) },
-        new object[] { new ClipboardChanged(8, ClipboardContent.Files, null, false, new List<string> { @"C:\a.txt" }) },
+        new object[] { new ClipboardChanged(8, ClipboardContent.Files, null, false, new List<string> { "a.txt" }) },
         new object[] { new ClipboardChanged(9, ClipboardContent.Other, null, false, null) },
         new object[] { new PasteAttempted(9, "slack.exe", true) },
         new object[] { new ScreenTextCaptured("text", false, "excel.exe") },

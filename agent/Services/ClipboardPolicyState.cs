@@ -14,7 +14,18 @@ namespace EndpointDlp.Agent.Services;
 // enable blocking, see it synced, and have it never block anything.
 // MonitoringImpliedByBlocking lets PolicyWorker say so in the log instead
 // of doing it silently.
-public sealed record ClipboardPolicySnapshot(bool MonitorClipboardPolicy, bool BlockSensitiveClipboardPolicy)
+//
+// Settings: clipboard security's own settings from the two clipboard
+// policies' clipboard_config (detectors, thresholds, category handling,
+// destination rules). Nothing here reads pii_discovery or any other policy:
+// clipboard detection works with every other policy off.
+public sealed record ClipboardPolicySnapshot(
+    bool MonitorClipboardPolicy,
+    bool BlockSensitiveClipboardPolicy,
+    ClipboardSecuritySettings? Settings = null,
+    string? MonitorPolicyId = null,
+    string? BlockPolicyId = null,
+    string? PolicyHash = null)
 {
     public const string MonitorClipboardType = "monitor_clipboard";
     public const string BlockSensitiveClipboardType = "block_sensitive_clipboard";
@@ -30,18 +41,32 @@ public sealed record ClipboardPolicySnapshot(bool MonitorClipboardPolicy, bool B
 
     public bool MonitoringImpliedByBlocking => BlockSensitiveClipboardPolicy && !MonitorClipboardPolicy;
 
+    public ClipboardSecuritySettings EffectiveSettings => Settings ?? ClipboardSecuritySettings.Default;
+
+    // The policy an event is attributed to: block_sensitive_clipboard for
+    // pastes it blocked, else monitor_clipboard, else whichever is on.
+    public string? PolicyIdFor(bool blocked) =>
+        blocked ? BlockPolicyId ?? MonitorPolicyId : MonitorPolicyId ?? BlockPolicyId;
+
     // A type that is absent, or present but disabled, is off -- same
     // "missing means off" rule PolicyWorker applies to every other type.
-    public static ClipboardPolicySnapshot FromPolicies(IEnumerable<PolicyItem> policies)
+    public static ClipboardPolicySnapshot FromPolicies(IEnumerable<PolicyItem> policies, string? resolvedHash = null)
     {
-        var monitor = false;
-        var block = false;
+        PolicyItem? monitor = null;
+        PolicyItem? block = null;
         foreach (var p in policies)
         {
-            if (p.Type == MonitorClipboardType) monitor |= p.Enabled;
-            else if (p.Type == BlockSensitiveClipboardType) block |= p.Enabled;
+            if (!p.Enabled) continue;
+            if (p.Type == MonitorClipboardType) monitor ??= p;
+            else if (p.Type == BlockSensitiveClipboardType) block ??= p;
         }
-        return new ClipboardPolicySnapshot(monitor, block);
+        if (monitor is null && block is null)
+        {
+            return Off;
+        }
+        return new ClipboardPolicySnapshot(monitor is not null, block is not null,
+            ClipboardSecuritySettings.From(monitor?.ClipboardConfig, block?.ClipboardConfig),
+            monitor?.Id, block?.Id, resolvedHash);
     }
 }
 

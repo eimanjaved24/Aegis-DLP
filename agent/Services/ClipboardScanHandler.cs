@@ -2,87 +2,106 @@ using EndpointDlp.Agent.Models;
 
 namespace EndpointDlp.Agent.Services;
 
-// The service's clipboard pipeline: what a session helper reports about the
-// clipboard is scanned here, in the service, with the product's existing
-// detectors, and only their output is kept.
+// The service's clipboard security pipeline. What a session helper reports
+// about the clipboard is judged here, in the service, by clipboard
+// security's OWN components -- it does not use the PII discovery engine or
+// the pii_discovery policy:
 //
-//   policy gate -> sequence check -> PiiDiscoveryDetector (pii_discovery's
-//   own detector/custom-rule settings) + PhishingHostClassifier
-//   (detect_phishing_url; the shared, already-refreshed blocklist feed and
-//   TyposquatHeuristic) -> ClipboardEventItem (masked values / hosts only)
-//   -> ClipboardEventQueue (DPAPI) -> verdict back to the helper.
+//   helper (WindowsClipboardReader: text/HTML/RTF/files/image metadata)
+//     -> policy gate (monitor_clipboard / block_sensitive_clipboard)
+//     -> sequence check (duplicates / stale changes dropped)
+//     -> ClipboardSensitiveDetector (credentials, secrets, financial,
+//        identity, authentication codes, sensitive file names) + suspicious
+//        URLs via the shared PhishingAnalyzer
+//     -> ClipboardContentClassifier (content kind + semantic text type)
+//     -> ClipboardRiskScorer (content / operation / destination / behaviour)
+//     -> clipboard_config (min confidence, min risk, category handling,
+//        allowed/blocked apps, block mode)
+//     -> verdict to the helper (sensitive? block?)
+//     -> ClipboardEventItem (masked findings only) -> ClipboardEventQueue
+//        (DPAPI) -> manager clipboard_events -> incident + alert.
 //
 // Gates, every one checked here against the service's own current state --
 // never trusting that the helper applied the policy it was sent:
-//   * monitor_clipboard / block_sensitive_clipboard: off -> dropped unscanned.
-//   * PII: only with an enabled pii_discovery policy, and only its
-//     detectors and custom rules (its location scoping is about files and
-//     has no meaning here). No pii_discovery policy -> no PII scan at all.
-//   * URLs: only while detect_phishing_url is on.
+//   * monitor_clipboard / block_sensitive_clipboard both off -> dropped
+//     unscanned. (block_sensitive_clipboard alone implies monitoring.)
 //   * A sequence number not newer than the last one seen from that
 //     session's helper is a duplicate and is dropped.
+//   * Detectors, thresholds and handling come from clipboard_config only.
 //
 // The clipboard text exists only for the duration of the scan: it is never
 // logged, stored, queued, put in an exception, or sent anywhere. Logs carry
-// counts and types only.
+// counts and detector names only.
 //
-// Blocked pastes (block_sensitive_clipboard): the service remembers, per
-// session, the one clipboard sequence it found sensitive and its own masked
-// finding. Any newer clipboard change from that session forgets it at once.
-// A paste report from the helper is accepted only if blocking is on, the
-// helper says it intercepted the paste, and the sequence is exactly that
-// remembered one, recorded in the CURRENT blocking period (see
-// ClipboardPolicyState.BlockingActive(out generation)): turning blocking off
-// and on again, or a finding made while only monitoring, never backs a
-// report. The paste_blocked event is built from the service's own
-// finding -- nothing about sensitivity is taken from the helper, which
-// supplies only the sequence and the destination executable name. One
-// event per session+sequence per PasteEventInterval. Screen-text reports
-// are not accepted in this build and are dropped by the base class.
+// Pastes: the service remembers, per session, the one clipboard sequence it
+// found sensitive, with its own masked findings. Any newer clipboard change
+// from that session forgets it at once. A paste report from the helper is
+// accepted only for exactly that sequence. A BLOCKED report additionally
+// needs blocking on, a blocking verdict, and a finding recorded in the
+// current blocking period (ClipboardPolicyState.BlockingActive(out
+// generation)). The event is built from the service's own findings --
+// nothing about sensitivity is taken from the helper, which supplies only
+// the sequence, the destination executable name, whether it intercepted
+// the paste and how the paste arrived. One event per session + sequence +
+// destination + outcome per PasteEventInterval.
 public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
 {
-    public const string PiiDiscoveryType = "pii_discovery";
-    private const string BulkScope = "this clipboard content";
+    public static readonly TimeSpan PasteEventInterval = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan BehaviorWindow = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan RapidPasteWindow = TimeSpan.FromSeconds(10);
+    public const int LargeVolumeChars = 10_000;
+    public const int LargeVolumeFindings = 20;
+    public const int LargeVolumeFiles = 10;
 
     private readonly ClipboardPolicyState _clipboardPolicy;
     private readonly PhishingDetectionState _phishing;
     private readonly PhishingAnalyzer _phishingAnalyzer;
-    private readonly Func<PolicyResponse?> _loadPolicy;
     private readonly EncryptedEventQueue<ClipboardEventItem> _queue;
     private readonly ILogger _logger;
     private readonly Func<DateTimeOffset> _now;
-    private readonly PiiDetectorConfigCache _detectorConfigs;
-    public static readonly TimeSpan PasteEventInterval = TimeSpan.FromSeconds(2);
+
+    private sealed record SensitiveContent(
+        uint Sequence,
+        IReadOnlyList<ClipboardFinding> Findings,
+        ClipboardClassification Classification,
+        ClipboardContentMeta Meta,
+        bool Block,
+        long BlockingGeneration,
+        DateTimeOffset CopiedAt);
+
+    private sealed class SessionBehavior
+    {
+        public readonly Queue<DateTimeOffset> Copies = new();
+        public readonly Queue<DateTimeOffset> Pastes = new();
+    }
 
     private readonly object _sequenceLock = new();
     private readonly Dictionary<int, uint> _lastSequence = new();
-    // Per session: the clipboard sequence found sensitive, with the finding.
-    private readonly Dictionary<int, (uint Sequence, TextFinding Finding, long BlockingGeneration)> _sensitive = new();
-    private readonly Dictionary<int, (uint Sequence, DateTimeOffset At)> _lastPasteEvent = new();
+    private readonly Dictionary<int, SensitiveContent> _sensitive = new();
+    private readonly Dictionary<(int Session, uint Sequence, string Destination, bool Blocked), DateTimeOffset> _lastPasteEvent = new();
+    private readonly Dictionary<int, SessionBehavior> _behavior = new();
 
     public ClipboardScanHandler(
         ClipboardPolicyState clipboardPolicy,
         PhishingDetectionState phishing,
         PhishingAnalyzer phishingAnalyzer,
-        PolicyStore policyStore,
         ClipboardEventQueue queue,
         ILogger<ClipboardScanHandler> logger)
-        : this(clipboardPolicy, phishing, phishingAnalyzer, policyStore.Load, queue, logger, null)
+        : this(clipboardPolicy, phishing, phishingAnalyzer, (EncryptedEventQueue<ClipboardEventItem>)queue, logger, null)
     {
     }
 
-    // Tests: a host predicate as the only feed, the shipped model.
+    // Tests: a host predicate as the only URL feed, the shipped model.
     internal ClipboardScanHandler(
         ClipboardPolicyState clipboardPolicy,
         PhishingDetectionState phishing,
         Func<string, bool> isKnownBad,
-        Func<PolicyResponse?> loadPolicy,
         EncryptedEventQueue<ClipboardEventItem> queue,
         ILogger logger,
         Func<DateTimeOffset>? now)
         : this(clipboardPolicy, phishing,
             new PhishingAnalyzer(new HostPredicateThreatLookup(isKnownBad), PhishingMlModel.Shared),
-            loadPolicy, queue, logger, now)
+            queue, logger, now)
     {
     }
 
@@ -90,7 +109,6 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         ClipboardPolicyState clipboardPolicy,
         PhishingDetectionState phishing,
         PhishingAnalyzer phishingAnalyzer,
-        Func<PolicyResponse?> loadPolicy,
         EncryptedEventQueue<ClipboardEventItem> queue,
         ILogger logger,
         Func<DateTimeOffset>? now)
@@ -99,11 +117,9 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         _clipboardPolicy = clipboardPolicy;
         _phishing = phishing;
         _phishingAnalyzer = phishingAnalyzer;
-        _loadPolicy = loadPolicy;
         _queue = queue;
         _logger = logger;
         _now = now ?? (() => DateTimeOffset.UtcNow);
-        _detectorConfigs = new PiiDetectorConfigCache(logger);
     }
 
     public override async Task OnClipboardChangedAsync(
@@ -123,118 +139,193 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             return;
         }
 
-        if (message.Kind != ClipboardContent.Text || message.Text is null)
+        var settings = clipboard.EffectiveSettings;
+        var findings = Detect(session, message, settings);
+        if (findings.Count == 0)
         {
             await channel.SendAsync(new ClipboardVerdict(message.Sequence, false), ct);
             return;
         }
 
-        var policy = _loadPolicy();
-        var provenance = new TextFindingProvenance(session.SessionId, session.UserName, ClipboardPolicyId(policy, clipboard), _now());
-        var events = new List<ClipboardEventItem>();
+        var now = _now();
+        var formats = message.Formats ?? new ClipboardFormatInfo(
+            HasUnicodeText: message.Text is not null, HasFiles: message.Files is not null, TextSource: message.Text is not null ? "unicode" : null);
+        var classification = ClipboardContentClassifier.Classify(formats, message.Text, findings);
+        var meta = ClipboardContentMeta.From(message, settings.IncludeFileNames);
+        var behavior = RecordBehavior(session.SessionId, now, copy: true, findings, meta);
+        var risk = ClipboardRiskScorer.Score(findings, ClipboardOperations.Copy, null, null, behavior);
 
-        var piiMatches = ScanForPii(session, message.Text, policy);
-        foreach (var match in piiMatches)
+        if (risk.Score < settings.MinRisk)
         {
-            events.Add(ClipboardEventItem.Copy(TextFinding.FromPii(match), provenance));
+            _logger.LogDebug("[CLIPBOARD] Session {Session}: change {Sequence}: risk {Risk} below the policy minimum {Min}; not reported.",
+                session.SessionId, message.Sequence, risk.Score, settings.MinRisk);
+            await channel.SendAsync(new ClipboardVerdict(message.Sequence, false), ct);
+            return;
         }
-        var piiEvents = events.Count;
 
-        if (_phishing.Enabled)
+        var blockingActive = _clipboardPolicy.BlockingActive(out var generation);
+        var block = blockingActive && findings.Any(f => settings.HandlingFor(f.Category) == ClipboardHandling.Block);
+        var provenance = new TextFindingProvenance(session.SessionId, session.UserName, clipboard.PolicyIdFor(blocked: false), now);
+        _queue.Enqueue(ClipboardEventItem.ForOperation(ClipboardOperations.Copy, classification, findings, risk,
+            ClipboardDecisions.Logged, "copy", null, null, meta, provenance, clipboard.PolicyHash));
+
+        _logger.LogInformation(
+            "[CLIPBOARD] Session {Session}: change {Sequence} ({Kind}/{TextType}): {Count} finding(s) [{Detectors}], risk {Risk} ({Band}), pastes {Action}{Truncated}.",
+            session.SessionId, message.Sequence, classification.ContentKind, classification.TextType, findings.Count,
+            string.Join(",", findings.Select(f => f.Detector).Distinct()), risk.Score, risk.Band,
+            block ? "blocked by destination rules" : "reported",
+            message.TextTruncated ? " (text was cut at the size limit)" : "");
+
+        lock (_sequenceLock)
         {
-            foreach (var host in FreeTextUrlExtractor.Extract(message.Text).Hosts)
+            if (_lastSequence.TryGetValue(session.SessionId, out var latest) && latest == message.Sequence)
             {
-                if (PhishingHostClassifier.Classify(host, _phishingAnalyzer, _phishing.Settings) is { } verdict)
-                {
-                    events.Add(ClipboardEventItem.Copy(TextFinding.FromPhishing(verdict), provenance));
-                }
+                _sensitive[session.SessionId] = new SensitiveContent(message.Sequence, findings, classification, meta, block, generation, now);
             }
         }
+        await channel.SendAsync(new ClipboardVerdict(message.Sequence, Sensitive: true, Block: block), ct);
+    }
 
-        foreach (var item in events)
+    private IReadOnlyList<ClipboardFinding> Detect(InteractiveSessionInfo session, ClipboardChanged message, ClipboardSecuritySettings settings)
+    {
+        var findings = new List<ClipboardFinding>();
+        try
         {
-            _queue.Enqueue(item);
-        }
-
-        if (events.Count > 0)
-        {
-            _logger.LogInformation(
-                "[CLIPBOARD] Session {Session}: change {Sequence}: {Pii} PII finding(s), {Urls} flagged URL host(s) queued{Truncated}.",
-                session.SessionId, message.Sequence, piiEvents, events.Count - piiEvents,
-                message.TextTruncated ? " (text was cut at the size limit)" : "");
-        }
-
-        // The verdict drives paste enforcement in the helper; only PII makes
-        // content "sensitive" (clipboard_events allows paste rows for PII
-        // only). It says nothing about the finding itself; the service keeps
-        // the finding for a later paste_blocked event.
-        if (piiMatches.Count > 0)
-        {
-            _clipboardPolicy.BlockingActive(out var generation);
-            lock (_sequenceLock)
+            if (message.Text is not null)
             {
-                if (_lastSequence.TryGetValue(session.SessionId, out var latest) && latest == message.Sequence)
-                {
-                    _sensitive[session.SessionId] = (message.Sequence, TextFinding.FromPii(piiMatches[0]), generation);
-                }
+                findings.AddRange(ClipboardSensitiveDetector.Detect(message.Text, settings.Detection, UrlFindings));
+            }
+            if (message.Files is { Count: > 0 } files)
+            {
+                findings.AddRange(ClipboardSensitiveDetector.DetectFiles(files, settings.Detection));
+            }
+            if (message.Formats is { HasImage: true } f && settings.Detection.Enabled(ClipboardDetectors.Image))
+            {
+                findings.Add(new ClipboardFinding(ClipboardDetectors.Image, ClipboardCategories.Images, 1.0,
+                    $"**** image {f.ImageWidth ?? 0}x{f.ImageHeight ?? 0} {f.ImageFormat ?? "bitmap"}", "image copied (pixels not read)"));
             }
         }
-        await channel.SendAsync(new ClipboardVerdict(message.Sequence, piiMatches.Count > 0), ct);
+        catch (Exception ex)
+        {
+            // Type only: a regex timeout exception carries the input text.
+            _logger.LogWarning("[CLIPBOARD] Session {Session}: clipboard detection failed ({Error}); no findings for this change.",
+                session.SessionId, ex.GetType().Name);
+            return Array.Empty<ClipboardFinding>();
+        }
+        return findings;
+    }
+
+    // Suspicious URLs through the shared phishing analyzer (blocklist feed,
+    // typosquat heuristic, local model). Runs with clipboard's own
+    // suspicious_url detector -- detect_phishing_url only contributes its
+    // tuned settings when it is on.
+    private IReadOnlyList<ClipboardFinding> UrlFindings(string text)
+    {
+        var settings = _phishing.Enabled ? _phishing.Settings : PhishingAnalysisSettings.Default;
+        var findings = new List<ClipboardFinding>();
+        foreach (var host in FreeTextUrlExtractor.Extract(text).Hosts)
+        {
+            if (PhishingHostClassifier.Classify(host, _phishingAnalyzer, settings) is not { } verdict)
+            {
+                continue;
+            }
+            var how = verdict.MatchType switch
+            {
+                PhishingUrlMatchType.Blocklist => $"listed on {verdict.BlocklistSource ?? "a"} blocklist",
+                PhishingUrlMatchType.Typosquat => $"typosquat of {verdict.MatchedBrand}",
+                _ => "scored as phishing by the URL classifier",
+            };
+            findings.Add(new ClipboardFinding(ClipboardDetectors.SuspiciousUrl, ClipboardCategories.Urls,
+                Math.Round(Math.Clamp(verdict.Confidence ?? 0.8, 0, 1), 2),
+                TextLimits.Cap(verdict.Host, 100) + "/****", "suspicious URL: " + how));
+        }
+        return findings;
     }
 
     public override Task OnPasteAttemptedAsync(InteractiveSessionInfo session, PasteAttempted message, CancellationToken ct)
     {
-        if (!_clipboardPolicy.BlockingActive(out var currentGeneration))
+        var clipboard = _clipboardPolicy.Current;
+        if (!clipboard.MonitoringActive)
         {
-            _logger.LogDebug("[CLIPBOARD] Session {Session}: paste report dropped -- block_sensitive_clipboard is off.", session.SessionId);
+            _logger.LogDebug("[CLIPBOARD] Session {Session}: paste report dropped -- clipboard monitoring is off.", session.SessionId);
             return Task.CompletedTask;
         }
-        if (!message.Intercepted)
-        {
-            // This build's helper only reports pastes it blocked.
-            _logger.LogWarning("[CLIPBOARD] Session {Session}: helper reported a paste it did not block; ignored.", session.SessionId);
-            return Task.CompletedTask;
-        }
-
-        TextFinding finding;
+        var blockingActive = _clipboardPolicy.BlockingActive(out var currentGeneration);
+        var settings = clipboard.EffectiveSettings;
+        var destination = ClipboardApplications.Normalize(SanitizeForLog(message.DestinationProcess));
+        var method = message.Method ?? PasteAttempted.Keyboard;
+        var appDecision = ClipboardApplications.Decide(destination, settings.BlockedApps, settings.AllowedApps, settings.BlockMode);
         var now = _now();
+
+        SensitiveContent sensitive;
+        string reason;
+        ClipboardBehavior behavior;
         lock (_sequenceLock)
         {
-            if (!_sensitive.TryGetValue(session.SessionId, out var sensitive) || sensitive.Sequence != message.Sequence)
+            if (!_sensitive.TryGetValue(session.SessionId, out var s) || s.Sequence != message.Sequence)
             {
                 _logger.LogWarning(
                     "[CLIPBOARD] Session {Session}: paste report for clipboard change {Sequence}, which the service has not found sensitive; ignored.",
                     session.SessionId, message.Sequence);
                 return Task.CompletedTask;
             }
-            if (sensitive.BlockingGeneration != currentGeneration)
+            sensitive = s;
+
+            if (message.Intercepted)
             {
-                _logger.LogWarning(
-                    "[CLIPBOARD] Session {Session}: paste report for clipboard change {Sequence}, judged before paste blocking was last switched on; ignored.",
-                    session.SessionId, message.Sequence);
+                if (!blockingActive)
+                {
+                    _logger.LogDebug("[CLIPBOARD] Session {Session}: blocked-paste report dropped -- block_sensitive_clipboard is off.", session.SessionId);
+                    return Task.CompletedTask;
+                }
+                if (!s.Block || s.BlockingGeneration != currentGeneration)
+                {
+                    _logger.LogWarning(
+                        "[CLIPBOARD] Session {Session}: blocked-paste report for clipboard change {Sequence}, which has no blocking verdict in the current blocking period; ignored.",
+                        session.SessionId, message.Sequence);
+                    return Task.CompletedTask;
+                }
+                reason = appDecision.Decision == ClipboardApplications.Decision.Block ? appDecision.Reason : "helper_policy";
+            }
+            else
+            {
+                reason = !blockingActive ? "blocking_off"
+                    : !s.Block ? "handling_log"
+                    : appDecision.Decision == ClipboardApplications.Decision.Allow ? appDecision.Reason
+                    : "not_intercepted";
+            }
+
+            var key = (session.SessionId, message.Sequence, destination, message.Intercepted);
+            if (_lastPasteEvent.TryGetValue(key, out var last) && now - last < PasteEventInterval)
+            {
                 return Task.CompletedTask;
             }
-            if (_lastPasteEvent.TryGetValue(session.SessionId, out var last) && last.Sequence == message.Sequence && now - last.At < PasteEventInterval)
+            if (_lastPasteEvent.Count >= 256)
             {
-                return Task.CompletedTask;
+                _lastPasteEvent.Clear();
             }
-            _lastPasteEvent[session.SessionId] = (message.Sequence, now);
-            finding = sensitive.Finding;
+            _lastPasteEvent[key] = now;
+            behavior = RecordBehaviorLocked(session.SessionId, now, copy: false, s.Findings, s.Meta) with
+            {
+                RapidCopyPaste = now - s.CopiedAt <= RapidPasteWindow,
+            };
         }
 
-        var destination = SanitizeForLog(message.DestinationProcess);
-        if (destination.Length == 0)
+        var operation = message.Intercepted ? ClipboardOperations.PasteBlocked : ClipboardOperations.Paste;
+        var ruleApplied = appDecision.Reason is "blocked_app" or "allowed_app" ? appDecision : null;
+        var risk = ClipboardRiskScorer.Score(sensitive.Findings, operation, destination, ruleApplied, behavior);
+        if (!message.Intercepted && risk.Score < settings.MinRisk)
         {
-            destination = ClipboardHelperSensors.UnknownProcess;
+            return Task.CompletedTask; // blocked pastes are always reported
         }
-        var policyId = _loadPolicy()?.Policies
-            .FirstOrDefault(p => p.Type == ClipboardPolicySnapshot.BlockSensitiveClipboardType && p.Enabled)?.Id;
-        var provenance = new TextFindingProvenance(session.SessionId, session.UserName, policyId, now);
 
-        _queue.Enqueue(ClipboardEventItem.Paste(finding, provenance, blocked: true, destination,
-            destinationLabel: PasteDestinationLabels.ForProcess(destination)));
-        _logger.LogInformation("[CLIPBOARD] Session {Session}: blocked a paste of sensitive clipboard content (change {Sequence}) into {Process}.",
-            session.SessionId, message.Sequence, destination);
+        var provenance = new TextFindingProvenance(session.SessionId, session.UserName, clipboard.PolicyIdFor(message.Intercepted), now);
+        _queue.Enqueue(ClipboardEventItem.ForOperation(operation, sensitive.Classification, sensitive.Findings, risk,
+            message.Intercepted ? ClipboardDecisions.Blocked : ClipboardDecisions.Allowed, reason,
+            destination, method, sensitive.Meta, provenance, clipboard.PolicyHash));
+        _logger.LogInformation(
+            "[CLIPBOARD] Session {Session}: {Outcome} a {Method} paste of sensitive clipboard content (change {Sequence}) into {Process} ({Reason}); risk {Risk} ({Band}).",
+            session.SessionId, message.Intercepted ? "blocked" : "allowed", method, message.Sequence, destination, reason, risk.Score, risk.Band);
         return Task.CompletedTask;
     }
 
@@ -244,30 +335,38 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         {
             _lastSequence.Remove(session.SessionId);
             _sensitive.Remove(session.SessionId);
-            _lastPasteEvent.Remove(session.SessionId);
+            _behavior.Remove(session.SessionId);
+            foreach (var key in _lastPasteEvent.Keys.Where(k => k.Session == session.SessionId).ToList())
+            {
+                _lastPasteEvent.Remove(key);
+            }
         }
     }
 
-    private List<PiiDiscoveryDetector.DetectionMatch> ScanForPii(InteractiveSessionInfo session, string text, PolicyResponse? policy)
+    private ClipboardBehavior RecordBehavior(int sessionId, DateTimeOffset now, bool copy, IReadOnlyList<ClipboardFinding> findings, ClipboardContentMeta meta)
     {
-        var pii = policy?.Policies.FirstOrDefault(p => p.Type == PiiDiscoveryType && p.Enabled);
-        if (policy is null || pii?.DiscoveryConfig is not { } config)
+        lock (_sequenceLock)
         {
-            return new(); // no enabled pii_discovery policy: no PII detector runs
+            return RecordBehaviorLocked(sessionId, now, copy, findings, meta);
         }
+    }
 
-        try
+    // Counts of sensitive copies/pastes in the last BehaviorWindow,
+    // including this one. Timestamps only -- nothing about content.
+    private ClipboardBehavior RecordBehaviorLocked(int sessionId, DateTimeOffset now, bool copy, IReadOnlyList<ClipboardFinding> findings, ClipboardContentMeta meta)
+    {
+        if (!_behavior.TryGetValue(sessionId, out var b))
         {
-            var detector = _detectorConfigs.Get(policy.ResolvedHash, pii.Id, config);
-            return PiiMatchReporting.CollapseBulkMatches(PiiDiscoveryDetector.Scan(text, detector), BulkScope).ToList();
+            _behavior[sessionId] = b = new SessionBehavior();
         }
-        catch (Exception ex)
+        foreach (var q in new[] { b.Copies, b.Pastes })
         {
-            // Type only: a regex timeout exception carries the input text.
-            _logger.LogWarning("[CLIPBOARD] Session {Session}: PII scan failed ({Error}); no PII findings for this change.",
-                session.SessionId, ex.GetType().Name);
-            return new();
+            while (q.Count > 0 && now - q.Peek() > BehaviorWindow) q.Dequeue();
+            while (q.Count > 100) q.Dequeue();
         }
+        (copy ? b.Copies : b.Pastes).Enqueue(now);
+        var large = meta.SizeChars > LargeVolumeChars || findings.Count > LargeVolumeFindings || meta.FileCount > LargeVolumeFiles;
+        return new ClipboardBehavior(b.Copies.Count, b.Pastes.Count, RapidCopyPaste: false, LargeVolume: large);
     }
 
     // Serial-number comparison, so a wrapped uint still counts as newer.
@@ -283,15 +382,5 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             _sensitive.Remove(sessionId); // new content: whatever was sensitive is no longer on the clipboard
             return true;
         }
-    }
-
-    // The policy that made this observation happen: monitor_clipboard, or
-    // block_sensitive_clipboard when only that one is on.
-    private static string? ClipboardPolicyId(PolicyResponse? policy, ClipboardPolicySnapshot clipboard)
-    {
-        var type = clipboard.MonitorClipboardPolicy
-            ? ClipboardPolicySnapshot.MonitorClipboardType
-            : ClipboardPolicySnapshot.BlockSensitiveClipboardType;
-        return policy?.Policies.FirstOrDefault(p => p.Type == type && p.Enabled)?.Id;
     }
 }

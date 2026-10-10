@@ -24,7 +24,11 @@ public record PolicyItem(
     [property: JsonPropertyName("discovery_config")] DiscoveryConfig? DiscoveryConfig = null,
     // Only populated for type="detect_phishing_url" (manager migration
     // 0035); null = every setting at its default (see PhishingConfig).
-    [property: JsonPropertyName("phishing_config")] PhishingConfig? PhishingConfig = null);
+    [property: JsonPropertyName("phishing_config")] PhishingConfig? PhishingConfig = null,
+    // Only for type="monitor_clipboard" / "block_sensitive_clipboard"
+    // (migration 0037): clipboard security's own settings. Independent of
+    // pii_discovery -- see ClipboardSecuritySettings.
+    [property: JsonPropertyName("clipboard_config")] ClipboardConfig? ClipboardConfig = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known
@@ -100,6 +104,27 @@ public record PhishingConfig(
     [property: JsonPropertyName("email_url_checks_enabled")] bool? EmailUrlChecksEnabled = null,
     [property: JsonPropertyName("email_min_confidence")] double? EmailMinConfidence = null,
     [property: JsonPropertyName("email_min_alert_risk")] int? EmailMinAlertRisk = null);
+
+// Clipboard security settings (all optional; see ClipboardSecuritySettings
+// for defaults and how the two clipboard policies' configs combine).
+public record ClipboardConfig(
+    // Clipboard detectors to run (ClipboardDetectors.All); absent = all.
+    [property: JsonPropertyName("detectors")] List<string>? Detectors = null,
+    // 0-1: findings below are discarded (default 0.5).
+    [property: JsonPropertyName("min_confidence")] double? MinConfidence = null,
+    // 0-100: copy events below this risk are not reported (default 0).
+    [property: JsonPropertyName("min_risk")] int? MinRisk = null,
+    // category -> ignore | log | block (credentials, secrets, financial,
+    // identity, authentication, urls, files, images).
+    [property: JsonPropertyName("handling")] Dictionary<string, string>? Handling = null,
+    // everywhere | listed_apps_only
+    [property: JsonPropertyName("paste_block_mode")] string? PasteBlockMode = null,
+    [property: JsonPropertyName("allowed_apps")] List<string>? AllowedApps = null,
+    [property: JsonPropertyName("blocked_apps")] List<string>? BlockedApps = null,
+    // Report copied files' base names (default: count and extensions only).
+    [property: JsonPropertyName("include_file_names")] bool? IncludeFileNames = null,
+    // keyboard | keyboard_and_clipboard
+    [property: JsonPropertyName("paste_enforcement")] string? PasteEnforcement = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,
