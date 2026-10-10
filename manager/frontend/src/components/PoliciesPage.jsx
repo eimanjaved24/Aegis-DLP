@@ -8,7 +8,7 @@ import PolicyFormModal from './PolicyFormModal';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
-const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy', block_printing: 'Block printing', detect_phishing_url: 'Detect phishing (browser URLs, optional email)', monitor_clipboard: 'Monitor clipboard', block_sensitive_clipboard: 'Block sensitive paste (best effort)', detect_screen_text: 'Detect on-screen text (OCR)', };
+const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy', block_printing: 'Block all printing (legacy)', monitor_printing: 'Monitor printing', block_sensitive_printing: 'Block sensitive printing', detect_phishing_url: 'Detect phishing (browser URLs, optional email)', monitor_clipboard: 'Monitor clipboard', block_sensitive_clipboard: 'Block sensitive paste (best effort)', detect_screen_text: 'Detect on-screen text (OCR)', };
 
 const STATUS_LABELS = {
   synced: 'Synced',

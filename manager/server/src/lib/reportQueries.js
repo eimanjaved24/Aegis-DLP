@@ -59,6 +59,13 @@ const { supabase } = require('./supabaseClient');
 //   else in this file is unchanged from the original standalone design.
 // ---------------------------------------------------------------------
 
+// Since migration 0038 print_events also logs allowed jobs (monitor_printing).
+// A print *violation* is a blocked / attempted job, or an allowed job whose
+// content was judged sensitive or suspicious -- the same rows
+// incidentize_print_event turns into incidents. Older rows have no verdict
+// and are blocked/attempted only, so they match the first branch.
+const PRINT_VIOLATION_FILTER = 'outcome.in.(blocked,attempted),verdict.in.(sensitive,suspicious)';
+
 const REPORT_TYPES = ['summary', 'top-users', 'top-violation-types', 'usb', 'file-copy', 'printing', 'browser-upload'];
 
 const DEFAULT_RANGE_DAYS = 7;
@@ -106,6 +113,7 @@ async function getSummaryReport({ fromDate, toDate }) {
   const { count: printCount, error: printError } = await supabase
     .from('print_events')
     .select('*', { count: 'exact', head: true })
+    .or(PRINT_VIOLATION_FILTER)
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());
   if (printError) throw printError;
@@ -166,6 +174,7 @@ async function getTopUsersReport({ fromDate, toDate }) {
     .from('print_events')
     .select('user_name')
     .not('user_name', 'is', null)
+    .or(PRINT_VIOLATION_FILTER)
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());
   if (error) throw error;
@@ -205,6 +214,7 @@ async function getTopViolationTypesReport({ fromDate, toDate }) {
   const { data: printRows, error: printError } = await supabase
     .from('print_events')
     .select('outcome')
+    .in('outcome', ['blocked', 'attempted'])
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());
   if (printError) throw printError;
@@ -355,7 +365,7 @@ async function countFalsePositives(source, fromDate, toDate) {
 async function getPrintingReport({ fromDate, toDate }) {
   const { data, error } = await supabase
     .from('print_events')
-    .select('printer_name, outcome')
+    .select('printer_name, outcome, verdict')
     .gte('occurred_at', fromDate.toISOString())
     .lte('occurred_at', toDate.toISOString());
   if (error) throw error;
@@ -374,13 +384,19 @@ async function getPrintingReport({ fromDate, toDate }) {
 
   const blocked = (data || []).filter((r) => r.outcome === 'blocked').length;
   const attempted = (data || []).filter((r) => r.outcome === 'attempted').length;
+  const allowed = (data || []).filter((r) => r.outcome === 'allowed').length;
+  const allowedSensitive = (data || []).filter((r) => r.outcome === 'allowed' && ['sensitive', 'suspicious'].includes(r.verdict)).length;
   const falsePositives = await countFalsePositives('printing', fromDate, toDate);
 
   return {
     stats: [
-      { label: 'Total print attempts', value: (data || []).length },
-      { label: 'Blocked', value: blocked },
-      { label: 'Attempted (allowed)', value: attempted },
+      { label: 'Total print jobs logged', value: (data || []).length },
+      { label: 'Blocked (confirmed)', value: blocked },
+      // 'attempted' = a block was decided but deletion failed, could not be
+      // confirmed, or came too late: the job may have printed.
+      { label: 'Block attempted (may have printed)', value: attempted },
+      { label: 'Allowed', value: allowed },
+      { label: 'Allowed with sensitive/suspicious content', value: allowedSensitive },
       { label: 'Marked false positive', value: falsePositives },
     ],
     columns: [

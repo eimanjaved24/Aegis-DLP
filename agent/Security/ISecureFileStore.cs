@@ -28,7 +28,7 @@ namespace EndpointDlp.Agent.Security;
 // PiiScanEventQueue) is already synchronous, and both DPAPI and File I/O
 // underneath this are blocking OS calls either way -- an async surface
 // here would only push .Result/await plumbing up into
-// FileActivityWatcher, WindowsPrintEnforcer, BrowserUploadDetector,
+// FileActivityWatcher, PrintJobMonitor, BrowserUploadDetector,
 // Worker, and PolicyWorker for no real concurrency benefit, which is
 // exactly the kind of architecture-wide change this feature is scoped
 // to avoid (see the "do not redesign the whole agent" ground rule).

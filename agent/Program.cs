@@ -111,8 +111,18 @@ builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<AgentHealthCollector>();
 builder.Services.AddHostedService<RemoteCommandWorker>();
-builder.Services.AddSingleton<IPrintEnforcer, WindowsPrintEnforcer>();
+// Print security (monitor_printing / block_sensitive_printing / legacy
+// block_printing): spooler access, per-job decisions, the job monitor and
+// the always-on event uploader.
 builder.Services.AddSingleton<PrintEventQueue>();
+builder.Services.AddSingleton<PrintPolicyState>();
+builder.Services.AddSingleton<IPrintSpooler, WindowsPrintSpooler>();
+builder.Services.AddSingleton(sp => new PrintJobProcessor(
+    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>()));
+builder.Services.AddSingleton<IPrintMonitor>(sp => new PrintJobMonitor(
+    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintJobProcessor>(), sp.GetRequiredService<PrintPolicyState>(),
+    sp.GetRequiredService<ILogger<PrintJobMonitor>>()));
+builder.Services.AddHostedService<PrintEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();

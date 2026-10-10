@@ -6,6 +6,7 @@ const { createAlert } = require('../lib/alerts');
 const { logAuditAction } = require('../lib/auditLog');
 const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectionTypes');
 const { validateClipboardConfig } = require('../lib/clipboardSecurity');
+const { validatePrintConfig } = require('../lib/printSecurity');
 
 const router = express.Router();
 
@@ -17,8 +18,13 @@ const VALID_TYPES = new Set([
   // Migration 0031. block_sensitive_clipboard implies clipboard monitoring
   // on the agent. The two clipboard types carry clipboard_config (0037).
   'monitor_clipboard', 'block_sensitive_clipboard', 'detect_screen_text',
+  // Migration 0038. Print security: monitoring and sensitive-print blocking
+  // as separate controls, both carrying print_config. block_printing above
+  // keeps its legacy block-every-job behavior.
+  'monitor_printing', 'block_sensitive_printing',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
+const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -242,6 +248,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
+    print_config: printConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -338,6 +345,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // print_config: optional, only for the two print policy types.
+  if (printConfig !== undefined && printConfig !== null) {
+    if (type !== undefined && !PRINT_TYPES.has(type)) {
+      return 'print_config can only be set on a monitor_printing or block_sensitive_printing policy';
+    }
+    const result = validatePrintConfig(printConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -388,6 +406,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
+    print_config: printConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -406,6 +425,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       // Only clipboard types carry the column (0037), so other policy types
       // still insert on a database without that migration.
       ...(CLIPBOARD_TYPES.has(type) ? { clipboard_config: validateClipboardConfig(clipboardConfig).value } : {}),
+      // Same for the print types (0038).
+      ...(PRINT_TYPES.has(type) ? { print_config: validatePrintConfig(printConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -456,6 +477,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     discovery_config: discoveryConfig,
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
+    print_config: printConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -475,6 +497,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (CLIPBOARD_TYPES.has(type)) {
       update.clipboard_config = validateClipboardConfig(clipboardConfig).value;
     }
+    if (PRINT_TYPES.has(type)) {
+      update.print_config = validatePrintConfig(printConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -488,12 +513,19 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (clipboardConfig !== undefined) {
       update.clipboard_config = validateClipboardConfig(clipboardConfig).value;
     }
+    if (printConfig !== undefined) {
+      update.print_config = validatePrintConfig(printConfig).value;
+    }
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
   }
 
   const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
+  // Leaving a print type drops its print_config (only print types may carry one).
+  if (type !== undefined && !PRINT_TYPES.has(type) && before && PRINT_TYPES.has(before.type)) {
+    update.print_config = null;
+  }
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();
 

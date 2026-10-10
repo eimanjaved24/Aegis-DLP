@@ -27,6 +27,20 @@ internal sealed class PdfTextExtractor : IFileTextExtractor
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return ExtractStream(stream, limits);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return TextExtractionResult.Fail(TextExtractionStatus.Unreadable, "file could not be read (locked or access denied)");
+        }
+    }
+
+    // Same extraction over an already-open, seekable stream (print spool
+    // data read into memory by PrintContentInspector).
+    public static TextExtractionResult ExtractStream(Stream stream, TextExtractionLimits limits)
+    {
+        try
+        {
             using var document = PdfDocument.Open(stream, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true });
 
             var text = new BoundedText(limits.MaxExtractedChars);

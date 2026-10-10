@@ -5,6 +5,7 @@ const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
+const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
   validateClipboardEventItem,
@@ -288,6 +289,9 @@ router.get('/policy', async (req, res) => {
       // (migration 0037); null = every clipboard setting at its default.
       // Clipboard security reads nothing else -- not discovery_config.
       clipboard_config: p.clipboard_config ?? null,
+      // Only meaningful for monitor_printing / block_sensitive_printing
+      // (migration 0038); null = every print setting at its default.
+      print_config: p.print_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -511,41 +515,7 @@ router.post('/file-events', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
-const VALID_PRINT_OUTCOMES = new Set(['blocked', 'attempted']);
 const MAX_PRINT_EVENTS_PER_BATCH = 1000;
-
-function validatePrintEventItem(item, index) {
-  if (!item || typeof item !== 'object') {
-    return `events[${index}] must be an object`;
-  }
-  const { outcome, document_name: documentName, printer_name: printerName, user_name: userName, page_count: pageCount, occurred_at: occurredAt } =
-    item;
-
-  if (!outcome || !VALID_PRINT_OUTCOMES.has(outcome)) {
-    return `events[${index}].outcome must be one of: ${[...VALID_PRINT_OUTCOMES].join(', ')}`;
-  }
-  if (!printerName || typeof printerName !== 'string') {
-    return `events[${index}].printer_name is required`;
-  }
-  if (documentName !== undefined && documentName !== null && typeof documentName !== 'string') {
-    return `events[${index}].document_name must be a string or null`;
-  }
-  if (userName !== undefined && userName !== null && typeof userName !== 'string') {
-    return `events[${index}].user_name must be a string or null`;
-  }
-  if (
-    pageCount !== undefined &&
-    pageCount !== null &&
-    (typeof pageCount !== 'number' || !Number.isInteger(pageCount) || pageCount < 0)
-  ) {
-    return `events[${index}].page_count must be a non-negative integer or null`;
-  }
-  if (!occurredAt || Number.isNaN(Date.parse(occurredAt))) {
-    return `events[${index}].occurred_at must be a valid timestamp`;
-  }
-
-  return null;
-}
 
 function validateBrowserUploadEventItem(item, index) {
   if (!item || typeof item !== 'object') {
@@ -798,7 +768,14 @@ router.post('/file-classifications', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
-// POST /api/agents/print-events -- UNCHANGED from main.
+// POST /api/agents/print-events
+// Requires "Authorization: Bearer <token>". Print job events (lib/
+// printSecurity.js): the 0012 shape from older agents (blocked / attempted,
+// inserted as before) and print-security events (migration 0038: allowed,
+// blocked or attempted, with destination, inspection, masked findings, risk,
+// decision and enforcement outcome), ingested idempotently by event_id so a
+// re-sent batch never duplicates a row or an incident. Rows are converted to
+// incidents + alerts by incidentize_print_event.
 router.post('/print-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -821,21 +798,23 @@ router.post('/print-events', async (req, res) => {
     }
   }
 
-  const rows = events.map((item) => ({
-    endpoint_id: endpoint.id,
-    outcome: item.outcome,
-    document_name: item.document_name || null,
-    printer_name: item.printer_name,
-    user_name: item.user_name || null,
-    page_count: item.page_count ?? null,
-    occurred_at: item.occurred_at,
-  }));
+  const rows = events.map((item) => toPrintRow(endpoint.id, item));
+  const legacyRows = rows.filter((r) => !r.event_id);
+  const securityRows = rows.filter((r) => r.event_id);
 
-  const { error } = await supabase.from('print_events').insert(rows);
-
-  if (error) {
-    console.error('[print-events] batch insert failed:', error.message);
-    return res.status(500).json({ error: 'internal error' });
+  if (legacyRows.length > 0) {
+    const { error } = await supabase.from('print_events').insert(legacyRows);
+    if (error) {
+      console.error('[print-events] batch insert failed:', error.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+  }
+  if (securityRows.length > 0) {
+    const { error } = await supabase.from('print_events').upsert(securityRows, { onConflict: 'event_id', ignoreDuplicates: true });
+    if (error) {
+      console.error('[print-events] batch upsert failed:', error.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
   }
 
   return res.status(200).json({ ok: true, inserted: rows.length });

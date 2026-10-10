@@ -57,7 +57,7 @@ public class RemoteCommandForceScanTests : IDisposable
             new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 
-    private sealed class NoEnforcer : IUsbEnforcer, IFileCopyEnforcer, IPrintEnforcer
+    private sealed class NoEnforcer : IUsbEnforcer, IFileCopyEnforcer, IPrintMonitor
     {
         UsbEnforcementResult IUsbEnforcer.Block() => throw new NotSupportedException();
         UsbEnforcementResult IUsbEnforcer.Unblock() => throw new NotSupportedException();
@@ -65,9 +65,8 @@ public class RemoteCommandForceScanTests : IDisposable
         FileCopyEnforcementResult IFileCopyEnforcer.Block(IReadOnlyList<string> extensions) => throw new NotSupportedException();
         FileCopyEnforcementResult IFileCopyEnforcer.Unblock() => throw new NotSupportedException();
         bool IFileCopyEnforcer.IsCurrentlyBlocked() => false;
-        PrintEnforcementResult IPrintEnforcer.Block() => throw new NotSupportedException();
-        PrintEnforcementResult IPrintEnforcer.Unblock() => throw new NotSupportedException();
-        bool IPrintEnforcer.IsCurrentlyBlocked() => false;
+        PrintMonitorResult IPrintMonitor.Apply(PrintPolicySnapshot snapshot) => throw new NotSupportedException();
+        bool IPrintMonitor.IsWatching => false;
     }
 
     private (RemoteCommandWorker Worker, FileActivityWatcher Watcher, FakeManager Manager) Build()

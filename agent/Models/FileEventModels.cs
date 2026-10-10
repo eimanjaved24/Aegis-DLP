@@ -54,13 +54,97 @@ public record FileEventItem(
     // hashed, and always on deletes (nothing left to hash).
     [property: JsonPropertyName("hash_skip_reason")] string? HashSkipReason = null);
 
+// One print job, reported once (see PrintJobProcessor). The first six
+// fields are the original (pre-0038) shape; everything after them is print
+// security (migration 0038) and is null only in events queued by an older
+// agent build. Findings carry masked values only -- never document text.
 public record PrintEventItem(
     [property: JsonPropertyName("outcome")] string Outcome,
     [property: JsonPropertyName("document_name")] string? DocumentName,
     [property: JsonPropertyName("printer_name")] string PrinterName,
     [property: JsonPropertyName("user_name")] string? UserName,
     [property: JsonPropertyName("page_count")] int? PageCount,
-    [property: JsonPropertyName("occurred_at")] string OccurredAt);
+    [property: JsonPropertyName("occurred_at")] string OccurredAt,
+    [property: JsonPropertyName("event_id")] string? EventId = null,
+    [property: JsonPropertyName("job_key")] string? JobKey = null,
+    [property: JsonPropertyName("job_id")] long? JobId = null,
+    [property: JsonPropertyName("lifecycle")] string? Lifecycle = null,
+    [property: JsonPropertyName("decision")] string? Decision = null,
+    [property: JsonPropertyName("decision_reason")] string? DecisionReason = null,
+    [property: JsonPropertyName("matched_rule")] string? MatchedRule = null,
+    [property: JsonPropertyName("would_block")] bool? WouldBlock = null,
+    [property: JsonPropertyName("policy_source")] string? PolicySource = null,
+    [property: JsonPropertyName("policy_hash")] string? PolicyHash = null,
+    [property: JsonPropertyName("policy_id")] string? PolicyId = null,
+    [property: JsonPropertyName("enforcement_result")] string? EnforcementResult = null,
+    [property: JsonPropertyName("enforcement_detail")] string? EnforcementDetail = null,
+    [property: JsonPropertyName("possible_leakage")] bool? PossibleLeakage = null,
+    [property: JsonPropertyName("hold_result")] string? HoldResult = null,
+    [property: JsonPropertyName("destination_type")] string? DestinationType = null,
+    [property: JsonPropertyName("destination_confidence")] string? DestinationConfidence = null,
+    [property: JsonPropertyName("destination_evidence")] string? DestinationEvidence = null,
+    [property: JsonPropertyName("printer_meta")] PrintPrinterMeta? PrinterMeta = null,
+    [property: JsonPropertyName("document_meta")] PrintDocumentMeta? DocumentMeta = null,
+    [property: JsonPropertyName("user_context")] PrintUserContext? UserContext = null,
+    [property: JsonPropertyName("inspection_status")] string? InspectionStatus = null,
+    [property: JsonPropertyName("inspection_detail")] string? InspectionDetail = null,
+    [property: JsonPropertyName("findings")] List<PrintFindingItem>? Findings = null,
+    [property: JsonPropertyName("verdict")] string? Verdict = null,
+    [property: JsonPropertyName("confidence")] double? Confidence = null,
+    [property: JsonPropertyName("risk_score")] int? RiskScore = null,
+    [property: JsonPropertyName("risk_band")] string? RiskBand = null,
+    [property: JsonPropertyName("risk_reasons")] List<PrintRiskReasonItem>? RiskReasons = null,
+    [property: JsonPropertyName("submitted_at")] string? SubmittedAt = null,
+    [property: JsonPropertyName("observed_at")] string? ObservedAt = null);
+
+public record PrintPrinterMeta(
+    [property: JsonPropertyName("printer_id")] string PrinterId,
+    [property: JsonPropertyName("server_name")] string? ServerName,
+    [property: JsonPropertyName("share_name")] string? ShareName,
+    [property: JsonPropertyName("port_name")] string? PortName,
+    [property: JsonPropertyName("port_monitor")] string? PortMonitor,
+    [property: JsonPropertyName("driver_name")] string? DriverName,
+    [property: JsonPropertyName("datatype")] string? Datatype,
+    [property: JsonPropertyName("is_network")] bool IsNetwork,
+    [property: JsonPropertyName("is_shared")] bool IsShared,
+    [property: JsonPropertyName("is_local")] bool IsLocal,
+    // PRINTER_ATTRIBUTE_QUEUED: printing starts only after the last page is
+    // spooled -- the setting that gives enforcement the widest window.
+    [property: JsonPropertyName("starts_after_last_page")] bool StartsAfterLastPage,
+    [property: JsonPropertyName("metadata_status")] string MetadataStatus,
+    [property: JsonPropertyName("metadata_error")] string? MetadataError);
+
+public record PrintDocumentMeta(
+    [property: JsonPropertyName("size_bytes")] long? SizeBytes,
+    [property: JsonPropertyName("total_pages")] int? TotalPages,
+    [property: JsonPropertyName("pages_printed")] int? PagesPrinted,
+    [property: JsonPropertyName("copies")] int? Copies,
+    [property: JsonPropertyName("datatype")] string? Datatype,
+    [property: JsonPropertyName("spool_format")] string? SpoolFormat,
+    // The spooler never reports the source file; it is not guessed from the title.
+    [property: JsonPropertyName("source_path_status")] string SourcePathStatus,
+    [property: JsonPropertyName("title_available")] bool TitleAvailable);
+
+public record PrintUserContext(
+    [property: JsonPropertyName("user_name")] string? UserName,
+    [property: JsonPropertyName("submitting_machine")] string? SubmittingMachine,
+    [property: JsonPropertyName("session_id")] int? SessionId,
+    [property: JsonPropertyName("session_attribution")] string SessionAttribution,
+    [property: JsonPropertyName("application")] string? Application,
+    [property: JsonPropertyName("application_attribution")] string ApplicationAttribution);
+
+public record PrintFindingItem(
+    [property: JsonPropertyName("detector")] string Detector,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("confidence")] double Confidence,
+    [property: JsonPropertyName("masked_value")] string MaskedValue,
+    [property: JsonPropertyName("count")] int Count,
+    [property: JsonPropertyName("reason")] string Reason);
+
+public record PrintRiskReasonItem(
+    [property: JsonPropertyName("code")] string Code,
+    [property: JsonPropertyName("points")] int Points,
+    [property: JsonPropertyName("description")] string Description);
 
 public record PrintEventBatchRequest(
     [property: JsonPropertyName("events")] List<PrintEventItem> Events);

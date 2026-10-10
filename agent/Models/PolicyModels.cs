@@ -28,7 +28,10 @@ public record PolicyItem(
     // Only for type="monitor_clipboard" / "block_sensitive_clipboard"
     // (migration 0037): clipboard security's own settings. Independent of
     // pii_discovery -- see ClipboardSecuritySettings.
-    [property: JsonPropertyName("clipboard_config")] ClipboardConfig? ClipboardConfig = null);
+    [property: JsonPropertyName("clipboard_config")] ClipboardConfig? ClipboardConfig = null,
+    // Only for type="monitor_printing" / "block_sensitive_printing"
+    // (migration 0038): print security's settings. See PrintSecuritySettings.
+    [property: JsonPropertyName("print_config")] PrintConfig? PrintConfig = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known
@@ -125,6 +128,43 @@ public record ClipboardConfig(
     [property: JsonPropertyName("include_file_names")] bool? IncludeFileNames = null,
     // keyboard | keyboard_and_clipboard
     [property: JsonPropertyName("paste_enforcement")] string? PasteEnforcement = null);
+
+// Print security settings (all optional; see PrintSecuritySettings.From for
+// defaults and how the two print policies' configs combine).
+public record PrintConfig(
+    // Read spool content and run the print detectors. Default: on when
+    // block_sensitive_printing is enabled, off for monitoring alone.
+    [property: JsonPropertyName("inspect_content")] bool? InspectContent = null,
+    // PrintDetectors.All subset; absent = all.
+    [property: JsonPropertyName("detectors")] List<string>? Detectors = null,
+    // 0-1: findings below are discarded (default 0.6).
+    [property: JsonPropertyName("min_confidence")] double? MinConfidence = null,
+    // 0-100: risk at/above which a job with findings is "sensitive" (default 50).
+    [property: JsonPropertyName("block_min_risk")] int? BlockMinRisk = null,
+    // 0-100: risk at/above which it is at least "suspicious" (default 25).
+    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
+    // allow | block, per verdict, and for clean jobs (default_action).
+    [property: JsonPropertyName("sensitive_action")] string? SensitiveAction = null,
+    [property: JsonPropertyName("suspicious_action")] string? SuspiciousAction = null,
+    [property: JsonPropertyName("unclassified_action")] string? UnclassifiedAction = null,
+    [property: JsonPropertyName("default_action")] string? DefaultAction = null,
+    // Let an allow rule exempt a job from sensitive-content blocking (default false).
+    [property: JsonPropertyName("allow_rules_override_sensitive")] bool? AllowRulesOverrideSensitive = null,
+    [property: JsonPropertyName("allowed_printers")] List<string>? AllowedPrinters = null,
+    [property: JsonPropertyName("blocked_printers")] List<string>? BlockedPrinters = null,
+    [property: JsonPropertyName("allowed_users")] List<string>? AllowedUsers = null,
+    [property: JsonPropertyName("blocked_users")] List<string>? BlockedUsers = null,
+    [property: JsonPropertyName("allowed_apps")] List<string>? AllowedApps = null,
+    [property: JsonPropertyName("blocked_apps")] List<string>? BlockedApps = null,
+    // PrintDestinations values.
+    [property: JsonPropertyName("allowed_destinations")] List<string>? AllowedDestinations = null,
+    [property: JsonPropertyName("blocked_destinations")] List<string>? BlockedDestinations = null,
+    // Pause a job while it is inspected when blocking is on (default true).
+    [property: JsonPropertyName("hold_jobs_for_inspection")] bool? HoldJobsForInspection = null,
+    // Spool files larger than this are not inspected (1-200, default 50).
+    [property: JsonPropertyName("max_inspect_mb")] int? MaxInspectMb = null,
+    // How long to wait for spooling and inspection (5-120 s, default 30).
+    [property: JsonPropertyName("inspect_timeout_seconds")] int? InspectTimeoutSeconds = null);
 
 public record CustomRegexRuleConfig(
     [property: JsonPropertyName("name")] string Name,

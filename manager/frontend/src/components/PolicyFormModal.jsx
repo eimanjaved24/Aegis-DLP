@@ -5,11 +5,15 @@ import { useGroups } from '../hooks/useGroups';
 import { createPolicy, updatePolicy } from '../lib/api';
 import ClipboardSecuritySettings from './ClipboardSecuritySettings';
 import { buildClipboardConfig, clipboardFormState } from '../lib/clipboardConfig';
+import PrintSecuritySettings from './PrintSecuritySettings';
+import { broadBlockingWarnings, buildPrintConfig, printFormState } from '../lib/printConfig';
 
 const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
-  { value: 'block_printing', label: 'Block printing' },
+  { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
+  { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
+  { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
   { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
   { value: 'detect_phishing_url', label: 'Detect phishing (browser URLs, optional email)' },
   { value: 'monitor_clipboard', label: 'Clipboard security: monitor (independent of PII discovery)' },
@@ -124,6 +128,11 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // not part of PII discovery.
   const [clipboardState, setClipboardState] = useState(() => clipboardFormState(policy?.clipboard_config));
   const isClipboardType = type === 'monitor_clipboard' || type === 'block_sensitive_clipboard';
+
+  // Print security settings (migration 0038). inspect_content left unset
+  // follows the type's default (on only for blocking, matching the agent).
+  const [printState, setPrintState] = useState(() => printFormState(policy?.print_config));
+  const isPrintType = type === 'monitor_printing' || type === 'block_sensitive_printing';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -322,6 +331,21 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       clipboardConfig = built.config;
     }
 
+    let printConfig = null;
+    if (isPrintType) {
+      const built = buildPrintConfig(printState, type === 'block_sensitive_printing');
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      printConfig = built.config;
+      const warnings = type === 'block_sensitive_printing' && enabled ? broadBlockingWarnings(printState) : [];
+      if (warnings.length > 0
+        && !window.confirm(`This policy blocks broadly:\n\n- ${warnings.join('\n- ')}\n\nSave it anyway?`)) {
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -336,6 +360,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       discovery_config: discoveryConfig,
       phishing_config: phishingConfig,
       clipboard_config: clipboardConfig,
+      print_config: printConfig,
     };
 
     try {
@@ -431,6 +456,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isClipboardType && (
           <ClipboardSecuritySettings type={type} state={clipboardState} onChange={setClipboardState} />
         )}
+
+        {isPrintType && <PrintSecuritySettings type={type} state={printState} onChange={setPrintState} />}
 
         {type === 'detect_phishing_url' && (
           <div className="space-y-3 rounded-md border border-slate-200 p-3">

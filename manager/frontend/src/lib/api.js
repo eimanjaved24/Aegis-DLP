@@ -145,6 +145,17 @@ export function fetchFileEventFilters() {
 // README's "8. Browser upload detection" section). Same server-side
 // filtering/pagination reasoning as fetchFileEvents above (see
 // routes/browserUploadEvents.js).
+// Print jobs (GET /api/print-events, migrations 0012 + 0038).
+export function fetchPrintEvents(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`/api/print-events?${params.toString()}`);
+}
+
 export function fetchBrowserUploadEvents(filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {

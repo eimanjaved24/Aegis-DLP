@@ -17,13 +17,14 @@ namespace EndpointDlp.Agent.Services;
 // FileEventQueue's header for why a print event's document/printer
 // details are worth protecting at rest, not just in transit.
 //
-// Not safe for concurrent use from multiple threads calling Enqueue and
-// PeekBatch/RemoveFlushed at the same time without external locking beyond
-// what's here -- WindowsPrintEnforcer only ever enqueues from its per-
-// printer watch threads (which this class's internal lock serializes
-// against each other) and flushes from its own periodic timer callback.
-public class PrintEventQueue
+// Enqueue comes from PrintJobProcessor's worker tasks and flushing from
+// PrintEventUploader; this class's lock serializes them. Bounded: past
+// MaxQueuedEvents (the manager unreachable for a long time) new events are
+// dropped and logged rather than growing the file without limit.
+public class PrintEventQueue : IPrintEventSink
 {
+    public const int MaxQueuedEvents = 20_000;
+
     private readonly object _lock = new();
 
     private readonly string _configDir;
@@ -80,6 +81,11 @@ public class PrintEventQueue
         lock (_lock)
         {
             EnsureMigrated();
+            if (_store.CountLines(QueuePath) >= MaxQueuedEvents)
+            {
+                _logger?.LogError("Print event queue is full ({Max} events waiting for the manager); dropping the event for job {Job}.", MaxQueuedEvents, item.JobId);
+                return;
+            }
             var bytes = JsonSerializer.SerializeToUtf8Bytes(item);
             _store.AppendEncryptedLine(QueuePath, bytes);
         }

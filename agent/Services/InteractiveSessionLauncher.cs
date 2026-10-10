@@ -37,7 +37,7 @@ namespace EndpointDlp.Agent.Services;
 // happened; this class waits for it and only ever reports success if
 // that exit code says the lock genuinely happened -- same "verify, don't
 // assume" discipline this agent uses everywhere else (see
-// WindowsPrintEnforcer's pause+delete check, UpdateWorker's hash+
+// PrintJobMonitor's pause+delete check, UpdateWorker's hash+
 // signature gate).
 [SupportedOSPlatform("windows")]
 public static class InteractiveSessionLauncher

@@ -16,8 +16,9 @@ namespace EndpointDlp.Agent;
 // Three enforcement channels today: block_usb_storage (preventive -- see
 // IUsbEnforcer/WindowsUsbStorageEnforcer) and block_file_copy (reactive
 // detect-and-delete, NOT prevention -- see IFileCopyEnforcer's doc comment
-// before assuming otherwise), and block_printing (reactive pause+delete of
-// spooled jobs, also NOT prevention -- see IPrintEnforcer's doc comment).
+// before assuming otherwise), and print security (monitor_printing /
+// block_sensitive_printing / legacy block_printing: per-job pause+delete of
+// spooled jobs, also NOT guaranteed prevention -- see PrintJobMonitor).
 public class PolicyWorker : BackgroundService
 {
     private readonly ILogger<PolicyWorker> _logger;
@@ -26,7 +27,7 @@ public class PolicyWorker : BackgroundService
     private readonly PolicyStore _policyStore;
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
-    private readonly IPrintEnforcer _printEnforcer;
+    private readonly IPrintMonitor _printMonitor;
     private readonly PhishingDetectionState _phishingDetectionState;
     private readonly ClipboardPolicyState _clipboardPolicyState;
     private readonly ScreenTextPolicyState _screenTextPolicyState;
@@ -39,7 +40,7 @@ public class PolicyWorker : BackgroundService
         PolicyStore policyStore,
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
-        IPrintEnforcer printEnforcer,
+        IPrintMonitor printMonitor,
         PhishingDetectionState phishingDetectionState,
         ClipboardPolicyState clipboardPolicyState,
         ScreenTextPolicyState screenTextPolicyState,
@@ -51,7 +52,7 @@ public class PolicyWorker : BackgroundService
         _policyStore = policyStore;
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
-        _printEnforcer = printEnforcer;
+        _printMonitor = printMonitor;
         _phishingDetectionState = phishingDetectionState;
         _clipboardPolicyState = clipboardPolicyState;
         _screenTextPolicyState = screenTextPolicyState;
@@ -75,11 +76,11 @@ public class PolicyWorker : BackgroundService
             // live already-connected-device disable needs re-running for a
             // device that was replugged while the service was stopped).
             _logger.LogInformation(
-                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}, printing blocked={PrintBlocked}.",
+                "Reconciling policy enforcement with last cached policy on startup (resolved_hash={Hash}). USB storage blocked={UsbBlocked}, file-copy blocking active={FileCopyBlocking}, print monitoring active={PrintWatching}.",
                 cached.ResolvedHash,
                 _usbEnforcer.IsCurrentlyBlocked(),
                 _fileCopyEnforcer.IsCurrentlyBlocked(),
-                _printEnforcer.IsCurrentlyBlocked());
+                _printMonitor.IsWatching);
             ApplyEffectivePolicies(cached);
         }
 
@@ -175,7 +176,7 @@ public class PolicyWorker : BackgroundService
     }
 
     // Applies real enforcement for every policy type this agent knows how
-    // to enforce (block_usb_storage, block_file_copy and block_printing) and logs every action
+    // to enforce (block_usb_storage, block_file_copy and the print policies) and logs every action
     // taken -- including no-ops ("already in that state") and failures, not
     // just "policy received". Returns false if any enforcement action
     // failed, so the caller can withhold the ack.
@@ -240,24 +241,26 @@ public class PolicyWorker : BackgroundService
                 fileCopyResult.Detail);
         }
 
-        var printItem = policy.Policies.Find(p => p.Type == "block_printing");
-        var shouldBlockPrinting = printItem?.Enabled ?? false;
-
-        var printResult = shouldBlockPrinting ? _printEnforcer.Block() : _printEnforcer.Unblock();
-
+        // Print security: one snapshot of the three print policies, applied
+        // atomically. Monitoring, inspection and enforcement are separate
+        // switches (see PrintPolicySnapshot); legacy block_printing keeps its
+        // block-every-job behavior and wins over the others.
+        var print = PrintPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        var printResult = _printMonitor.Apply(print);
+        var ps = print.Settings;
         if (printResult.Success)
         {
             _logger.LogInformation(
-                "[POLICY] block_printing = {ShouldBlock}. {Detail}",
-                shouldBlockPrinting,
+                "[POLICY] monitor_printing = {Monitor}, block_sensitive_printing = {Block}, block_printing (legacy, blocks every job) = {Legacy}; " +
+                "inspection {Inspect}, {Detectors} detector(s), min confidence {MinConfidence}, block at risk {BlockRisk}, alert at risk {AlertRisk}, " +
+                "actions sensitive/suspicious/unclassified/default = {Sensitive}/{Suspicious}/{Unclassified}/{Default}. {Detail}",
+                print.MonitorPrinting, print.BlockSensitivePrinting, print.LegacyBlockPrinting, print.InspectionActive, ps.Detectors.Count,
+                ps.MinConfidence, ps.BlockMinRisk, ps.AlertMinRisk, ps.SensitiveAction, ps.SuspiciousAction, ps.UnclassifiedAction, ps.DefaultAction,
                 printResult.Detail);
         }
         else
         {
-            _logger.LogError(
-                "[POLICY] Failed to apply block_printing = {ShouldBlock}: {Detail}",
-                shouldBlockPrinting,
-                printResult.Detail);
+            _logger.LogError("[POLICY] Failed to apply print security policies: {Detail}", printResult.Detail);
         }
 
         // No OS-level action here, so nothing to fail -- this just flips
@@ -310,7 +313,9 @@ public class PolicyWorker : BackgroundService
 
         foreach (var item in policy.Policies)
         {
-            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "block_printing" && item.Type != "detect_phishing_url"
+            if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
+                && item.Type != PrintPolicyTypes.LegacyBlockPrinting && item.Type != PrintPolicyTypes.MonitorPrinting
+                && item.Type != PrintPolicyTypes.BlockSensitivePrinting
                 && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
                 && item.Type != ClipboardPolicySnapshot.BlockSensitiveClipboardType
                 && item.Type != ScreenTextPolicyState.DetectScreenTextType)

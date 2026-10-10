@@ -13,14 +13,15 @@ monitoring (the agent watches Desktop/Downloads/Documents, mapped network
 drives, and USB drives for file create/delete/rename/modify/move activity
 and reports it to the console -- visibility/detection only, nothing it sees
 is blocked), **file-copy blocking by extension** (`block_file_copy`) plus
-**policy exceptions** ("block everyone except IT"), and now **printing
-control** (`block_printing`), incident management + alert center, and
+**policy exceptions** ("block everyone except IT"), **print security**
+(`monitor_printing` / `block_sensitive_printing`, plus legacy
+`block_printing`), incident management + alert center, and
 now **admin audit logging** (every admin console write -- who, when, what
 changed, old/new values, IP -- see "Audit logs" below). Read both of these
 carefully:
 `block_file_copy` and `block_printing` are **reactive detect-and-
 delete/pause, not real-time prevention** -- see "block_file_copy: file copy
-blocking by extension" and "Printing control" below before assuming
+blocking by extension" and "Print security" below before assuming
 otherwise. Clipboard monitoring and best-effort keyboard-paste blocking
 are in section 14. Every other enforcement channel (browser upload
 blocking, network shares, etc.), sensitive data discovery (reading/
@@ -73,7 +74,7 @@ authenticated role; writes only ever come from the agent's own
 token-authenticated batch upload call -- see "File activity monitoring"
 below), `print_events` (readable by any authenticated role; writes only
 ever come from the agent's own token-authenticated batch upload call -- see
-"Printing control" below).
+"Print security" below).
 
 ## 1. Create the Supabase project and run the migrations
 
@@ -191,9 +192,10 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   instead, like endpoints/groups); `admin`/`super_admin` only to write.
   `type` is `block_usb_storage`, `block_file_copy`, or `block_printing`;
   `block_file_copy` requires `extensions` (non-empty array) in the same
-  request that sets it. `block_printing` needs no type-specific fields for
-  this version -- printer allowlisting is a future enhancement (see
-  "Printing control" below). `excluded_group_id` is accepted for any type
+  request that sets it. `block_printing` needs no type-specific fields;
+  `monitor_printing` / `block_sensitive_printing` accept an optional
+  `print_config` (printer / user / destination rules, detectors,
+  thresholds, actions -- see "Print security" below). `excluded_group_id` is accepted for any type
   -- see "Policy exceptions" below.
 - `GET /api/policies/:id/sync-status` -- per-endpoint status for one
   policy's own target set: `synced`, `pending`, `never_synced`,
@@ -213,9 +215,14 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
   join, since `file_events` itself only stores `endpoint_id`.
 - `POST /api/agents/print-events` -- agent-facing, `Authorization: Bearer
   <token>`. Accepts a **batch** (`{ events: [...] }`, up to 1000 per call)
-  of print job detection/enforcement events and bulk-inserts them into
-  `print_events`. Same buffer-locally-and-flush-periodically shape as
-  `POST /api/agents/file-events` -- see "Printing control" below.
+  of print job events (allowed, blocked or attempted) and stores them in
+  `print_events` -- idempotently by `event_id` for current agents, as
+  before for older agents' events. Same buffer-locally-and-flush-
+  periodically shape as `POST /api/agents/file-events` -- see "Print
+  security" below.
+- `GET /api/print-events` -- console, any authenticated role. Paginated
+  print jobs, filterable by endpoint, outcome, verdict, destination and
+  date.
 - `GET /health` -- basic liveness check.
 
 All routes above except the agent-facing ones and `/health` require
@@ -505,151 +512,59 @@ is still correctly running. This means sync status can show "Synced" for a
 policy where one specific file on one specific drive briefly slipped
 through; that's expected given the reactive design, not a sync-status bug.
 
-### Printing control (`block_printing`)
+### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 
-**Read this before enabling it: this does NOT prevent a print job.** Like
-`block_file_copy`, this is **reactive detect-and-pause/delete, not
-real-time prevention**. True pre-spool interception on Windows generally
-requires a port monitor or print-processor filter driver (code-signing/
-WHQL requirements, materially higher complexity and stability risk) --
-that is explicitly **not** what this milestone builds.
+Full documentation: [`docs/print-security.md`](docs/print-security.md).
 
-1. While a `block_printing` policy is enabled and effective for an
-   endpoint, the agent enumerates every installed printer (`EnumPrinters`)
-   and subscribes to spooler change notifications
-   (`FindFirstPrinterChangeNotification`, `PRINTER_CHANGE_ADD_JOB`) on
-   each one.
-2. The instant a new job is detected on a watched printer, the agent
-   enumerates it (`EnumJobs`) and immediately attempts `SetJob(PAUSE)`
-   then `SetJob(DELETE)`.
-3. **There is a real window between a job being spooled and the agent
-   pausing/deleting it.** By the time the notification fires, the job is
-   already spooled -- a very fast or very small job (virtual/PDF printers
-   especially) can complete before the agent reacts. This is a real,
-   useful control -- most jobs aren't instantaneous -- but it is not a
-   guarantee, and nothing in this repo should ever describe it as one.
+**Read this before enabling blocking: this is not guaranteed prevention.**
+The agent works through the Print Spooler API: it sees a job once it has
+been spooled, pauses it, decides, then deletes or resumes it. A small or
+fast job can start printing before the pause lands. A job is reported
+`blocked` only when Windows confirms its deletion and it was never seen
+printing; otherwise it is `attempted` with `possible_leakage = true`. No
+print driver, port monitor or system hook is installed.
 
-Implementation: `agent/Services/IPrintEnforcer.cs` (the abstraction --
-same `Block()`/`Unblock()`/`IsCurrentlyBlocked()` shape as
-`IUsbEnforcer`/`IFileCopyEnforcer`, its doc comment carries this same
-warning) and `agent/Services/WindowsPrintEnforcer.cs` (the mechanism).
+- `monitor_printing` -- logs every job (allowed and blocked): printer,
+  destination (local / network / file / PDF / XPS / other virtual /
+  unknown, with evidence), user and session, document title / pages /
+  copies / size, inspection status, masked findings, risk and the decision
+  the policy *would* make. Never pauses or deletes. Content inspection is
+  off unless `print_config.inspect_content` is set.
+- `block_sensitive_printing` -- per-job decisions from printer / user /
+  destination rules, sensitive content and risk thresholds (precedence:
+  block rules > sensitive content > allow rules > suspicious > not
+  inspectable > default); blocked jobs are deleted. Inspects content by
+  default. Without `monitor_printing` it reports only what it acts on.
+- `block_printing` -- **unchanged legacy behavior**: every job is deleted
+  and its content is never read. Existing deployments keep exactly this
+  posture; it wins over the two types above.
 
-**New printers installed while blocking is active**: picked up within one
-rescan interval (30s), not instantly -- there's no reliable OS-level "a
-printer was installed" push notification this service can cheaply
-subscribe to, so discovery is periodic re-enumeration via `EnumPrinters`
-on the same timer that also flushes queued events (see below), same
-spirit as `block_usb_storage` re-enumerating connected devices rather than
-assuming a static snapshot.
+Turning blocking off never turns monitoring off. Content is read only from
+the spooler's own spool file for the job (XPS, EMF text, PDF and plain text
+are supported; PCL/PostScript and image-only pages are reported as not
+inspectable, never guessed), only on the endpoint, and never uploaded --
+events carry masked findings only. Reading spool files needs the agent's
+LocalSystem account. Windows does not report the submitting application or
+the source file path, so neither is recorded or guessed.
 
-**Scope**: local and connected printers this endpoint can enumerate.
-Printer allowlisting by name/vendor ID, watermarking printed documents,
-and capturing actual document content are explicitly out of scope for
-this version -- see "Out of scope" below.
+Implementation: `agent/Services/PrintJobMonitor.cs` (detection lifecycle),
+`PrintJobProcessor.cs` (per-job pipeline), `PrintSecurity.cs` (policy,
+destination classification, evaluator, risk), `PrintContentInspector.cs`,
+`PrintSensitiveDetector.cs`, `WindowsPrintSpooler.cs`; events flow through
+the encrypted `PrintEventQueue` and `PrintEventUploader` to
+`POST /api/agents/print-events` (idempotent on `event_id`), into
+`print_events` (migrations 0012 + 0038), incidents/alerts, and the
+console's **Print Activity** page (`GET /api/print-events`).
 
-**No persistent system state**: same as `block_file_copy` -- nothing
-outside this service's own process/thread state is touched. The moment
-the agent service stops, blocking simply stops; startup reconciliation
-(same mechanism as `block_usb_storage`/`block_file_copy`) re-applies an
-active policy on service start/reboot.
-
-**Failure handling**: `Block()` reports success once printer enumeration
-and notification-handle registration complete, even if attaching to one
-specific printer failed (logged as a warning, retried on the next
-rescan) -- the same "one bad instance doesn't fail the whole operation"
-discipline as `WindowsUsbStorageEnforcer`'s live-device-disable step. A
-per-job pause/delete failure (either or both `SetJob` calls) is logged as
-a `Warning`-level "Failed to fully block print job" line and recorded in
-`print_events` with `outcome = 'attempted'` rather than `'blocked'` -- see
-"Print event logging" below -- but does **not** flip the overall policy
-enforcement result to failure; the watcher for every other printer, and
-the policy as a whole, is still correctly running.
-
-#### Print event logging
-
-Every detected print job -- blocked or merely attempted -- is recorded,
-following the exact same offline-safe local-queue-then-batch-flush shape
-as `file_events`/`FileEventQueue`:
-`agent/Services/PrintEventQueue.cs` queues each event to
-`%ProgramData%\EndpointDLP\print-events-queue.jsonl`, and
-`WindowsPrintEnforcer` flushes batches to `POST /api/agents/print-events`
-on the same 30s timer used for printer rescanning. A failed flush leaves
-the queue untouched for retry next cycle -- nothing is silently dropped.
-
-Stored in `print_events` (migration `0012_print_events.sql`): `outcome`
-(`blocked` or `attempted` -- see "Failure handling" above),
-`document_name`, `printer_name`, `user_name`, `page_count` (nullable --
-not every printer driver populates `TotalPages`), `occurred_at`,
-`synced_at`. This table is separate from `file_events` rather than reusing
-it -- printing has no meaningful `file_path`/`extension`/`location_type`,
-and `file_events`' check constraints are file-operation-specific; a
-dedicated table keeps both narrow rather than loosening one to fit the
-other. This is what will feed the Incident Management milestone later, the
-same as `[POLICY]` log lines do today for every other enforcement channel
--- no incident records exist yet.
-
-There is no `'allowed'` outcome value in this version: the agent does not
-log an event when `block_printing` is disabled and a job simply goes
-through -- only `PolicyWorker`'s own `[POLICY]` log line records that
-policy state, same as every other channel.
-
-#### Verifying it's working
-
-**Via agent logs** (`%ProgramData%\EndpointDLP\logs\agent.log`) -- same
-`[POLICY]`-prefixed pattern as every other channel:
+Log lines (`agent.log`):
 
 ```
-[POLICY] block_printing = True. Print job watcher started; watching 4 printer(s).
-[POLICY] block_printing = False. Print job watcher stopped; released 4 printer(s).
+[POLICY] monitor_printing = True, block_sensitive_printing = True, block_printing (legacy, blocks every job) = False; inspection True, 13 detector(s), ...
+[PRINT] Job 8 on 'Microsoft Print to PDF' (pdf_virtual) by 'jdoe': block (blocked_printer, printer:microsoft print to pdf) -> blocked, enforcement succeeded; inspection inspected, verdict clean, risk 0 low.
 ```
 
-Per-job outcomes log separately from the policy-application line:
-
-```
-Attached print job watcher to 'Microsoft Print to PDF'.
-Blocked print job: document='Untitled - Notepad' printer='Microsoft Print to PDF' user='jdoe' pages=unknown
-Flushed 1 print event(s) to the manager (1 accepted, 0 still queued locally).
-```
-
-A `Failed to fully block print job (pause=..., delete=...)` warning
-instead of "Blocked print job" means detection worked but pause/delete
-didn't fully succeed -- expect this occasionally with fast virtual
-printers (Microsoft Print to PDF, XPS Document Writer), per the
-reactive-not-preventive limitation above.
-
-**Live, on a disposable VM/test machine you're comfortable printing on --
-never a machine with a physical printer you depend on**:
-
-1. Install the agent on a test VM (see "Install/run the agent" above) and
-   confirm it registers.
-2. Confirm the VM has at least one printer installed -- a built-in virtual
-   one ("Microsoft Print to PDF") is sufficient and avoids consuming any
-   physical paper/ink.
-3. In the console's **Policies** page, create a `block_printing` policy
-   targeting that endpoint (or its group, or "All endpoints"), enabled.
-4. Within one policy poll interval (60s by default), confirm `agent.log`
-   shows `[POLICY] block_printing = True` and an "Attached print job
-   watcher to '<printer>'" line for each installed printer.
-5. Print anything from any application to the test printer. Confirm
-   `agent.log` shows either a "Blocked print job" line, or a "Failed to
-   fully block print job" warning -- either is expected behavior for a
-   reactive control; confirm the outcome matches what actually happened
-   (job disappeared from the queue / partially or fully printed).
-6. Within one flush interval (30s), confirm a "Flushed N print event(s)"
-   line, and confirm the corresponding row exists in `print_events`
-   (Supabase SQL Editor: `select * from print_events order by
-   occurred_at desc limit 5;`).
-7. Confirm the **Endpoints**/**Policies** page sync-status shows this
-   endpoint as **Synced** for the `block_printing` policy.
-8. Disable (or delete) the policy; confirm within one poll interval that
-   `agent.log` shows `block_printing = False` and printing works normally
-   again.
-9. Install a *new* printer on the VM while a `block_printing` policy is
-   still enabled; confirm within one rescan interval (30s) that
-   `agent.log` shows it being attached too, without an agent restart.
-10. Reboot the test VM with the policy enabled; confirm the block is
-    still in effect immediately after boot (startup reconciliation, not a
-    live poll).
+Safe live test: use **Microsoft Print to PDF** on a test machine, never a
+physical printer you depend on -- see `docs/print-security.md`.
 
 ### Sync status
 
@@ -770,8 +685,8 @@ drive you plug in):
    confirm blocking resumes automatically once the service is started
    again (startup reconciliation, same as `block_usb_storage`).
 
-See "Printing control" above for the `block_printing` manual test
-checklist.
+See "Print security" above and `docs/print-security.md` for the print
+manual test checklist.
 
 ## 6. File activity monitoring
 
@@ -1290,7 +1205,7 @@ Precedence (highest wins), all standard .NET configuration providers:
    pauses/deletes them, and queues a detection event for each to its own
    local file-backed queue, flushing batches to
    `POST /api/agents/print-events` on the same timer that rescans for
-   newly-installed printers -- see "Printing control" above for the full
+   newly-installed printers -- see "Print security" above for the full
    picture.
 9. Logs to `%ProgramData%\EndpointDLP\logs\agent.log` (no rotation yet --
    fine for this milestone, revisit later).
@@ -2855,7 +2770,7 @@ attachment scanning (a separate future milestone).Also explicitly out of scope f
 printed documents, capturing the actual document content, printer
 allowlisting by name/vendor ID, network printer discovery beyond what's
 needed to log which printer was used, and a port-monitor/print-processor
-filter driver for true pre-spool prevention (see "Printing control" above
+filter driver for true pre-spool prevention (see "Print security" above
 for why). Also explicitly out of scope for the audit-logs milestone
 specifically: agent-side actions (policy application, enforcement events
 -- already covered by the incident/event system, see section 9),
