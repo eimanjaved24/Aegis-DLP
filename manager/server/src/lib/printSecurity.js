@@ -11,8 +11,6 @@
 // Findings are masked values only; document text, spool data, raw secrets
 // and file paths are refused.
 
-const { normalizeAppName } = require('./clipboardSecurity');
-
 const PRINT_POLICY_TYPES = ['monitor_printing', 'block_sensitive_printing'];
 
 const PRINT_DETECTORS = [
@@ -44,7 +42,10 @@ const MAX_LIST = 200;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const USER_RE = /^[A-Za-z0-9._$@*\\ -]+$/;
-const APP_PATTERN_RE = /^[a-z0-9._+ *-]{1,60}\.exe$/;
+// Shown by the API and the console wherever application rules come up.
+const APP_RULES_UNSUPPORTED =
+  'Windows does not report which application submitted a print job, so application rules cannot be enforced';
+
 const REASON_CODE_RE = /^[a-z_]{1,24}:[a-z0-9_]{1,40}$/;
 
 function bandOf(score) {
@@ -58,30 +59,19 @@ function bandOf(score) {
 // print_config
 // ---------------------------------------------------------------------------
 
-function validateStringList(key, raw, { maxLen, re, normalize }) {
+function validateStringList(key, raw, { maxLen, re }) {
   if (raw === undefined || raw === null) return { value: undefined };
   if (!Array.isArray(raw)) return { error: `print_config.${key} must be an array` };
   if (raw.length > MAX_LIST) return { error: `print_config.${key} must have at most ${MAX_LIST} entries` };
   const out = [];
   for (const entry of raw) {
-    let v = typeof entry === 'string' ? entry.trim() : null;
-    if (v && normalize) v = normalize(v);
+    const v = typeof entry === 'string' ? entry.trim() : null;
     if (!v || v.length > maxLen || CONTROL_RE.test(v) || (re && !re.test(v))) {
       return { error: `print_config.${key} contains an invalid entry: ${String(entry).slice(0, 80)}` };
     }
     if (!out.includes(v)) out.push(v);
   }
   return { value: out };
-}
-
-// "C:\...\WINWORD.EXE" / "winword" -> "winword.exe"; '*' patterns kept.
-function normalizeAppPattern(raw) {
-  if (raw.includes('*')) {
-    const name = raw.replace(/\//g, '\\').slice(raw.lastIndexOf('\\') + 1).toLowerCase();
-    const withExe = name.endsWith('.exe') ? name : `${name}.exe`;
-    return APP_PATTERN_RE.test(withExe) ? withExe : null;
-  }
-  return normalizeAppName(raw);
 }
 
 // Returns { error } or { value } (null / {} -> null: nothing stored).
@@ -143,13 +133,20 @@ function validatePrintConfig(rawConfig) {
     value[key] = v;
   }
 
+  // Application rules are refused: Windows does not report which
+  // application submitted a print job, so the agent could never enforce
+  // them (an empty list is harmless and dropped).
+  for (const key of ['allowed_apps', 'blocked_apps']) {
+    const v = rawConfig[key];
+    if (v === undefined || v === null || (Array.isArray(v) && v.length === 0)) continue;
+    return { error: `print_config.${key} is not supported: ${APP_RULES_UNSUPPORTED}` };
+  }
+
   const lists = [
     ['allowed_printers', { maxLen: 260 }],
     ['blocked_printers', { maxLen: 260 }],
     ['allowed_users', { maxLen: 104, re: USER_RE }],
     ['blocked_users', { maxLen: 104, re: USER_RE }],
-    ['allowed_apps', { maxLen: 64, re: APP_PATTERN_RE, normalize: normalizeAppPattern }],
-    ['blocked_apps', { maxLen: 64, re: APP_PATTERN_RE, normalize: normalizeAppPattern }],
   ];
   for (const [key, opts] of lists) {
     const result = validateStringList(key, rawConfig[key], opts);
@@ -350,6 +347,13 @@ function validatePrintEventItem(item, index) {
   if (item.document_meta.source_path_status !== 'not_provided_by_spooler') {
     return `events[${index}].document_meta.source_path_status must be not_provided_by_spooler`;
   }
+  // No application was attributed (the spooler never reports one), so a
+  // decision can't rest on an application rule.
+  const appDecision = item.decision_reason === 'blocked_app' || item.decision_reason === 'allowed_app'
+    || (typeof item.matched_rule === 'string' && item.matched_rule.startsWith('app:'));
+  if (appDecision && !item.user_context.application) {
+    return `events[${index}] cites an application rule but no application was attributed`;
+  }
 
   err = validateFindings(item.findings, index) || validateRiskReasons(item.risk_reasons, index);
   if (err) return err;
@@ -430,6 +434,7 @@ module.exports = {
   PRINT_ENFORCEMENT_RESULTS,
   PRINT_INSPECTION_STATUSES,
   PRINT_VERDICTS,
+  APP_RULES_UNSUPPORTED,
   validatePrintConfig,
   validatePrintEventItem,
   toPrintRow,

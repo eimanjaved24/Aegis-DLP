@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { validatePrintConfig, PRINT_DETECTORS, PRINT_CATEGORIES, PRINT_DESTINATIONS } = require('../src/lib/printSecurity');
+const { validatePrintConfig, APP_RULES_UNSUPPORTED, PRINT_DETECTORS, PRINT_CATEGORIES, PRINT_DESTINATIONS } = require('../src/lib/printSecurity');
 
 const formModule = () => import(pathToFileURL(path.join(__dirname, '../../frontend/src/lib/printConfig.js')).href);
 
@@ -42,7 +42,6 @@ test('an edited form saves a config the API accepts unchanged, and reloads to th
     unclassifiedAction: 'block',
     blockedPrinters: [form.normalizePrinterPattern('  \\\\printsrv\\*  ')],
     allowedUsers: [form.normalizeUserPattern('CORP\\alice')],
-    blockedApps: [form.normalizeAppPattern('C:\\Program Files\\App\\Tool.EXE')],
     blockedDestinations: ['pdf_virtual', 'file'],
     holdJobs: false,
     maxInspectMb: '20',
@@ -52,7 +51,6 @@ test('an edited form saves a config the API accepts unchanged, and reloads to th
   const validated = validatePrintConfig(config);
   assert.equal(validated.error, undefined);
   assert.deepEqual(validated.value, config);
-  assert.deepEqual(config.blocked_apps, ['tool.exe']);
   assert.deepEqual(config.blocked_printers, ['\\\\printsrv\\*']);
 
   const reloaded = form.printFormState(validated.value);
@@ -66,7 +64,6 @@ test('invalid form values are refused before saving', async () => {
   assert.match(form.buildPrintConfig({ ...base, minConfidence: '2' }, false).error, /between 0 and 1/);
   assert.match(form.buildPrintConfig({ ...base, blockMinRisk: '20', alertMinRisk: '40' }, false).error, /must not be above/);
   assert.match(form.buildPrintConfig({ ...base, blockedUsers: ['bad;user'] }, false).error, /not a valid entry/);
-  assert.equal(form.normalizeAppPattern('Report: Q3 (final)'), null);
 });
 
 test('broad blocking settings are flagged for confirmation', async () => {
@@ -78,4 +75,18 @@ test('broad blocking settings are flagged for confirmation', async () => {
   assert.equal(form.broadBlockingWarnings({ ...base, blockedPrinters: ['*'] }).length, 1);
   assert.match(form.broadBlockingWarnings({ ...base, blockedDestinations: ['network', 'pdf_virtual'] })[0], /network/);
   assert.deepEqual(form.broadBlockingWarnings({ ...base, blockedDestinations: ['pdf_virtual'] }), []);
+});
+
+test('application rules: never offered or saved, stored ones are shown as not enforced', async () => {
+  const form = await formModule();
+  assert.equal(form.APP_RULES_UNSUPPORTED, APP_RULES_UNSUPPORTED);
+  assert.equal(form.NORMALIZERS.blockedApps, undefined);
+  // A config written before the API refused app rules (or directly to the table).
+  const state = form.printFormState({ blocked_apps: ['winword.exe'], allowed_apps: ['notepad.exe'], blocked_destinations: ['file'] });
+  assert.deepEqual(state.unenforcedAppRules, ['winword.exe', 'notepad.exe']);
+  const { config } = form.buildPrintConfig(state, true);
+  assert.deepEqual(config, { blocked_destinations: ['file'] });
+  assert.deepEqual(validatePrintConfig(config).value, config);
+  assert.match(validatePrintConfig({ blocked_apps: ['winword.exe'] }).error, /not supported/);
+  assert.deepEqual(form.printFormState(null).unenforcedAppRules, []);
 });

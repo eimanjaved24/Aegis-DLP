@@ -205,6 +205,22 @@ public class PrintSecurityTests
         var d = PrintPolicyEvaluator.Evaluate(s, Facts(app: "winword.exe", appReliable: true), PrintVerdicts.Clean);
         Assert.Equal((PrintActions.Block, PrintDecisionReasons.BlockedApp, "app:winword.exe"), (d.Action, d.Reason, d.MatchedRule));
         Assert.Equal(PrintDecisionReasons.AllowedApp, PrintPolicyEvaluator.Evaluate(s, Facts(app: "notepad.exe", appReliable: true), PrintVerdicts.Unclassified).Reason);
+        Assert.True(s.Settings.HasUnenforceableAppRules);
+        Assert.False(Snapshot(block: true).Settings.HasUnenforceableAppRules);
+    }
+
+    [Fact]
+    public void UnattributedApp_NeverMatchesAnAllowRule_OrEscapesBlocking()
+    {
+        var s = Snapshot(block: true, config: new PrintConfig(AllowedApps: new() { "*" }, UnclassifiedAction: PrintActions.Block,
+            AllowRulesOverrideSensitive: true));
+        foreach (var app in new string?[] { null, "notepad.exe", "unknown" })
+        {
+            var facts = Facts(app: app, appReliable: false);
+            Assert.Equal(PrintDecisionReasons.SensitiveContent, PrintPolicyEvaluator.Evaluate(s, facts, PrintVerdicts.Sensitive).Reason);
+            Assert.Equal(PrintDecisionReasons.UnclassifiedContent, PrintPolicyEvaluator.Evaluate(s, facts, PrintVerdicts.Unclassified).Reason);
+            Assert.Null(PrintPolicyEvaluator.Evaluate(s, facts, PrintVerdicts.Clean).MatchedRule);
+        }
     }
 
     [Fact]

@@ -48,6 +48,7 @@ public sealed class PrintJobMonitor : IPrintMonitor, IDisposable
     private readonly PrintJobTracker _tracker = new();
     private readonly ConcurrentDictionary<string, WatchedPrinter> _printers = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lifecycle = new();
+    private bool _appRulesWarned;
 
     private CancellationTokenSource? _cts;
     private BlockingCollection<PendingPrintJob>? _queue;
@@ -79,6 +80,10 @@ public sealed class PrintJobMonitor : IPrintMonitor, IDisposable
         lock (_lifecycle)
         {
             _state.Apply(snapshot);
+            var appRules = snapshot.WatchingActive && snapshot.Settings.HasUnenforceableAppRules;
+            if (appRules && !_appRulesWarned)
+                _logger.LogWarning("[PRINT] The print policy lists application rules; they are not enforced because Windows does not report which application submitted a job.");
+            _appRulesWarned = appRules;
             if (snapshot.WatchingActive && _cts is null)
             {
                 Start();

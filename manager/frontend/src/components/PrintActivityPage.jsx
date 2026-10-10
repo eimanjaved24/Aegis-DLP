@@ -106,7 +106,7 @@ export default function PrintActivityPage() {
         onSubmit={(e) => {
           e.preventDefault();
           setPage(1);
-          setAppliedFilters(filters);
+          setAppliedFilters({ ...filters }); // a new object: Apply re-queries even when nothing changed
         }}
         className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3"
       >
@@ -224,7 +224,7 @@ export default function PrintActivityPage() {
                           <Row k="Spool format" v={e.document_meta?.spool_format} />
                           <Row k="Submitted from" v={e.user_context?.submitting_machine} />
                           <Row k="Session" v={e.user_context?.session_id != null ? `${e.user_context.session_id} (${label(e.user_context.session_attribution)})` : label(e.user_context?.session_attribution)} />
-                          <Row k="Application" v={e.user_context?.application || 'not attributable (spooler does not report it)'} />
+                          <Row k="Application" v={e.user_context?.application || 'not reported by Windows (application rules are not supported)'} />
                           <Row k="Source file" v="not reported by the spooler" />
                         </Detail>
                         <Detail title="Inspection, risk and enforcement">

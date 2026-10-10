@@ -8,7 +8,9 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_ROLES = new Set(['super_admin', 'admin', 'auditor', 'read_only']);
 
-router.use(requireAuth, requireRole(['super_admin']));
+// Scoped to this file's paths: this router is mounted at /api, so a
+// pathless router.use would gate every later /api route by this role too.
+router.use('/users', requireAuth, requireRole(['super_admin']));
 
 // GET /api/users
 router.get('/users', async (req, res) => {

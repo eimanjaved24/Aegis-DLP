@@ -8,7 +8,9 @@ const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Every route in this file is a write -- group CRUD is admin/super_admin only.
-router.use(requireAuth, requireRole(['admin', 'super_admin']));
+// Scoped to this file's paths: this router is mounted at /api, so a
+// pathless router.use would gate every later /api route by this role too.
+router.use('/groups', requireAuth, requireRole(['admin', 'super_admin']));
 
 // POST /api/groups
 router.post('/groups', async (req, res) => {

@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { NORMALIZERS, PRINT_DESTINATIONS, PRINT_DETECTOR_GROUPS, effectiveInspect } from '../lib/printConfig';
+import { APP_RULES_UNSUPPORTED, NORMALIZERS, PRINT_DESTINATIONS, PRINT_DETECTOR_GROUPS, effectiveInspect } from '../lib/printConfig';
 
 const ACTION_OPTIONS = [
   { value: 'allow', label: 'Allow (log)' },
   { value: 'block', label: 'Block' },
 ];
 
-// A rule list (printers / users / apps) as chips; entries are normalized
+// A rule list (printers / users) as chips; entries are normalized
 // and checked as they are typed.
 function RuleList({ id, label, hint, field, values, onChange }) {
   const [input, setInput] = useState('');
@@ -44,7 +44,10 @@ function RuleList({ id, label, hint, field, values, onChange }) {
         <input
           id={id}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setError(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ',') {
               e.preventDefault();
@@ -168,8 +171,16 @@ export default function PrintSecuritySettings({ type, state, onChange }) {
           <RuleList id="print-allowed-printers" label="Allowed printers" field="allowedPrinters" values={state.allowedPrinters} onChange={(v) => set({ allowedPrinters: v })} />
           <RuleList id="print-blocked-users" label="Blocked users" field="blockedUsers" hint="User names (the domain is ignored -- Windows reports job owners without it)" values={state.blockedUsers} onChange={(v) => set({ blockedUsers: v })} />
           <RuleList id="print-allowed-users" label="Allowed users" field="allowedUsers" values={state.allowedUsers} onChange={(v) => set({ allowedUsers: v })} />
-          <RuleList id="print-blocked-apps" label="Blocked applications" field="blockedApps" hint="Not applied yet: Windows does not report which application submitted a job." values={state.blockedApps} onChange={(v) => set({ blockedApps: v })} />
-          <RuleList id="print-allowed-apps" label="Allowed applications" field="allowedApps" hint="Not applied yet (see above)." values={state.allowedApps} onChange={(v) => set({ allowedApps: v })} />
+        </div>
+        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" data-testid="print-app-rules-notice">
+          <span className="font-medium text-slate-700">No application rules.</span> {APP_RULES_UNSUPPORTED}. Use printer,
+          user or destination rules, or content inspection, instead.
+          {state.unenforcedAppRules.length > 0 && (
+            <span className="mt-1 block text-amber-700">
+              This policy has stored application rules that were never enforced ({state.unenforcedAppRules.join(', ')});
+              they are removed when you save.
+            </span>
+          )}
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           {[['blockedDestinations', 'Blocked destinations'], ['allowedDestinations', 'Allowed destinations']].map(([key, label]) => (

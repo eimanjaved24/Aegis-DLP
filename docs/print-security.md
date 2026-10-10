@@ -47,7 +47,7 @@ All keys are optional. When both policies apply, each key is taken from
 | `allow_rules_override_sensitive` | let an allow rule exempt sensitive content | `false` |
 | `allowed_printers` / `blocked_printers` | printer names, `*` wildcard (≤ 200) | — |
 | `allowed_users` / `blocked_users` | user names or patterns; the domain part is ignored | — |
-| `allowed_apps` / `blocked_apps` | executable names (see "Attribution") | — |
+| `allowed_apps` / `blocked_apps` | **refused** by the API when non-empty -- see "Attribution" | — |
 | `allowed_destinations` / `blocked_destinations` | destination types below | — |
 | `hold_jobs_for_inspection` | pause jobs while judging them (blocking only) | `true` |
 | `max_inspect_mb` | 1-200 | 50 |
@@ -135,11 +135,27 @@ matches (`matched_single_session`; otherwise `ambiguous`,
 `no_matching_session`, `remote_submission`, `unavailable`). The agent's own
 LocalSystem identity is never used as the user.
 
-**Attribution.** Windows does not report which process submitted a print job.
-`application` is therefore always null with `application_attribution =
-"unavailable: ..."`, and application rules are accepted but **never applied**
-(the evaluator applies them only when attribution is reliable). Document
-titles such as "Microsoft Word - x.docx" are not treated as attribution.
+**Attribution.** Windows does not report which process submitted a print job:
+the spooler's job records (`JOB_INFO_1/2/4`), change notifications and the
+PrintService event log carry the owner, machine and document title, never
+the client process, and no supported API exposes it. Guessing (the
+foreground window, the document title such as "Microsoft Word - x.docx",
+or a process-creation trace) would be unreliable, so `application` is always
+null with `application_attribution = "unavailable: ..."`, and there are **no
+application rules**:
+
+* the API refuses a non-empty `allowed_apps` / `blocked_apps` with "Windows
+  does not report which application submitted a print job, so application
+  rules cannot be enforced"; the console doesn't offer them and says why;
+* a config that already holds app rules (written directly to the table) is
+  shown in the console as "never enforced" and the rules are dropped on the
+  next save; the agent ignores them (the evaluator only applies app rules
+  with reliable attribution) and logs a warning;
+* ingest refuses an event whose decision cites an application rule
+  (`blocked_app` / `allowed_app` / `app:...`) without an attributed
+  application.
+
+Use printer, user or destination rules, or content inspection, instead.
 
 ## Content inspection
 
@@ -268,7 +284,14 @@ Agent log lines carry metadata only.
 
 1. Apply `manager/supabase/migrations/0038_print_security.sql` (after 0034-0037)
    to the Supabase project **before** deploying the server: the server reads
-   and writes the new columns.
+   and writes the new columns. Paste the file into the dashboard's SQL Editor
+   and run it once (the file is idempotent: `if not exists` / `drop ... if
+   exists` throughout), or `supabase db push` with a linked project. Then
+   confirm: `select print_config from policies limit 0;`,
+   `select event_id, decision, risk_score, findings from print_events limit 0;`
+   and `select public.print_alert_severity('blocked', 'sensitive', 80);` all succeed.
+   Hosted status (checked 2026-10-11, read-only through the REST API):
+   0034-0037 marker columns present, **0038 not applied**.
 2. Deploy the server and console, then the agent (runs as LocalSystem; needs
    no new privileges, drivers or packages).
 3. Older agents keep working against the new server (their events use the
@@ -289,6 +312,16 @@ Agent log lines carry metadata only.
   `block_sensitive_printing` policy blocking that printer; check
   `[PRINT]` lines in `agent.log` and the Print Activity page. Content
   inspection only works when the agent runs as the service (LocalSystem).
+* Live content inspection under the service identity:
+  `agent/tools/Verify-PrintInspection.ps1` (elevated prompt; installed agent,
+  manager with 0038, a default `block_sensitive_printing` policy).
+  `-Step Submit` prints five synthetic jobs to Microsoft Print to PDF (GDI
+  sensitive and benign, XPS_PASS sensitive, RAW plain text, RAW PCL);
+  `-Step Check -ManagerEnv manager\server\.env` reports each job's
+  inspection status, masked findings, confidence, risk, decision and outcome
+  from `print_events`, whether blocked jobs left no output, and scans
+  `agent.log`, the queue files, the outputs and the stored rows for the raw
+  synthetic values. It never changes spool-folder permissions.
 
 ## Verification status
 
@@ -311,8 +344,27 @@ migration applied.
 | Risk scoring | yes | band/score consistency enforced | -- |
 | Event logging, idempotency, incidents/alerts | -- | yes | 5 live events ingested once (re-sent batch deduplicated), 3 incidents for the 3 blocked jobs, no raw card data stored |
 | Legacy `block_printing` | yes | legacy rows + incidents unchanged | every job deleted, content not read |
-| Console settings / Print Activity | form <-> API round-trip | -- | production build + lint only (not clicked through) |
+| Console settings / Print Activity | form <-> API round-trip | -- | browser walkthrough (below) |
+| Application rules | evaluator ignores unattributed apps; API, form and ingest refuse them | refused by the running API | -- |
 
-Not verified live: spool-content inspection under LocalSystem (needs the
-agent installed as a service, or an elevated test run), network/print-server
-queues, physical printers, and EMF-spooling (v3) drivers.
+**Browser walkthrough (2026-10-11).** Microsoft Edge (headless, driven by
+Playwright) against the console dev server, the manager, and a local
+Supabase stack (Docker; all 37 migration files applied by the Supabase CLI
+to the Supabase Postgres image). Sign-in with password + TOTP (super_admin)
+and as `read_only`. Checked: create a `block_sensitive_printing` policy;
+inline validation (thresholds, invalid rule entries) and the browser's
+range check; the broad-blocking confirmation; save -> reload -> reopen shows
+the stored values; an edit reaches the agent's `/api/agents/policy` with a
+new resolved hash; the application-rules notice; Print Activity loading,
+list, outcome/content filters, job details (masked findings, risk reasons,
+"application not reported"), the error state, and no raw values in the page;
+`read_only` sees policies and activity but no create/edit and gets 403 on
+writes. The events shown were real agent output: 5 from the live spooler
+run above and 2 built by the agent's processor from synthetic spool data
+(fake spooler), all posted through the agent route.
+
+Not verified live: spool-content inspection under LocalSystem (the
+installed service here is an older build and this session is not elevated;
+run `Verify-PrintInspection.ps1`), the hosted Supabase project (0038 not
+applied), network/print-server queues, physical printers, and EMF-spooling
+(v3) drivers.

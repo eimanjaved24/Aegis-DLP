@@ -122,8 +122,8 @@ describe('print_config validation (API)', () => {
       blocked_printers: ['\\\\printsrv\\*'],
       allowed_users: ['CORP\\alice'],
       blocked_users: ['temp_*'],
-      allowed_apps: ['C:\\Program Files\\Microsoft Office\\WINWORD.EXE'],
-      blocked_apps: ['notepad', 'chrome*'],
+      allowed_apps: [],
+      blocked_apps: [],
       allowed_destinations: ['local_physical'],
       blocked_destinations: ['pdf_virtual', 'file', 'pdf_virtual'],
       hold_jobs_for_inspection: true,
@@ -149,8 +149,6 @@ describe('print_config validation (API)', () => {
       blocked_printers: ['\\\\printsrv\\*'],
       allowed_users: ['CORP\\alice'],
       blocked_users: ['temp_*'],
-      allowed_apps: ['winword.exe'],
-      blocked_apps: ['notepad.exe', 'chrome*.exe'],
       allowed_destinations: ['local_physical'],
       blocked_destinations: ['pdf_virtual', 'file'],
     });
@@ -172,7 +170,9 @@ describe('print_config validation (API)', () => {
       [{ blocked_printers: 'HR' }, 'must be an array'],
       [{ blocked_printers: ['bad\u0007name'] }, 'invalid entry'],
       [{ blocked_users: ['alice; drop table'] }, 'invalid entry'],
-      [{ blocked_apps: ['Report: Q3 (final)'] }, 'invalid entry'],
+      [{ blocked_apps: ['notepad.exe'] }, 'blocked_apps is not supported: Windows does not report which application'],
+      [{ allowed_apps: ['*'] }, 'allowed_apps is not supported'],
+      [{ allowed_apps: 'winword.exe' }, 'allowed_apps is not supported'],
       [{ blocked_destinations: ['moon'] }, 'invalid destination'],
       [{ allowed_users: Array.from({ length: 201 }, (_, i) => `u${i}`) }, 'at most 200'],
     ];
@@ -245,6 +245,18 @@ describe('print event validation (API)', () => {
     assert.match(validatePrintEventItem(legacyEvent({ verdict: 'sensitive' }), 0), /requires event_id/);
     assert.deepEqual(Object.keys(toPrintRow('e', legacyEvent())).sort(),
       ['document_name', 'endpoint_id', 'occurred_at', 'outcome', 'page_count', 'printer_name', 'user_name']);
+  });
+
+  test('an application-rule decision without an attributed application is refused', () => {
+    const allowedByApp = { outcome: 'allowed', decision: 'allow', enforcement_result: 'not_requested', enforcement_detail: null, hold_result: 'none' };
+    for (const o of [
+      { decision_reason: 'blocked_app', matched_rule: 'app:winword.exe' },
+      { ...allowedByApp, decision_reason: 'allowed_app', matched_rule: 'app:notepad.exe' },
+      { decision_reason: 'blocked_printer', matched_rule: 'app:winword.exe' },
+    ]) {
+      assert.match(validatePrintEventItem(printEvent(o), 0), /cites an application rule but no application was attributed/);
+    }
+    assert.equal(validatePrintEventItem(printEvent({ decision_reason: 'blocked_printer', matched_rule: 'printer:office laser' }), 0), null);
   });
 
   test('inconsistent outcomes are refused: nothing is "blocked" unless deletion was confirmed', () => {

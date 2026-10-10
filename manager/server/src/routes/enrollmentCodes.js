@@ -6,7 +6,9 @@ const { logAuditAction } = require('../lib/auditLog');
 
 const router = express.Router();
 
-router.use(requireAuth, requireRole(['admin', 'super_admin']));
+// Scoped to this file's paths: this router is mounted at /api, so a
+// pathless router.use would gate every later /api route by this role too.
+router.use('/enrollment-codes', requireAuth, requireRole(['admin', 'super_admin']));
 
 // POST /api/enrollment-codes
 // Admin action: mints a single-use code an installer pastes into

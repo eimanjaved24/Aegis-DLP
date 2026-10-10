@@ -76,9 +76,13 @@ const LIST_KEYS = [
   ['blockedPrinters', 'blocked_printers'],
   ['allowedUsers', 'allowed_users'],
   ['blockedUsers', 'blocked_users'],
-  ['allowedApps', 'allowed_apps'],
-  ['blockedApps', 'blocked_apps'],
 ];
+
+// Application rules are not offered: Windows does not report which
+// application submitted a print job, so the agent could never enforce them,
+// and the manager refuses them. Same text as the API's error.
+export const APP_RULES_UNSUPPORTED =
+  'Windows does not report which application submitted a print job, so application rules cannot be enforced';
 
 // Printer names / patterns: any printable text up to 260 characters.
 export function normalizePrinterPattern(raw) {
@@ -93,23 +97,11 @@ export function normalizeUserPattern(raw) {
   return v && v.length <= 104 && /^[A-Za-z0-9._$@*\\ -]+$/.test(v) ? v : null;
 }
 
-// "C:\...\WINWORD.EXE", "winword", "chrome*" -> "winword.exe", "chrome*.exe".
-export function normalizeAppPattern(raw) {
-  if (typeof raw !== 'string') return null;
-  let name = raw.trim().replace(/\//g, '\\');
-  name = name.slice(name.lastIndexOf('\\') + 1).toLowerCase();
-  if (!name || name === 'unknown') return null;
-  if (!name.endsWith('.exe')) name += '.exe';
-  return /^[a-z0-9._+ *-]{1,60}\.exe$/.test(name) ? name : null;
-}
-
 export const NORMALIZERS = {
   allowedPrinters: normalizePrinterPattern,
   blockedPrinters: normalizePrinterPattern,
   allowedUsers: normalizeUserPattern,
   blockedUsers: normalizeUserPattern,
-  allowedApps: normalizeAppPattern,
-  blockedApps: normalizeAppPattern,
 };
 
 // Stored config (or null) -> form state. inspectContent null = "the
@@ -135,6 +127,8 @@ export function printFormState(config) {
     inspectTimeoutSeconds: String(c.inspect_timeout_seconds ?? PRINT_DEFAULTS.inspectTimeoutSeconds),
   };
   for (const [key, stored] of LIST_KEYS) state[key] = c[stored] || [];
+  // Shown as "not enforced"; never saved back (see APP_RULES_UNSUPPORTED).
+  state.unenforcedAppRules = [...(c.blocked_apps || []), ...(c.allowed_apps || [])];
   return state;
 }
 

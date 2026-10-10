@@ -212,6 +212,10 @@ public sealed record PrintSecuritySettings(
     int InspectTimeoutSeconds)
 {
     public const int MaxListEntries = 200;
+
+    // Application rules can be stored (e.g. written directly to the database)
+    // but never apply: the spooler does not report the submitting process.
+    public bool HasUnenforceableAppRules => AllowedApps.Patterns.Count > 0 || BlockedApps.Patterns.Count > 0;
     public const double DefaultMinConfidence = 0.6;
     public const int DefaultBlockMinRisk = 50;
     public const int DefaultAlertMinRisk = 25;
