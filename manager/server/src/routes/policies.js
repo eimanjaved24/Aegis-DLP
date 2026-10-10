@@ -8,6 +8,7 @@ const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectio
 const { validateClipboardConfig } = require('../lib/clipboardSecurity');
 const { validatePrintConfig } = require('../lib/printSecurity');
 const { validateUsbConfig } = require('../lib/usbSecurity');
+const { validateBluetoothConfig } = require('../lib/bluetoothSecurity');
 
 const router = express.Router();
 
@@ -27,10 +28,14 @@ const VALID_TYPES = new Set([
   // per-device blocking, both carrying usb_config. block_usb_storage above
   // keeps its legacy USBSTOR-driver behavior.
   'monitor_usb_devices', 'block_usb_devices',
+  // Migration 0040. Bluetooth device security: monitoring and post-pairing
+  // remediation, both carrying bluetooth_config.
+  'monitor_bluetooth_devices', 'block_bluetooth_devices',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
 const USB_TYPES = new Set(['monitor_usb_devices', 'block_usb_devices']);
+const BLUETOOTH_TYPES = new Set(['monitor_bluetooth_devices', 'block_bluetooth_devices']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -256,6 +261,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     clipboard_config: clipboardConfig,
     print_config: printConfig,
     usb_config: usbConfig,
+    bluetooth_config: bluetoothConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -374,6 +380,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // bluetooth_config: optional, only for the two Bluetooth policy types.
+  if (bluetoothConfig !== undefined && bluetoothConfig !== null) {
+    if (type !== undefined && !BLUETOOTH_TYPES.has(type)) {
+      return 'bluetooth_config can only be set on a monitor_bluetooth_devices or block_bluetooth_devices policy';
+    }
+    const result = validateBluetoothConfig(bluetoothConfig, type);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -426,6 +443,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     clipboard_config: clipboardConfig,
     print_config: printConfig,
     usb_config: usbConfig,
+    bluetooth_config: bluetoothConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -448,6 +466,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(PRINT_TYPES.has(type) ? { print_config: validatePrintConfig(printConfig).value } : {}),
       // And the USB device types (0039).
       ...(USB_TYPES.has(type) ? { usb_config: validateUsbConfig(usbConfig).value } : {}),
+      // And the Bluetooth types (0040).
+      ...(BLUETOOTH_TYPES.has(type) ? { bluetooth_config: validateBluetoothConfig(bluetoothConfig, type).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -500,6 +520,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     clipboard_config: clipboardConfig,
     print_config: printConfig,
     usb_config: usbConfig,
+    bluetooth_config: bluetoothConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -525,6 +546,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (USB_TYPES.has(type)) {
       update.usb_config = validateUsbConfig(usbConfig).value;
     }
+    if (BLUETOOTH_TYPES.has(type)) {
+      update.bluetooth_config = validateBluetoothConfig(bluetoothConfig, type).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -544,6 +568,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (usbConfig !== undefined) {
       update.usb_config = validateUsbConfig(usbConfig).value;
     }
+    if (bluetoothConfig !== undefined) {
+      update.bluetooth_config = validateBluetoothConfig(bluetoothConfig).value;
+    }
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
@@ -557,6 +584,19 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // Same for the USB device types' usb_config.
   if (type !== undefined && !USB_TYPES.has(type) && before && USB_TYPES.has(before.type)) {
     update.usb_config = null;
+  }
+  // And the Bluetooth types' bluetooth_config.
+  if (type !== undefined && !BLUETOOTH_TYPES.has(type) && before && BLUETOOTH_TYPES.has(before.type)) {
+    update.bluetooth_config = null;
+  }
+  // A config-only update is checked against the stored type (e.g.
+  // remediation is only valid on block_bluetooth_devices).
+  if (type === undefined && bluetoothConfig !== undefined && bluetoothConfig !== null && before) {
+    if (!BLUETOOTH_TYPES.has(before.type)) {
+      return res.status(400).json({ error: 'bluetooth_config can only be set on a monitor_bluetooth_devices or block_bluetooth_devices policy' });
+    }
+    const checked = validateBluetoothConfig(bluetoothConfig, before.type);
+    if (checked.error) return res.status(400).json({ error: checked.error });
   }
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();

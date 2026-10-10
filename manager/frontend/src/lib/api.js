@@ -408,3 +408,12 @@ export function fetchUsbDevices(filters = {}) {
 export function fetchUsbDeviceEvents(filters = {}) {
   return usbQuery('/api/usb-device-events', filters);
 }
+
+// Bluetooth device inventory and events (migration 0040).
+export function fetchBluetoothDevices(filters = {}) {
+  return usbQuery('/api/bluetooth-devices', filters);
+}
+
+export function fetchBluetoothDeviceEvents(filters = {}) {
+  return usbQuery('/api/bluetooth-device-events', filters);
+}

@@ -14,6 +14,7 @@ export const SOURCE_LABELS = {
   phishing_email: 'Phishing email',
   pii_discovery: 'Sensitive data (PII)',
   screen_text: 'Screen text',
+  bluetooth: 'Bluetooth',
 };
 
 export const STATUS_LABELS = {

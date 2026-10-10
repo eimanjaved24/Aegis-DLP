@@ -132,6 +132,15 @@ builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
     sp.GetRequiredService<IUsbDeviceSource>(), sp.GetRequiredService<UsbEventQueue>(), new UsbDisabledDeviceStore(),
     () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>()));
 builder.Services.AddHostedService<UsbEventUploader>();
+// Bluetooth device security (monitor_bluetooth_devices /
+// block_bluetooth_devices): paired-device inventory, policy, risk and
+// post-pairing remediation, and the always-on event uploader.
+builder.Services.AddSingleton<BluetoothEventQueue>();
+builder.Services.AddSingleton<IBluetoothDeviceSource, WindowsBluetoothDeviceSource>();
+builder.Services.AddSingleton<IBluetoothDeviceMonitor>(sp => new BluetoothDeviceMonitor(
+    sp.GetRequiredService<IBluetoothDeviceSource>(), sp.GetRequiredService<BluetoothEventQueue>(), new BluetoothStateStore(),
+    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>()));
+builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();

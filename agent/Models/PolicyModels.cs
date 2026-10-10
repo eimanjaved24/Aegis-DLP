@@ -34,7 +34,32 @@ public record PolicyItem(
     [property: JsonPropertyName("print_config")] PrintConfig? PrintConfig = null,
     // Only for type="monitor_usb_devices" / "block_usb_devices" (migration
     // 0039): USB device security settings. See UsbSecuritySettings.
-    [property: JsonPropertyName("usb_config")] UsbConfig? UsbConfig = null);
+    [property: JsonPropertyName("usb_config")] UsbConfig? UsbConfig = null,
+    // Only for type="monitor_bluetooth_devices" / "block_bluetooth_devices"
+    // (migration 0040). See BluetoothSecuritySettings.
+    [property: JsonPropertyName("bluetooth_config")] BluetoothConfig? BluetoothConfig = null);
+
+// Bluetooth device security settings (all optional; see BluetoothSecuritySettings.From).
+public record BluetoothConfig(
+    // Device rules: "bt-<24 hex>" (one device; the manager turns an entered
+    // address into this key), "vendor:sig:004c" / "vendor:usb:045e" /
+    // "vendor:usb:045e:0b13" (Device ID vendor[:product]). Block rules win.
+    [property: JsonPropertyName("allowed_devices")] List<string>? AllowedDevices = null,
+    [property: JsonPropertyName("blocked_devices")] List<string>? BlockedDevices = null,
+    // BluetoothCategories values; keyboard / mouse / input can't be blocked by category.
+    [property: JsonPropertyName("allowed_categories")] List<string>? AllowedCategories = null,
+    [property: JsonPropertyName("blocked_categories")] List<string>? BlockedCategories = null,
+    // allow | alert | block for a device with no address or no category (default alert).
+    [property: JsonPropertyName("unknown_device_action")] string? UnknownDeviceAction = null,
+    // Devices must match an allow rule; others get unapproved_device_action (default false).
+    [property: JsonPropertyName("require_approval")] bool? RequireApproval = null,
+    [property: JsonPropertyName("unapproved_device_action")] string? UnapprovedDeviceAction = null,
+    // disable_device (reversible, default) | remove_pairing (unpairs).
+    [property: JsonPropertyName("remediation")] string? Remediation = null,
+    // 0-100: risk at/above which an event raises an alert (default 50).
+    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
+    // Apply a policy change to devices already paired (default true).
+    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null);
 
 // USB device security settings (all optional; see UsbSecuritySettings.From).
 public record UsbConfig(

@@ -29,6 +29,7 @@ public class PolicyWorker : BackgroundService
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly IPrintMonitor _printMonitor;
     private readonly IUsbDeviceMonitor _usbDeviceMonitor;
+    private readonly IBluetoothDeviceMonitor _bluetoothMonitor;
     private readonly PhishingDetectionState _phishingDetectionState;
     private readonly ClipboardPolicyState _clipboardPolicyState;
     private readonly ScreenTextPolicyState _screenTextPolicyState;
@@ -43,6 +44,7 @@ public class PolicyWorker : BackgroundService
         IFileCopyEnforcer fileCopyEnforcer,
         IPrintMonitor printMonitor,
         IUsbDeviceMonitor usbDeviceMonitor,
+        IBluetoothDeviceMonitor bluetoothMonitor,
         PhishingDetectionState phishingDetectionState,
         ClipboardPolicyState clipboardPolicyState,
         ScreenTextPolicyState screenTextPolicyState,
@@ -56,6 +58,7 @@ public class PolicyWorker : BackgroundService
         _fileCopyEnforcer = fileCopyEnforcer;
         _printMonitor = printMonitor;
         _usbDeviceMonitor = usbDeviceMonitor;
+        _bluetoothMonitor = bluetoothMonitor;
         _phishingDetectionState = phishingDetectionState;
         _clipboardPolicyState = clipboardPolicyState;
         _screenTextPolicyState = screenTextPolicyState;
@@ -223,6 +226,20 @@ public class PolicyWorker : BackgroundService
             string.Join(",", usb.Settings.BlockedClasses.Order()), string.Join(",", usb.Settings.AllowedClasses.Order()), usb.Settings.UnknownDeviceAction,
             usbDeviceResult.Detail);
 
+        // Bluetooth device security: inventory / events whenever either policy
+        // applies; post-pairing remediation only under block_bluetooth_devices.
+        // Pairing requests themselves can't be intercepted from a service.
+        var bt = BluetoothPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        var btResult = _bluetoothMonitor.Apply(bt);
+        var bs = bt.Settings;
+        _logger.Log(btResult.Success ? LogLevel.Information : LogLevel.Error,
+            "[POLICY] monitor_bluetooth_devices = {Monitor}, block_bluetooth_devices = {Block} (post-pairing remediation: {Remediation}); " +
+            "{Allowed} allowed / {Blocked} blocked device rule(s), blocked categories [{BlockedCategories}], require approval {Approval}, " +
+            "unknown {Unknown}, alert at risk {AlertRisk}; pairing-request interception {Requests}. {Detail}",
+            bt.MonitorBluetoothDevices, bt.BlockBluetoothDevices, bs.Remediation, bs.AllowedDevices.Count, bs.BlockedDevices.Count,
+            string.Join(",", bs.BlockedCategories.Order()), bs.RequireApproval, bs.UnknownDeviceAction, bs.AlertMinRisk,
+            BluetoothCapabilities.PairingRequestMonitoring, btResult.Detail);
+
         var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
         var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
         var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
@@ -331,6 +348,7 @@ public class PolicyWorker : BackgroundService
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
                 && item.Type != UsbPolicyTypes.MonitorUsbDevices && item.Type != UsbPolicyTypes.BlockUsbDevices
+                && item.Type != BluetoothPolicyTypes.MonitorBluetoothDevices && item.Type != BluetoothPolicyTypes.BlockBluetoothDevices
                 && item.Type != PrintPolicyTypes.LegacyBlockPrinting && item.Type != PrintPolicyTypes.MonitorPrinting
                 && item.Type != PrintPolicyTypes.BlockSensitivePrinting
                 && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
@@ -344,7 +362,7 @@ public class PolicyWorker : BackgroundService
             }
         }
 
-        return usbResult.Success && usbDeviceResult.Success && fileCopyResult.Success && printResult.Success;
+        return usbResult.Success && usbDeviceResult.Success && btResult.Success && fileCopyResult.Success && printResult.Success;
     }
     // Forces an immediate policy fetch-and-reapply, bypassing the normal
 // resolved_hash-unchanged short-circuit in PollOnceAsync -- used by

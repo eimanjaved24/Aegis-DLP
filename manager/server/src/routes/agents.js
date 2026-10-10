@@ -7,6 +7,7 @@ const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/pii
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
+const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
   validateClipboardEventItem,
@@ -296,6 +297,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_usb_devices / block_usb_devices
       // (migration 0039); null = every USB setting at its default.
       usb_config: p.usb_config ?? null,
+      // Only meaningful for monitor_bluetooth_devices / block_bluetooth_devices
+      // (migration 0040); null = every Bluetooth setting at its default.
+      bluetooth_config: p.bluetooth_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -856,6 +860,43 @@ router.post('/usb-events', async (req, res) => {
   const { error } = await supabase.from('usb_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
     console.error('[usb-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/bluetooth-events -- Bluetooth device events (migration
+// 0040), ingested once per event_id; the bluetooth_devices inventory and
+// incidents are kept by triggers. Addresses, device paths, inconsistent
+// remediation claims and risk factors that don't add up are refused.
+const MAX_BLUETOOTH_EVENTS_PER_BATCH = 1000;
+router.post('/bluetooth-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_BLUETOOTH_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_BLUETOOTH_EVENTS_PER_BATCH} per batch` });
+  }
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateBluetoothEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  // Oldest first, so the inventory trigger sees events in order.
+  const rows = events.map((item) => toBluetoothRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('bluetooth_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[bluetooth-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
   return res.status(200).json({ ok: true, inserted: rows.length });

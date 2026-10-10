@@ -116,6 +116,21 @@ public async Task<PrintEventBatchResponse> UploadPrintEventsAsync(string apiToke
         return result ?? throw new InvalidOperationException("Manager returned an empty usb-events response.");
     }
 
+    public async Task<BluetoothEventBatchResponse> UploadBluetoothEventsAsync(string apiToken, BluetoothEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/bluetooth-events")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<BluetoothEventBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty bluetooth-events response.");
+    }
+
     public async Task<BrowserUploadEventBatchResponse> UploadBrowserUploadEventsAsync(string apiToken, BrowserUploadEventBatchRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/browser-upload-events")

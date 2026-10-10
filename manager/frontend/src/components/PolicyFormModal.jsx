@@ -9,11 +9,15 @@ import PrintSecuritySettings from './PrintSecuritySettings';
 import { broadBlockingWarnings, buildPrintConfig, printFormState } from '../lib/printConfig';
 import UsbSecuritySettings from './UsbSecuritySettings';
 import { buildUsbConfig, usbBlockingWarnings, usbFormState } from '../lib/usbConfig';
+import BluetoothSecuritySettings from './BluetoothSecuritySettings';
+import { bluetoothFormState, bluetoothImpactWarnings, buildBluetoothConfig } from '../lib/bluetoothConfig';
 
 const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage (legacy: USBSTOR driver for every drive; not UASP drives)' },
   { value: 'monitor_usb_devices', label: 'USB device security: monitor devices (inventory and events, never blocks)' },
   { value: 'block_usb_devices', label: 'USB device security: block devices (per device / class; essential devices protected)' },
+  { value: 'monitor_bluetooth_devices', label: 'Bluetooth security: monitor paired devices (inventory, events, risk; never acts)' },
+  { value: 'block_bluetooth_devices', label: 'Bluetooth security: remediate devices after pairing (not pre-pairing; input devices protected)' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
@@ -141,6 +145,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // USB device security settings (migration 0039).
   const [usbState, setUsbState] = useState(() => usbFormState(policy?.usb_config));
   const isUsbType = type === 'monitor_usb_devices' || type === 'block_usb_devices';
+
+  // Bluetooth device security settings (migration 0040).
+  const [btState, setBtState] = useState(() => bluetoothFormState(policy?.bluetooth_config));
+  const isBluetoothType = type === 'monitor_bluetooth_devices' || type === 'block_bluetooth_devices';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -369,6 +377,21 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       }
     }
 
+    let bluetoothConfig = null;
+    if (isBluetoothType) {
+      const built = buildBluetoothConfig(btState, type);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      bluetoothConfig = built.config;
+      const warnings = enabled ? bluetoothImpactWarnings(btState, type) : [];
+      if (warnings.length > 0
+        && !window.confirm(`This policy remediates Bluetooth devices after they pair:\n\n- ${warnings.join('\n- ')}\n\nSave it anyway?`)) {
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -385,6 +408,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       clipboard_config: clipboardConfig,
       print_config: printConfig,
       usb_config: usbConfig,
+      bluetooth_config: bluetoothConfig,
     };
 
     try {
@@ -484,6 +508,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isPrintType && <PrintSecuritySettings type={type} state={printState} onChange={setPrintState} />}
 
         {isUsbType && <UsbSecuritySettings type={type} state={usbState} onChange={setUsbState} />}
+
+        {isBluetoothType && <BluetoothSecuritySettings type={type} state={btState} onChange={setBtState} />}
 
         {type === 'block_usb_storage' && (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

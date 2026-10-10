@@ -536,6 +536,29 @@ Full documentation: [`docs/usb-security.md`](docs/usb-security.md).
   (LocalSystem). Migration `0039_usb_security.sql`; console: Policies (USB
   device security) and the USB Devices page.
 
+### Bluetooth device security (`monitor_bluetooth_devices`, `block_bluetooth_devices`)
+
+Full documentation: [`docs/bluetooth-security.md`](docs/bluetooth-security.md).
+
+* `monitor_bluetooth_devices` keeps an inventory of paired Bluetooth devices
+  (Classic and Low Energy) from the Windows device tree and the Bluetooth
+  API's local cache (no radio scanning): name, transport, Device ID vendor
+  when reported (otherwise "unknown"), categories with their evidence (Class
+  of Device, services), paired / connected state, and records discovered /
+  paired / removed / connected / disconnected / policy events with a 0-100
+  risk score. The Bluetooth address is never stored (a key and its last two
+  bytes only). It never acts on a device.
+* `block_bluetooth_devices` remediates a blocked device **after it pairs**:
+  disables its device node (reversible, the default) or removes the pairing,
+  and verifies the result. Keyboards, mice and other input devices are never
+  remediated; devices without an address are never acted on.
+* Not possible on Windows from a service, so not provided: intercepting or
+  refusing a pairing request before pairing, and blocking one profile (e.g.
+  file transfer) while keeping the rest of the device. LE connection state is
+  reported as unknown.
+* Migration `0040_bluetooth_security.sql`; console: Policies (Bluetooth
+  security) and the Bluetooth Devices page.
+
 ### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 
 Full documentation: [`docs/print-security.md`](docs/print-security.md).
@@ -2754,9 +2777,12 @@ agent/        .NET 8 Worker Service, talks only to the Express API
 
 ## Out of scope for this milestone
 
-Enforcement for any channel other than USB mass storage, USB file-copy by
-extension, printing, and best-effort keyboard paste blocking (section 14)
-(Bluetooth, other clipboard paths, screenshot, email, browser
+Enforcement for any channel other than USB mass storage, USB devices (see
+"USB device security"), USB file-copy by extension, printing, Bluetooth
+post-pairing remediation (see "Bluetooth device security"; Bluetooth
+pairing-request interception and per-profile blocking remain out of scope),
+and best-effort keyboard paste blocking (section 14)
+(other clipboard paths, screenshot, email, browser
 upload blocking, cloud storage, FTP, network-share blocking -- each is a
 separate future milestone, adding its own policy `type` and its own
 enforcer implementation; browser upload *detection*, as opposed to
