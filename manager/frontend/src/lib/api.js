@@ -389,3 +389,22 @@ export function fetchAuditLogs(filters = {}) {
   }
   return request(`/api/audit-logs?${params.toString()}`);
 }
+
+function usbQuery(path, filters = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== null && value !== '') {
+      params.set(key, value);
+    }
+  }
+  return request(`${path}?${params.toString()}`);
+}
+
+// USB device inventory and lifecycle events (migration 0039).
+export function fetchUsbDevices(filters = {}) {
+  return usbQuery('/api/usb-devices', filters);
+}
+
+export function fetchUsbDeviceEvents(filters = {}) {
+  return usbQuery('/api/usb-device-events', filters);
+}

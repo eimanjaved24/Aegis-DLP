@@ -274,17 +274,36 @@ async function getUsbReport({ fromDate, toDate }) {
 
   const total = (data || []).length;
 
+  // USB device security (migration 0039): device connections and their
+  // enforcement outcome. Optional so the report still works on a database
+  // without that migration.
+  const devices = await supabase
+    .from('usb_device_events')
+    .select('event_type, enforcement_status, would_block')
+    .in('event_type', ['discovered', 'connected', 'policy_applied'])
+    .gte('occurred_at', fromDate.toISOString())
+    .lte('occurred_at', toDate.toISOString());
+  const deviceRows = devices.error ? null : devices.data || [];
+  const countWhere = (pred) => (deviceRows || []).filter(pred).length;
+  const deviceStats = deviceRows === null ? [] : [
+    { label: 'USB devices connected', value: countWhere((r) => r.event_type === 'connected') },
+    { label: 'USB devices disabled', value: countWhere((r) => r.enforcement_status === 'disabled_confirmed') },
+    { label: 'USB device blocks that failed', value: countWhere((r) => ['disable_failed', 'disable_unconfirmed'].includes(r.enforcement_status)) },
+    { label: 'Would be blocked (monitoring)', value: countWhere((r) => r.would_block) },
+  ];
+
   return {
-    stats: [{ label: 'Total USB activity', value: total }],
+    stats: [{ label: 'Total USB file activity', value: total }, ...deviceStats],
     columns: [
       { key: 'event_type', label: 'Event type' },
       { key: 'count', label: 'Count' },
     ],
     rows,
     note:
-      'Raw activity by event type -- file_events has no block/allow outcome for USB today (gap #2), so this ' +
-      'is not a block/allow split. INCIDENTS TODO: once incidents.action_taken exists, swap this query to ' +
-      "count by action_taken (blocked/logged/allowed) for source='usb' instead.",
+      'Rows: file activity on USB drives by event type (file_events has no block/allow outcome). ' +
+      (deviceRows === null
+        ? 'USB device security counts unavailable (migration 0039 not applied).'
+        : 'Device counts come from USB device security events; blocked devices are also incidents with source "usb".'),
   };
 }
 

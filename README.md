@@ -512,6 +512,30 @@ is still correctly running. This means sync status can show "Synced" for a
 policy where one specific file on one specific drive briefly slipped
 through; that's expected given the reactive design, not a sync-status bug.
 
+### USB device security (`monitor_usb_devices`, `block_usb_devices`)
+
+Full documentation: [`docs/usb-security.md`](docs/usb-security.md).
+
+* `monitor_usb_devices` inventories every USB device from Windows' device
+  records -- vendor/product id, revision, serial (sent only as a hash plus its
+  last 4 characters), class per interface, composite/hub structure, storage
+  driver (USBSTOR vs UASPStor) -- and logs connect / remove / changes. It never
+  disables anything.
+* `block_usb_devices` disables matching devices **per device or interface**
+  (`CM_Disable_DevNode`), from device rules (vendor, vendor:product,
+  vendor:product + serial, one device key) and class rules. Block device rules
+  beat allow device rules, which beat class blocks. Keyboards, mice and other
+  HID, hubs, Bluetooth radios and the Windows disk are never disabled; a
+  multi-function device loses only the blocked interface.
+* `block_usb_storage` above is unchanged and still blocks every
+  USBSTOR-backed drive before it mounts -- but **not UASP drives**; device
+  events report those as `legacy_not_covered`.
+* Limits: per-device disabling happens after the device arrives, so a drive
+  can be readable for a moment; charging after disabling is not guaranteed;
+  USB descriptors are not read; disabling needs the agent service
+  (LocalSystem). Migration `0039_usb_security.sql`; console: Policies (USB
+  device security) and the USB Devices page.
+
 ### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 
 Full documentation: [`docs/print-security.md`](docs/print-security.md).

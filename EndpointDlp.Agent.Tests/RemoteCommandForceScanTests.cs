@@ -57,7 +57,7 @@ public class RemoteCommandForceScanTests : IDisposable
             new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 
-    private sealed class NoEnforcer : IUsbEnforcer, IFileCopyEnforcer, IPrintMonitor
+    private sealed class NoEnforcer : IUsbEnforcer, IFileCopyEnforcer, IPrintMonitor, IUsbDeviceMonitor
     {
         UsbEnforcementResult IUsbEnforcer.Block() => throw new NotSupportedException();
         UsbEnforcementResult IUsbEnforcer.Unblock() => throw new NotSupportedException();
@@ -67,6 +67,8 @@ public class RemoteCommandForceScanTests : IDisposable
         bool IFileCopyEnforcer.IsCurrentlyBlocked() => false;
         PrintMonitorResult IPrintMonitor.Apply(PrintPolicySnapshot snapshot) => throw new NotSupportedException();
         bool IPrintMonitor.IsWatching => false;
+        UsbMonitorResult IUsbDeviceMonitor.Apply(UsbPolicySnapshot snapshot) => throw new NotSupportedException();
+        bool IUsbDeviceMonitor.IsWatching => false;
     }
 
     private (RemoteCommandWorker Worker, FileActivityWatcher Watcher, FakeManager Manager) Build()
@@ -82,7 +84,7 @@ public class RemoteCommandForceScanTests : IDisposable
             new PiiScanEventQueue(_tempDir), options, new FileClassificationQueue(_tempDir));
         var noEnforcer = new NoEnforcer();
         var policyWorker = new PolicyWorker(
-            NullLogger<PolicyWorker>.Instance, api, configStore, policyStore, noEnforcer, noEnforcer, noEnforcer,
+            NullLogger<PolicyWorker>.Instance, api, configStore, policyStore, noEnforcer, noEnforcer, noEnforcer, noEnforcer,
             new PhishingDetectionState(), new ClipboardPolicyState(), new ScreenTextPolicyState(), options);
         var worker = new RemoteCommandWorker(NullLogger<RemoteCommandWorker>.Instance, api, configStore, policyWorker, options, watcher);
         return (worker, watcher, manager);

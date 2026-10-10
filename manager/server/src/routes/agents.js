@@ -6,6 +6,7 @@ const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policy
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
+const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
 const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
   validateClipboardEventItem,
@@ -292,6 +293,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_printing / block_sensitive_printing
       // (migration 0038); null = every print setting at its default.
       print_config: p.print_config ?? null,
+      // Only meaningful for monitor_usb_devices / block_usb_devices
+      // (migration 0039); null = every USB setting at its default.
+      usb_config: p.usb_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -817,6 +821,43 @@ router.post('/print-events', async (req, res) => {
     }
   }
 
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/usb-events -- USB device lifecycle events (migration
+// 0039). Ingested once per event_id (a re-sent batch creates no duplicate
+// row, incident or alert); the usb_devices inventory and incidents are kept
+// by triggers. Device instance paths and raw serials are refused.
+const MAX_USB_EVENTS_PER_BATCH = 1000;
+router.post('/usb-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_USB_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_USB_EVENTS_PER_BATCH} per batch` });
+  }
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateUsbEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  // Oldest first, so the inventory trigger sees events in order.
+  const rows = events.map((item) => toUsbRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('usb_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[usb-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 

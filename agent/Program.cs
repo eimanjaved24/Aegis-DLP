@@ -123,6 +123,15 @@ builder.Services.AddSingleton<IPrintMonitor>(sp => new PrintJobMonitor(
     sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintJobProcessor>(), sp.GetRequiredService<PrintPolicyState>(),
     sp.GetRequiredService<ILogger<PrintJobMonitor>>()));
 builder.Services.AddHostedService<PrintEventUploader>();
+// USB device security (monitor_usb_devices / block_usb_devices; legacy
+// block_usb_storage stays on IUsbEnforcer): device inventory, per-device
+// policy and enforcement, and the always-on event uploader.
+builder.Services.AddSingleton<UsbEventQueue>();
+builder.Services.AddSingleton<IUsbDeviceSource, WindowsUsbDeviceSource>();
+builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
+    sp.GetRequiredService<IUsbDeviceSource>(), sp.GetRequiredService<UsbEventQueue>(), new UsbDisabledDeviceStore(),
+    () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>()));
+builder.Services.AddHostedService<UsbEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();

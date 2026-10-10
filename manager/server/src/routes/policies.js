@@ -7,6 +7,7 @@ const { logAuditAction } = require('../lib/auditLog');
 const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectionTypes');
 const { validateClipboardConfig } = require('../lib/clipboardSecurity');
 const { validatePrintConfig } = require('../lib/printSecurity');
+const { validateUsbConfig } = require('../lib/usbSecurity');
 
 const router = express.Router();
 
@@ -22,9 +23,14 @@ const VALID_TYPES = new Set([
   // as separate controls, both carrying print_config. block_printing above
   // keeps its legacy block-every-job behavior.
   'monitor_printing', 'block_sensitive_printing',
+  // Migration 0039. USB device security: inventory/monitoring and
+  // per-device blocking, both carrying usb_config. block_usb_storage above
+  // keeps its legacy USBSTOR-driver behavior.
+  'monitor_usb_devices', 'block_usb_devices',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
+const USB_TYPES = new Set(['monitor_usb_devices', 'block_usb_devices']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -249,6 +255,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
     print_config: printConfig,
+    usb_config: usbConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -356,6 +363,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // usb_config: optional, only for the two USB device policy types.
+  if (usbConfig !== undefined && usbConfig !== null) {
+    if (type !== undefined && !USB_TYPES.has(type)) {
+      return 'usb_config can only be set on a monitor_usb_devices or block_usb_devices policy';
+    }
+    const result = validateUsbConfig(usbConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -407,6 +425,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
     print_config: printConfig,
+    usb_config: usbConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -427,6 +446,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(CLIPBOARD_TYPES.has(type) ? { clipboard_config: validateClipboardConfig(clipboardConfig).value } : {}),
       // Same for the print types (0038).
       ...(PRINT_TYPES.has(type) ? { print_config: validatePrintConfig(printConfig).value } : {}),
+      // And the USB device types (0039).
+      ...(USB_TYPES.has(type) ? { usb_config: validateUsbConfig(usbConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -478,6 +499,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     phishing_config: phishingConfig,
     clipboard_config: clipboardConfig,
     print_config: printConfig,
+    usb_config: usbConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -500,6 +522,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (PRINT_TYPES.has(type)) {
       update.print_config = validatePrintConfig(printConfig).value;
     }
+    if (USB_TYPES.has(type)) {
+      update.usb_config = validateUsbConfig(usbConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -516,6 +541,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (printConfig !== undefined) {
       update.print_config = validatePrintConfig(printConfig).value;
     }
+    if (usbConfig !== undefined) {
+      update.usb_config = validateUsbConfig(usbConfig).value;
+    }
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
@@ -525,6 +553,10 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // Leaving a print type drops its print_config (only print types may carry one).
   if (type !== undefined && !PRINT_TYPES.has(type) && before && PRINT_TYPES.has(before.type)) {
     update.print_config = null;
+  }
+  // Same for the USB device types' usb_config.
+  if (type !== undefined && !USB_TYPES.has(type) && before && USB_TYPES.has(before.type)) {
+    update.usb_config = null;
   }
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();

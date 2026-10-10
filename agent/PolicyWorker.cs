@@ -28,6 +28,7 @@ public class PolicyWorker : BackgroundService
     private readonly IUsbEnforcer _usbEnforcer;
     private readonly IFileCopyEnforcer _fileCopyEnforcer;
     private readonly IPrintMonitor _printMonitor;
+    private readonly IUsbDeviceMonitor _usbDeviceMonitor;
     private readonly PhishingDetectionState _phishingDetectionState;
     private readonly ClipboardPolicyState _clipboardPolicyState;
     private readonly ScreenTextPolicyState _screenTextPolicyState;
@@ -41,6 +42,7 @@ public class PolicyWorker : BackgroundService
         IUsbEnforcer usbEnforcer,
         IFileCopyEnforcer fileCopyEnforcer,
         IPrintMonitor printMonitor,
+        IUsbDeviceMonitor usbDeviceMonitor,
         PhishingDetectionState phishingDetectionState,
         ClipboardPolicyState clipboardPolicyState,
         ScreenTextPolicyState screenTextPolicyState,
@@ -53,6 +55,7 @@ public class PolicyWorker : BackgroundService
         _usbEnforcer = usbEnforcer;
         _fileCopyEnforcer = fileCopyEnforcer;
         _printMonitor = printMonitor;
+        _usbDeviceMonitor = usbDeviceMonitor;
         _phishingDetectionState = phishingDetectionState;
         _clipboardPolicyState = clipboardPolicyState;
         _screenTextPolicyState = screenTextPolicyState;
@@ -207,6 +210,19 @@ public class PolicyWorker : BackgroundService
                 usbResult.Detail);
         }
 
+        // USB device security, applied after the legacy driver switch above
+        // so device events report its current state. Monitoring (inventory
+        // and events) runs whenever any USB policy applies; per-device
+        // disabling only under block_usb_devices.
+        var usb = UsbPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        var usbDeviceResult = _usbDeviceMonitor.Apply(usb);
+        _logger.Log(usbDeviceResult.Success ? LogLevel.Information : LogLevel.Error,
+            "[POLICY] monitor_usb_devices = {Monitor}, block_usb_devices = {Block}, block_usb_storage (legacy, USBSTOR driver) = {Legacy}; " +
+            "{Allowed} allowed / {Blocked} blocked device rule(s), blocked classes [{BlockedClasses}], allowed classes [{AllowedClasses}], unknown devices {Unknown}. {Detail}",
+            usb.MonitorUsbDevices, usb.BlockUsbDevices, usb.LegacyBlockUsbStorage, usb.Settings.AllowedDevices.Count, usb.Settings.BlockedDevices.Count,
+            string.Join(",", usb.Settings.BlockedClasses.Order()), string.Join(",", usb.Settings.AllowedClasses.Order()), usb.Settings.UnknownDeviceAction,
+            usbDeviceResult.Detail);
+
         var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
         var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
         var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
@@ -314,6 +330,7 @@ public class PolicyWorker : BackgroundService
         foreach (var item in policy.Policies)
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
+                && item.Type != UsbPolicyTypes.MonitorUsbDevices && item.Type != UsbPolicyTypes.BlockUsbDevices
                 && item.Type != PrintPolicyTypes.LegacyBlockPrinting && item.Type != PrintPolicyTypes.MonitorPrinting
                 && item.Type != PrintPolicyTypes.BlockSensitivePrinting
                 && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
@@ -327,7 +344,7 @@ public class PolicyWorker : BackgroundService
             }
         }
 
-        return usbResult.Success && fileCopyResult.Success && printResult.Success;
+        return usbResult.Success && usbDeviceResult.Success && fileCopyResult.Success && printResult.Success;
     }
     // Forces an immediate policy fetch-and-reapply, bypassing the normal
 // resolved_hash-unchanged short-circuit in PollOnceAsync -- used by

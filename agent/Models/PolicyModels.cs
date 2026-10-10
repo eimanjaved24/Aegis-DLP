@@ -31,7 +31,25 @@ public record PolicyItem(
     [property: JsonPropertyName("clipboard_config")] ClipboardConfig? ClipboardConfig = null,
     // Only for type="monitor_printing" / "block_sensitive_printing"
     // (migration 0038): print security's settings. See PrintSecuritySettings.
-    [property: JsonPropertyName("print_config")] PrintConfig? PrintConfig = null);
+    [property: JsonPropertyName("print_config")] PrintConfig? PrintConfig = null,
+    // Only for type="monitor_usb_devices" / "block_usb_devices" (migration
+    // 0039): USB device security settings. See UsbSecuritySettings.
+    [property: JsonPropertyName("usb_config")] UsbConfig? UsbConfig = null);
+
+// USB device security settings (all optional; see UsbSecuritySettings.From).
+public record UsbConfig(
+    // Device rules: "0781" (vendor), "0781:5581" (vendor:product),
+    // "0781:5581:sn-<32 hex>" (vendor:product + serial hash), "dev-<24 hex>"
+    // (one device by its device key). Block rules always win over allow rules.
+    [property: JsonPropertyName("allowed_devices")] List<string>? AllowedDevices = null,
+    [property: JsonPropertyName("blocked_devices")] List<string>? BlockedDevices = null,
+    // UsbClasses values; hid / hub / wireless_controller can't be blocked.
+    [property: JsonPropertyName("allowed_classes")] List<string>? AllowedClasses = null,
+    [property: JsonPropertyName("blocked_classes")] List<string>? BlockedClasses = null,
+    // allow | alert | block for devices without vendor/product or class (default alert).
+    [property: JsonPropertyName("unknown_device_action")] string? UnknownDeviceAction = null,
+    // Apply a policy change to devices already connected (default true).
+    [property: JsonPropertyName("apply_to_connected_devices")] bool? ApplyToConnectedDevices = null);
 
 // Also what's persisted at %ProgramData%\EndpointDLP\policy.json -- the
 // local cache PolicyStore reads/writes, and what's kept as "the last known

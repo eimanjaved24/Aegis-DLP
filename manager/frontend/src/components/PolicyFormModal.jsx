@@ -7,9 +7,13 @@ import ClipboardSecuritySettings from './ClipboardSecuritySettings';
 import { buildClipboardConfig, clipboardFormState } from '../lib/clipboardConfig';
 import PrintSecuritySettings from './PrintSecuritySettings';
 import { broadBlockingWarnings, buildPrintConfig, printFormState } from '../lib/printConfig';
+import UsbSecuritySettings from './UsbSecuritySettings';
+import { buildUsbConfig, usbBlockingWarnings, usbFormState } from '../lib/usbConfig';
 
 const POLICY_TYPES = [
-  { value: 'block_usb_storage', label: 'Block USB storage' },
+  { value: 'block_usb_storage', label: 'Block USB storage (legacy: USBSTOR driver for every drive; not UASP drives)' },
+  { value: 'monitor_usb_devices', label: 'USB device security: monitor devices (inventory and events, never blocks)' },
+  { value: 'block_usb_devices', label: 'USB device security: block devices (per device / class; essential devices protected)' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
@@ -133,6 +137,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // follows the type's default (on only for blocking, matching the agent).
   const [printState, setPrintState] = useState(() => printFormState(policy?.print_config));
   const isPrintType = type === 'monitor_printing' || type === 'block_sensitive_printing';
+
+  // USB device security settings (migration 0039).
+  const [usbState, setUsbState] = useState(() => usbFormState(policy?.usb_config));
+  const isUsbType = type === 'monitor_usb_devices' || type === 'block_usb_devices';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -346,6 +354,21 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       }
     }
 
+    let usbConfig = null;
+    if (isUsbType) {
+      const built = buildUsbConfig(usbState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      usbConfig = built.config;
+      const warnings = type === 'block_usb_devices' && enabled ? usbBlockingWarnings(usbState) : [];
+      if (warnings.length > 0
+        && !window.confirm(`This policy disables USB devices:\n\n- ${warnings.join('\n- ')}\n\nSave it anyway?`)) {
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -361,6 +384,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       phishing_config: phishingConfig,
       clipboard_config: clipboardConfig,
       print_config: printConfig,
+      usb_config: usbConfig,
     };
 
     try {
@@ -458,6 +482,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         )}
 
         {isPrintType && <PrintSecuritySettings type={type} state={printState} onChange={setPrintState} />}
+
+        {isUsbType && <UsbSecuritySettings type={type} state={usbState} onChange={setUsbState} />}
+
+        {type === 'block_usb_storage' && (
+          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Legacy control: turns off the Windows USBSTOR driver, so no USBSTOR-backed drive works (before it mounts). Faster UASP drives use a
+            different driver and are not blocked by it, and it has no exceptions. For per-device rules, UASP coverage and keyboard protection,
+            use {'"'}USB device security: block devices{'"'}.
+          </p>
+        )}
 
         {type === 'detect_phishing_url' && (
           <div className="space-y-3 rounded-md border border-slate-200 p-3">
