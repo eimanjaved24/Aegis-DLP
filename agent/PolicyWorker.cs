@@ -240,6 +240,22 @@ public class PolicyWorker : BackgroundService
             string.Join(",", bs.BlockedCategories.Order()), bs.RequireApproval, bs.UnknownDeviceAction, bs.AlertMinRisk,
             BluetoothCapabilities.PairingRequestMonitoring, btResult.Detail);
 
+        // Browser upload security (Phase 1): BrowserUploadDetector reads the
+        // cached policy per observation; this only reports what applies.
+        // Nothing is enforced -- "block" is recorded as a decision only.
+        var bu = BrowserUploadPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        _logger.LogInformation(
+            "[POLICY] monitor_browser_uploads = {Active} (action {Action}, scope {Scope}, min classification {MinClass}, {Detectors} PII detector(s), " +
+            "{BlockedDest} blocked / {AllowedDest} allowed destination(s), incomplete scan {Incomplete}, unknown destination {UnknownDest}); " +
+            "upload blocking implemented: {Blocking}.",
+            bu.Active, bu.Settings.Action, bu.Settings.AllFiles ? "all_files" : "monitored_extensions", bu.Settings.MinClassification,
+            bu.Settings.PiiDetectors.Count, bu.Settings.BlockedDestinations.Count, bu.Settings.AllowedDestinations.Count,
+            bu.Settings.IncompleteScanAction, bu.Settings.UnknownDestinationAction, BrowserUploadEnforcement.BlockingImplemented);
+        if (bu.Active && bu.Settings.Action == BrowserUploadActions.Block)
+        {
+            _logger.LogWarning("[POLICY] monitor_browser_uploads is set to block, but Phase 1 cannot block uploads: block decisions are recorded and warned only.");
+        }
+
         var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
         var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
         var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
@@ -353,7 +369,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != PrintPolicyTypes.BlockSensitivePrinting
                 && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
                 && item.Type != ClipboardPolicySnapshot.BlockSensitiveClipboardType
-                && item.Type != ScreenTextPolicyState.DetectScreenTextType)
+                && item.Type != ScreenTextPolicyState.DetectScreenTextType
+                && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

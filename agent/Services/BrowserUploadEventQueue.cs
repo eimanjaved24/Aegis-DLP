@@ -76,15 +76,27 @@ public class BrowserUploadEventQueue
         return _migrated;
     }
 
-    // Appends one detected upload event -- see the header above for what
-    // "encrypted at rest" means here.
-    public void Enqueue(BrowserUploadEventItem item)
+    // Bounded like the other event queues: past this (the manager
+    // unreachable for a long time) new events are refused and logged, so
+    // the encrypted file can't grow without limit.
+    public const int MaxQueuedEvents = 20_000;
+
+    // Appends one event -- see the header above for what "encrypted at
+    // rest" means here. False if the queue is full.
+    public bool Enqueue(BrowserUploadEventItem item)
     {
         lock (_lock)
         {
             EnsureMigrated();
+            if (_store.CountLines(QueuePath) >= MaxQueuedEvents)
+            {
+                _logger?.LogError("Browser upload event queue is full ({Max} events waiting for the manager); dropping the event for '{File}'.",
+                    MaxQueuedEvents, item.SelectedFileName ?? "(unknown)");
+                return false;
+            }
             var bytes = JsonSerializer.SerializeToUtf8Bytes(item);
             _store.AppendEncryptedLine(QueuePath, bytes);
+            return true;
         }
     }
 
@@ -140,10 +152,10 @@ public class BrowserUploadEventQueue
     // Rewrites the file via ISecureFileStore.RemoveLines (temp-file-then-
     // replace under the hood) so a crash mid-write can't leave the queue
     // file half-written; worst case on a crash between POST success and
-    // this call, a few events get resent and duplicated server-side,
-    // which browser_upload_events tolerates (no uniqueness constraint --
-    // see migration 0009) -- the alternative (removing before the POST is
-    // confirmed) risks silently losing events instead, which is worse.
+    // this call, a few events get resent; Phase 1 events carry an event_id
+    // the manager stores once (migration 0041), so the resend is ignored --
+    // the alternative (removing before the POST is confirmed) risks
+    // silently losing events instead, which is worse.
     public void RemoveFlushed(int count)
     {
         lock (_lock)

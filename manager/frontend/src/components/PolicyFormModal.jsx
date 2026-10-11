@@ -11,6 +11,8 @@ import UsbSecuritySettings from './UsbSecuritySettings';
 import { buildUsbConfig, usbBlockingWarnings, usbFormState } from '../lib/usbConfig';
 import BluetoothSecuritySettings from './BluetoothSecuritySettings';
 import { bluetoothFormState, bluetoothImpactWarnings, buildBluetoothConfig } from '../lib/bluetoothConfig';
+import BrowserUploadSecuritySettings from './BrowserUploadSecuritySettings';
+import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 
 const POLICY_TYPES = [
   { value: 'block_usb_storage', label: 'Block USB storage (legacy: USBSTOR driver for every drive; not UASP drives)' },
@@ -19,6 +21,7 @@ const POLICY_TYPES = [
   { value: 'monitor_bluetooth_devices', label: 'Bluetooth security: monitor paired devices (inventory, events, risk; never acts)' },
   { value: 'block_bluetooth_devices', label: 'Bluetooth security: remediate devices after pairing (not pre-pairing; input devices protected)' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
+  { value: 'monitor_browser_uploads', label: 'Browser upload security: hash, classify and evaluate selected files (Phase 1: warns, never blocks)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
   { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
@@ -149,6 +152,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Bluetooth device security settings (migration 0040).
   const [btState, setBtState] = useState(() => bluetoothFormState(policy?.bluetooth_config));
   const isBluetoothType = type === 'monitor_bluetooth_devices' || type === 'block_bluetooth_devices';
+
+  // Browser upload security settings (migration 0041).
+  const [buState, setBuState] = useState(() => browserUploadFormState(policy?.browser_upload_config));
+  const isBrowserUploadType = type === 'monitor_browser_uploads';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -392,6 +399,20 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       }
     }
 
+    let browserUploadConfig = null;
+    if (isBrowserUploadType) {
+      const built = buildBrowserUploadConfig(buState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      browserUploadConfig = built.config;
+      const blocking = browserUploadNotices(buState).includes(BU_BLOCKING_NOTICE);
+      if (enabled && blocking && !window.confirm(`${BU_BLOCKING_NOTICE}\n\nSave this policy with block decisions recorded as warnings?`)) {
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -409,6 +430,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       print_config: printConfig,
       usb_config: usbConfig,
       bluetooth_config: bluetoothConfig,
+      browser_upload_config: browserUploadConfig,
     };
 
     try {
@@ -510,6 +532,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isUsbType && <UsbSecuritySettings type={type} state={usbState} onChange={setUsbState} />}
 
         {isBluetoothType && <BluetoothSecuritySettings type={type} state={btState} onChange={setBtState} />}
+
+        {isBrowserUploadType && (
+          <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />
+        )}
 
         {type === 'block_usb_storage' && (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

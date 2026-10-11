@@ -1,6 +1,7 @@
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { BU_DECISIONS, BU_CLASSIFICATIONS, BU_RISK_BANDS, redactBrowserUploadRows } = require('../lib/browserUploadSecurity');
 
 const router = express.Router();
 
@@ -9,47 +10,52 @@ const VALID_CONFIDENCE_LEVELS = new Set(['low', 'medium', 'high']);
 
 router.use(requireAuth);
 
-// GET /api/browser-upload-events?page=1&pageSize=50&endpoint_id=...&confidence=...&from=...&to=...
-// Same shape and same "read_only+ via requireRole(null)" reasoning as
-// GET /api/file-events -- this is a visibility feature, not a privileged
-// one, and this is HEURISTIC detection data (see root README's
-// "8. Browser upload detection" section): the frontend is expected to
-// label it as such, this route doesn't upgrade it to anything more certain
-// on the way out. No realtime here either, same reasoning as file-events.
+function parseBrowserUploadQuery(query = {}) {
+  const page = Math.max(1, Number(query.page) || 1);
+  const pageSize = Math.min(200, Math.max(1, Number(query.pageSize) || 50));
+  const pick = (k) => (query[k] === undefined || query[k] === '' ? null : String(query[k]));
+  const v = {
+    page, pageSize,
+    endpointId: pick('endpoint_id'), confidence: pick('confidence'), decision: pick('policy_decision'),
+    classification: pick('classification'), band: pick('risk_band'), alert: pick('alert'), from: pick('from'), to: pick('to'),
+  };
+  if (v.endpointId && !UUID_RE.test(v.endpointId)) return { error: 'endpoint_id must be a valid id' };
+  if (v.confidence && !VALID_CONFIDENCE_LEVELS.has(v.confidence)) return { error: `confidence must be one of: ${[...VALID_CONFIDENCE_LEVELS].join(', ')}` };
+  if (v.decision && !BU_DECISIONS.includes(v.decision)) return { error: `policy_decision must be one of: ${BU_DECISIONS.join(', ')}` };
+  if (v.classification && !BU_CLASSIFICATIONS.includes(v.classification)) return { error: `classification must be one of: ${BU_CLASSIFICATIONS.join(', ')}` };
+  if (v.band && !BU_RISK_BANDS.includes(v.band)) return { error: `risk_band must be one of: ${BU_RISK_BANDS.join(', ')}` };
+  if (v.alert && !['true', 'false'].includes(v.alert)) return { error: 'alert must be true or false' };
+  if (v.from && Number.isNaN(Date.parse(v.from))) return { error: 'from must be a valid date' };
+  if (v.to && Number.isNaN(Date.parse(v.to))) return { error: 'to must be a valid date' };
+  return { value: v };
+}
+
+// GET /api/browser-upload-events?page=1&pageSize=50&endpoint_id=&confidence=&policy_decision=&classification=&risk_band=&alert=&from=&to=
+// Readable by every console role (requireRole(null)), like file events. Each
+// row is an observed file SELECTION in a browser upload dialog -- never a
+// confirmed upload -- and Phase 1 rows record the policy decision next to
+// what was actually done (monitor / warn; nothing is ever blocked). The full
+// SHA-256, path hash and file path go to admins only (redactBrowserUploadRows).
 router.get('/browser-upload-events', requireRole(null), async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
+  const parsed = parseBrowserUploadQuery(req.query);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const q = parsed.value;
+  const fromRow = (q.page - 1) * q.pageSize;
 
-  const { endpoint_id: endpointId, confidence, from: fromDate, to: toDate } = req.query;
-
-  if (endpointId !== undefined && !UUID_RE.test(endpointId)) {
-    return res.status(400).json({ error: 'endpoint_id must be a valid id' });
-  }
-  if (confidence !== undefined && !VALID_CONFIDENCE_LEVELS.has(confidence)) {
-    return res.status(400).json({ error: `confidence must be one of: ${[...VALID_CONFIDENCE_LEVELS].join(', ')}` });
-  }
-  if (fromDate !== undefined && Number.isNaN(Date.parse(fromDate))) {
-    return res.status(400).json({ error: 'from must be a valid date' });
-  }
-  if (toDate !== undefined && Number.isNaN(Date.parse(toDate))) {
-    return res.status(400).json({ error: 'to must be a valid date' });
-  }
-
-  // endpoints(...) embeds the related row via the browser_upload_events.
-  // endpoint_id FK (migration 0009), same PostgREST auto-join idea as
-  // file-events above.
   let query = supabase
     .from('browser_upload_events')
     .select('*, endpoints(hostname, display_name, logged_in_user)', { count: 'exact' })
     .order('occurred_at', { ascending: false })
-    .range(from, to);
+    .range(fromRow, fromRow + q.pageSize - 1);
 
-  if (endpointId) query = query.eq('endpoint_id', endpointId);
-  if (confidence) query = query.eq('confidence', confidence);
-  if (fromDate) query = query.gte('occurred_at', new Date(fromDate).toISOString());
-  if (toDate) query = query.lte('occurred_at', new Date(toDate).toISOString());
+  if (q.endpointId) query = query.eq('endpoint_id', q.endpointId);
+  if (q.confidence) query = query.eq('confidence', q.confidence);
+  if (q.decision) query = query.eq('policy_decision', q.decision);
+  if (q.classification) query = query.eq('classification', q.classification);
+  if (q.band) query = query.eq('risk_band', q.band);
+  if (q.alert) query = query.eq('alert', q.alert === 'true');
+  if (q.from) query = query.gte('occurred_at', new Date(q.from).toISOString());
+  if (q.to) query = query.lte('occurred_at', new Date(q.to).toISOString());
 
   const { data, error, count } = await query;
 
@@ -58,7 +64,8 @@ router.get('/browser-upload-events', requireRole(null), async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
 
-  return res.json({ data, page, pageSize, total: count });
+  return res.json({ data: redactBrowserUploadRows(data || [], req.user.role), page: q.page, pageSize: q.pageSize, total: count });
 });
 
 module.exports = router;
+module.exports.parseBrowserUploadQuery = parseBrowserUploadQuery;

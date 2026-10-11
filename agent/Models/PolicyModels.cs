@@ -37,7 +37,39 @@ public record PolicyItem(
     [property: JsonPropertyName("usb_config")] UsbConfig? UsbConfig = null,
     // Only for type="monitor_bluetooth_devices" / "block_bluetooth_devices"
     // (migration 0040). See BluetoothSecuritySettings.
-    [property: JsonPropertyName("bluetooth_config")] BluetoothConfig? BluetoothConfig = null);
+    [property: JsonPropertyName("bluetooth_config")] BluetoothConfig? BluetoothConfig = null,
+    // Only for type="monitor_browser_uploads" (migration 0041). See
+    // BrowserUploadSettings.From for every default.
+    [property: JsonPropertyName("browser_upload_config")] BrowserUploadConfig? BrowserUploadConfig = null);
+
+// Browser upload security settings (all optional; see BrowserUploadSettings.From).
+// Phase 1 never blocks an upload: "block" is recorded as the policy's
+// decision with enforcement_status = block_not_supported.
+public record BrowserUploadConfig(
+    // monitor | warn (default) | block -- the decision for a violation.
+    [property: JsonPropertyName("action")] string? Action = null,
+    // monitored_extensions (default) | all_files -- which selected files are analyzed.
+    [property: JsonPropertyName("scope")] string? Scope = null,
+    // With scope=monitored_extensions; absent = the baseline document/archive list.
+    [property: JsonPropertyName("monitored_extensions")] List<string>? MonitoredExtensions = null,
+    // confidential (default) | restricted -- the classification that counts as sensitive.
+    [property: JsonPropertyName("min_classification")] string? MinClassification = null,
+    // Built-in PII detectors to run (absent = all of them).
+    [property: JsonPropertyName("pii_detectors")] List<string>? PiiDetectors = null,
+    [property: JsonPropertyName("pii_min_confidence")] double? PiiMinConfidence = null,
+    // Findings needed before content counts as sensitive (default 1).
+    [property: JsonPropertyName("pii_min_findings")] int? PiiMinFindings = null,
+    [property: JsonPropertyName("blocked_file_categories")] List<string>? BlockedFileCategories = null,
+    [property: JsonPropertyName("allowed_file_categories")] List<string>? AllowedFileCategories = null,
+    // Host names; a rule matches the host and its subdomains (dot boundary).
+    [property: JsonPropertyName("blocked_destinations")] List<string>? BlockedDestinations = null,
+    [property: JsonPropertyName("allowed_destinations")] List<string>? AllowedDestinations = null,
+    // allow (default) | warn | block -- no page host could be read.
+    [property: JsonPropertyName("unknown_destination_action")] string? UnknownDestinationAction = null,
+    // allow | warn (default) | block -- content not (fully) scanned.
+    [property: JsonPropertyName("incomplete_scan_action")] string? IncompleteScanAction = null,
+    // 0-100: risk at/above which an event alerts (default 50).
+    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null);
 
 // Bluetooth device security settings (all optional; see BluetoothSecuritySettings.From).
 public record BluetoothConfig(

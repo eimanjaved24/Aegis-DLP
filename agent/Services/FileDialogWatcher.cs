@@ -57,7 +57,9 @@ public sealed class FileDialogWatcher : IDisposable
 {
     private readonly ILogger<FileDialogWatcher> _logger;
     private readonly Action<BrowserFileDialogDetection> _onDetection;
-    private readonly Func<HashSet<string>> _getMonitoredExtensions;
+    // Whether a selected file (by extension, without the dot; null if it
+    // has none) is in scope -- see BrowserUploadPolicySnapshot.IsInScope.
+    private readonly Func<string?, bool> _isInScope;
 
     private AutomationEventHandler? _windowOpenedHandler;
 
@@ -76,11 +78,11 @@ public sealed class FileDialogWatcher : IDisposable
     public FileDialogWatcher(
         ILogger<FileDialogWatcher> logger,
         Action<BrowserFileDialogDetection> onDetection,
-        Func<HashSet<string>> getMonitoredExtensions)
+        Func<string?, bool> isInScope)
     {
         _logger = logger;
         _onDetection = onDetection;
-        _getMonitoredExtensions = getMonitoredExtensions;
+        _isInScope = isInScope;
     }
 
     public void Start()
@@ -283,8 +285,6 @@ public sealed class FileDialogWatcher : IDisposable
 
     private void EmitDetectionsForRawValue(string rawValue, int processId, string browserName, long ownerWindowHandle)
     {
-        var monitoredExtensions = _getMonitoredExtensions();
-
         foreach (var path in ParseSelectedFilePaths(rawValue))
         {
             var extensionWithDot = SafeGetExtension(path);
@@ -292,7 +292,7 @@ public sealed class FileDialogWatcher : IDisposable
                 ? null
                 : extensionWithDot.TrimStart('.');
 
-            if (!BrowserUploadMonitoredExtensions.IsMonitored(extensionWithoutDot, monitoredExtensions))
+            if (!_isInScope(extensionWithoutDot))
             {
                 continue;
             }
@@ -306,9 +306,8 @@ public sealed class FileDialogWatcher : IDisposable
                 SelectedFilePath = path,
                 SelectedFileExtension = extensionWithoutDot,
                 Confidence = BrowserUploadConfidence.Medium,
-                Notes = "Monitored-extension filename was present in a browser file-picker dialog when it closed. " +
-                        "Cannot distinguish Open-confirmed from Cancelled -- see the root README's " +
-                        "\"8. Browser upload detection\" section for why."
+                Notes = "A filename in scope was present in a browser file-picker dialog when it closed. " +
+                        "Cannot distinguish Open-confirmed from Cancelled -- see docs/browser-upload-security.md."
             };
 
             _onDetection(detection);

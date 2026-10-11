@@ -9,6 +9,9 @@ const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const {
+  isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
+} = require('../lib/browserUploadSecurity');
+const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
   validateClipboardEventItem,
   validateScreenTextEventItem,
@@ -300,6 +303,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_bluetooth_devices / block_bluetooth_devices
       // (migration 0040); null = every Bluetooth setting at its default.
       bluetooth_config: p.bluetooth_config ?? null,
+      // Only meaningful for monitor_browser_uploads (migration 0041); null =
+      // every browser upload setting at its default.
+      browser_upload_config: p.browser_upload_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -902,7 +908,11 @@ router.post('/bluetooth-events', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
-// POST /api/agents/browser-upload-events -- UNCHANGED from main.
+// POST /api/agents/browser-upload-events -- browser file-selection events.
+// Legacy events (agents before Phase 1: no event_id) are validated and
+// stored exactly as before. Phase 1 events (migration 0041) are validated
+// in full -- no upload confirmations, no enforced blocks, no raw PII, no
+// URLs -- and stored once per event_id, so a resend is not a duplicate.
 router.post('/browser-upload-events', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -919,33 +929,36 @@ router.post('/browser-upload-events', async (req, res) => {
   }
 
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateBrowserUploadEventItem(events[i], i);
+    const validationError = isPhase1Event(events[i])
+      ? validatePhase1BrowserUploadEvent(events[i], i)
+      : validateBrowserUploadEventItem(events[i], i);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
-  const rows = events.map((item) => ({
-    endpoint_id: endpoint.id,
-    browser_process_name: item.browser_process_name,
-    browser_process_id: item.browser_process_id,
-    selected_file_path: item.selected_file_path || null,
-    selected_file_name: item.selected_file_name || null,
-    selected_file_extension: item.selected_file_extension || null,
-    confidence: item.confidence,
-    notes: item.notes,
-    occurred_at: item.occurred_at,
-    corroborating_domain: item.corroborating_domain || null,
-  }));
+  const legacyRows = events.filter((e) => !isPhase1Event(e)).map((item) => toLegacyBrowserUploadRow(endpoint.id, item));
+  const phase1Rows = events.filter(isPhase1Event).map((item) => toBrowserUploadRow(endpoint.id, item));
 
-  const { error } = await supabase.from('browser_upload_events').insert(rows);
-
-  if (error) {
-    console.error('[browser-upload-events] batch insert failed:', error.message);
-    return res.status(500).json({ error: 'internal error' });
+  // Idempotent rows first: if they fail (e.g. a manager without migration
+  // 0041), nothing is stored and the agent's retry can't duplicate the
+  // legacy rows, which have no event_id.
+  if (phase1Rows.length > 0) {
+    const { error } = await supabase.from('browser_upload_events').upsert(phase1Rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    if (error) {
+      console.error('[browser-upload-events] batch upsert failed:', error.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+  }
+  if (legacyRows.length > 0) {
+    const { error } = await supabase.from('browser_upload_events').insert(legacyRows);
+    if (error) {
+      console.error('[browser-upload-events] batch insert failed:', error.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
   }
 
-  return res.status(200).json({ ok: true, inserted: rows.length });
+  return res.status(200).json({ ok: true, inserted: events.length });
 });
 
 // POST /api/agents/pii-scan-events

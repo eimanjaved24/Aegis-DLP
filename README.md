@@ -23,8 +23,10 @@ carefully:
 delete/pause, not real-time prevention** -- see "block_file_copy: file copy
 blocking by extension" and "Print security" below before assuming
 otherwise. Clipboard monitoring and best-effort keyboard-paste blocking
-are in section 14. Every other enforcement channel (browser upload
-blocking, network shares, etc.), sensitive data discovery (reading/
+are in section 14. Browser uploads are detected, hashed, classified and
+evaluated warn-only (section 8, Phase 1) but never blocked. Every other
+enforcement channel (browser upload blocking, network shares, etc.),
+sensitive data discovery (reading/
 classifying file *contents*, distinct from the file *metadata* this and the
 file-activity milestone log), and reports all come in later milestones.
 
@@ -1262,6 +1264,39 @@ Precedence (highest wins), all standard .NET configuration providers:
 **Read this whole section before treating anything from this feature as
 confirmed fact.** This is a best-effort heuristic detector, not a reliable
 upload blocker, and it does not block anything.
+
+### Browser upload security, Phase 1 (`monitor_browser_uploads`, migration 0041)
+
+Full documentation: [`docs/browser-upload-security.md`](docs/browser-upload-security.md).
+Phase 1 adds analysis on top of the file-picker signal described below.
+Each observation gets:
+
+- the page host (never the full URL);
+- file metadata and a SHA-256 with an explicit status;
+- content-aware classification with the existing PII engine (text, CSV,
+  JSON, DOCX, XLSX, PDF with a text layer), with categories and counts
+  only, never values;
+- a dedicated, warn-only policy evaluation;
+- a risk score.
+
+Two things it still does not do:
+
+- **It does not confirm uploads.** Every event is a file *selection*, with
+  `upload_status = unknown`.
+- **It does not block uploads.** A policy can decide `block`; that decision
+  is recorded with `enforcement_status = block_not_supported`, and
+  `effective_action` is only ever `monitor` or `warn`.
+
+Unsupported, encrypted, oversized or partly scanned files are reported as
+`unknown`, never as clean. Real prevention (a managed browser extension) is
+Phase 2. The sections below describe the original detection signal, which
+Phase 1 keeps. Changes since then:
+
+- the address bar is reduced to a host;
+- `high` confidence is produced when that host is a known file-sharing
+  service;
+- with a policy, the policy's own scope replaces the `block_file_copy`
+  extension list.
 
 ### Why this exists, and why it doesn't block
 

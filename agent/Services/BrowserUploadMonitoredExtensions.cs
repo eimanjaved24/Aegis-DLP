@@ -1,7 +1,11 @@
 namespace EndpointDlp.Agent.Services;
 
-// Which file extensions BrowserUploadDetector treats as "monitored" for its
-// Medium-confidence signal (see BrowserUploadDetector.cs).
+// Which file extensions BrowserUploadDetector observes when NO
+// monitor_browser_uploads policy applies -- the pre-Phase 1 behavior, kept
+// so upgrading the agent doesn't change what is logged. With a policy, its
+// own scope / monitored_extensions are used instead and block_file_copy is
+// not consulted (see BrowserUploadPolicySnapshot.IsInScope). The baseline
+// list below is also that policy's default monitored_extensions.
 //
 // The original prototype for this module (browser_upload_detection/
 // MonitoredExtensions.cs, the standalone spike this was built from) kept a

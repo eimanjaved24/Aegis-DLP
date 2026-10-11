@@ -1,39 +1,38 @@
+using System.Threading.Channels;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
 using Microsoft.Extensions.Options;
 
 namespace EndpointDlp.Agent.Services;
 
-// Browser upload detection -- detection/logging only, never blocks
-// anything (see root README's "8. Browser upload detection" section).
-// Owns a FileDialogWatcher (the actual UI Automation signal source),
-// translates each raw detection into a BrowserUploadEventItem, and queues
-// + periodically flushes it to the manager -- the same offline-safe
-// buffering shape as FileActivityWatcher, applied to a different signal
-// source. Always active, not policy-gated: this is visibility, the same as
-// heartbeat/inventory/file activity, not an enforcement channel like
-// IUsbEnforcer/IFileCopyEnforcer.
+// Browser upload security (Phase 1) -- detection, file analysis, policy
+// evaluation and logging. Never blocks anything: see
+// docs/browser-upload-security.md and BrowserUploadSecurity.cs.
 //
-// Unlike FileActivityWatcher, this doesn't need a per-tick reconciliation
-// step (no per-drive or per-user watcher set to rebuild) -- FileDialogWatcher
-// subscribes once, globally, via UI Automation's subtree-scoped
-// WindowOpenedEvent, and stays subscribed for the agent's whole lifetime.
-// The tick loop here exists only to decide when to flush the queue.
+// Pipeline for one file-picker observation:
+//   1. FileDialogWatcher (UI Automation) sees a browser's file-open dialog
+//      close with a file name in it that is in scope
+//      (BrowserUploadPolicySnapshot.IsInScope). That is a file SELECTION;
+//      the dialog may have been cancelled, and nothing here sees an upload.
+//   2. OnDetection, still on the UI Automation thread, reads the browser's
+//      address bar right away (BrowserAddressBarReader -- the page can
+//      change a moment later) and reduces it to a host
+//      (BrowserUploadDestination.FromAddressBar). The full URL is never
+//      stored or logged.
+//   3. The observation is handed to a bounded in-memory channel; a single
+//      background worker does the slow part off the UI Automation thread:
+//      metadata, SHA-256, format, content scan with the existing PII engine,
+//      classification, policy decision and risk
+//      (BrowserUploadObservationProcessor), then the durable, encrypted
+//      queue. If the channel is full the observation is still recorded,
+//      marked as not analyzed -- never silently dropped, never "clean".
+//   4. The flush loop below sends queued events to the manager in batches
+//      (event_id makes a resend harmless).
 //
-// Layer 2 (corroboration): reads the monitored browser's address bar via
-// BrowserAddressBarReader at the moment the dialog is detected -- if its
-// host matches UploadDomainMatchlist, the event is promoted from Medium
-// (file-dialog signal alone) to High, with the matched host attached as
-// corroborating_domain (see OnDetection below). This REPLACES an earlier
-// DnsQueryMonitor (ETW-based Microsoft-Windows-DNS-Client correlation) --
-// see DnsQueryMonitor.cs's header for why that was retired (needed
-// elevated/Administrator privileges that broke ad-hoc testing, DNS caching
-// made the correlation window unreliable, and the domain an upload POST
-// actually targets is often not the domain the page itself is on). The
-// address-bar approach avoids all three since it reuses the same
-// unelevated UI Automation FileDialogWatcher already relies on, reads
-// current state directly instead of racing a network event, and reports
-// the page the user was actually looking at.
+// Without a monitor_browser_uploads policy the detector keeps its
+// pre-Phase 1 behavior: the same files are observed (block_file_copy's
+// extension list or the baseline), events are logged and hashed, but file
+// content is never read for scanning (scan status "not_enabled").
 public class BrowserUploadDetector : BackgroundService
 {
     private readonly ILogger<BrowserUploadDetector> _logger;
@@ -43,8 +42,12 @@ public class BrowserUploadDetector : BackgroundService
     private readonly BrowserUploadEventQueue _queue;
     private readonly IOptionsMonitor<AgentOptions> _options;
     private readonly FileDialogWatcher _watcher;
+    private readonly BrowserUploadObservationProcessor _processor;
+    private readonly Channel<PendingObservation> _pending;
 
     private DateTime _lastFlush = DateTime.MinValue;
+
+    private sealed record PendingObservation(BrowserFileDialogDetection Detection, BrowserUploadDestinationInfo Destination);
 
     public BrowserUploadDetector(
         ILogger<BrowserUploadDetector> logger,
@@ -62,17 +65,41 @@ public class BrowserUploadDetector : BackgroundService
         _queue = queue;
         _options = options;
 
+        var opts = options.CurrentValue;
+        _processor = new BrowserUploadObservationProcessor(new BrowserUploadFileAnalyzer(BrowserUploadObservationProcessor.LimitsFrom(opts)));
+        _pending = Channel.CreateBounded<PendingObservation>(new BoundedChannelOptions(Math.Clamp(opts.BrowserUploadAnalysisQueueCapacity, 1, 1024))
+        {
+            FullMode = BoundedChannelFullMode.Wait, // TryWrite fails instead of dropping; see OnDetection
+            SingleReader = true,
+        });
+
         _watcher = new FileDialogWatcher(
             watcherLogger,
             onDetection: OnDetection,
-            getMonitoredExtensions: () => BrowserUploadMonitoredExtensions.Resolve(_policyStore));
+            isInScope: extension => CurrentSnapshot().IsInScope(extension, _policyStore));
+    }
+
+    private BrowserUploadPolicySnapshot CurrentSnapshot()
+    {
+        try
+        {
+            var policy = _policyStore.Load();
+            return BrowserUploadPolicySnapshot.FromPolicies(policy?.Policies, policy?.ResolvedHash);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the cached policy; treating browser upload security as having no policy for this observation.");
+            return BrowserUploadPolicySnapshot.None;
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "Browser upload detection starting (heuristic detection/logging only -- no upload is ever blocked, and no event here is confirmed fact; see root README).");
+            "Browser upload security starting (Phase 1: file-selection detection, hashing, content classification and warn-only policy " +
+            "evaluation; uploads are never blocked and never confirmed).");
 
+        var worker = Task.Run(() => RunAnalysisWorkerAsync(stoppingToken), CancellationToken.None);
         _watcher.Start();
 
         try
@@ -94,11 +121,6 @@ public class BrowserUploadDetector : BackgroundService
 
                 try
                 {
-                    // Same 5s floor as FileActivityWatcher's tick -- this
-                    // loop only decides when to flush, so there's no
-                    // reason for it to be as tight as the UI Automation
-                    // event handlers themselves (which react immediately,
-                    // not on this timer).
                     await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
                 }
                 catch (OperationCanceledException)
@@ -110,77 +132,95 @@ public class BrowserUploadDetector : BackgroundService
         finally
         {
             _watcher.Stop();
+            _pending.Writer.TryComplete();
+            try
+            {
+                await worker.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception)
+            {
+                // Shutting down; anything not yet analyzed is lost with the process (it was never queued).
+            }
         }
 
         _logger.LogInformation("Browser upload detection stopping. Any events still queued locally will resume flushing on next start.");
     }
 
+    // Runs on the UI Automation thread: only the address-bar read (which
+    // has to happen now) and a non-blocking hand-off.
     private void OnDetection(BrowserFileDialogDetection detection)
     {
         try
         {
-            // Layer 2: read the browser's address bar right now and check
-            // whether its host matches a known upload destination. If so,
-            // this promotes the event from Medium (file-dialog signal
-            // alone) to High -- see BrowserAddressBarReader and
-            // UploadDomainMatchlist. detection.Confidence / detection.Notes
-            // from FileDialogWatcher are left untouched here; this only
-            // ever raises them, never lowers them, and FileDialogWatcher
-            // stays solely responsible for the raw dialog signal.
             var addressBarText = BrowserAddressBarReader.TryGetAddressBarText(
                 detection.BrowserProcessId, detection.BrowserProcessName, detection.DialogOwnerWindowHandle, _logger);
-            var addressBarHost = addressBarText is null
-                ? null
-                : BrowserAddressBarReader.TryExtractHost(addressBarText);
-
-            var confidence = detection.Confidence;
-            var notes = detection.Notes;
-            string? corroboratingDomain = null;
-
-            if (addressBarHost is not null && UploadDomainMatchlist.IsUploadDomain(addressBarHost))
+            var destination = BrowserUploadDestination.FromAddressBar(addressBarText);
+            if (destination.Host is null && _logger.IsEnabled(LogLevel.Debug))
             {
-                confidence = BrowserUploadConfidence.High;
-                corroboratingDomain = addressBarHost;
-                notes +=
-                    $" Corroborated by the browser's address bar showing '{addressBarHost}' " +
-                    $"(read as '{addressBarText}') when the dialog closed -- still not proof an upload " +
-                    "completed, just a second independent signal pointing the same way; see the root " +
-                    "README's \"8. Browser upload detection\" section.";
-            }
-            else if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                // Diagnostic only -- helps tell apart "couldn't read an
-                // address bar at all" (window/control-matching problem)
-                // from "read one, but its host isn't in
-                // UploadDomainMatchlist" (matchlist-coverage problem).
-                _logger.LogDebug(
-                    "No address-bar corroboration for {Browser} (pid {Pid}). Address bar read: {AddressBar}, extracted host: {Host}",
-                    detection.BrowserProcessName, detection.BrowserProcessId,
-                    addressBarText ?? "(none)", addressBarHost ?? "(none)");
+                _logger.LogDebug("No page host for {Browser} (pid {Pid}): the address bar {State}.",
+                    detection.BrowserProcessName, detection.BrowserProcessId, addressBarText is null ? "could not be read" : "did not hold an http(s) address");
             }
 
-            var item = new BrowserUploadEventItem(
-                BrowserProcessName: detection.BrowserProcessName,
-                BrowserProcessId: detection.BrowserProcessId,
-                SelectedFilePath: detection.SelectedFilePath,
-                SelectedFileName: detection.SelectedFilePath is null ? null : Path.GetFileName(detection.SelectedFilePath),
-                SelectedFileExtension: detection.SelectedFileExtension,
-                Confidence: confidence,
-                Notes: notes,
-                OccurredAt: detection.TimestampUtc.ToString("O"),
-                CorroboratingDomain: corroboratingDomain);
-
-            _queue.Enqueue(item);
-
-            _logger.LogInformation(
-                "Browser upload detection ({Confidence}): {Browser} (pid {Pid}) selected '{File}'{Domain}.",
-                item.Confidence, item.BrowserProcessName, item.BrowserProcessId, item.SelectedFileName ?? "(unknown)",
-                corroboratingDomain is null ? "" : $" -- corroborated by address bar host '{corroboratingDomain}'");
+            if (!_pending.Writer.TryWrite(new PendingObservation(detection, destination)))
+            {
+                // Backlog full (or shutting down): record the observation without analysis.
+                _logger.LogWarning("Browser upload analysis backlog is full; recording the observation without file analysis.");
+                Record(_processor.ProcessUnanalyzed(detection, destination, CurrentSnapshot(), LegacyMonitored(detection),
+                    "not analyzed: the analysis backlog was full", _options.CurrentValue.BrowserUploadReportFullPath, DateTime.UtcNow));
+            }
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to record a browser upload detection event.");
+            _logger.LogWarning(ex, "Failed to record a browser file-selection observation.");
         }
+    }
+
+    private async Task RunAnalysisWorkerAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var obs in _pending.Reader.ReadAllAsync(ct))
+            {
+                try
+                {
+                    Record(_processor.Process(obs.Detection, obs.Destination, CurrentSnapshot(), LegacyMonitored(obs.Detection),
+                        _options.CurrentValue.BrowserUploadReportFullPath, DateTime.UtcNow));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Browser upload analysis failed for one observation; recording it without analysis.");
+                    try
+                    {
+                        Record(_processor.ProcessUnanalyzed(obs.Detection, obs.Destination, CurrentSnapshot(), LegacyMonitored(obs.Detection),
+                            $"not analyzed: analysis failed ({ex.GetType().Name})", _options.CurrentValue.BrowserUploadReportFullPath, DateTime.UtcNow));
+                    }
+                    catch (Exception inner)
+                    {
+                        _logger.LogError(inner, "Could not record a browser file-selection observation.");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private bool LegacyMonitored(BrowserFileDialogDetection d) =>
+        BrowserUploadMonitoredExtensions.IsMonitored(d.SelectedFileExtension, BrowserUploadMonitoredExtensions.Resolve(_policyStore));
+
+    private void Record(BrowserUploadEventItem item)
+    {
+        if (!_queue.Enqueue(item))
+        {
+            return; // the queue logged it
+        }
+        _logger.LogInformation(
+            "Browser file selection ({Browser}): '{File}' page {Host}; classification {Classification} (scan {Scan}, PII {Pii}); " +
+            "hash {Hash}; decision {Decision} ({Reason}), effective {Effective}, enforcement {Enforcement}; risk {Risk} {Band}. Upload status: unknown.",
+            item.BrowserProcessName, item.SelectedFileName ?? "(unknown)", item.DestinationHost ?? "(unknown)", item.Classification,
+            item.ContentScanStatus, item.PiiTotal, item.HashStatus, item.PolicyDecision, item.DecisionReason, item.EffectiveAction,
+            item.EnforcementStatus, item.RiskScore, item.RiskBand);
     }
 
     // Batches up to BrowserUploadBatchSize queued events and POSTs them,
@@ -188,9 +228,8 @@ public class BrowserUploadDetector : BackgroundService
     // since the last attempt or the queue has grown past that same
     // batch-size threshold -- see AgentOptions. A failed POST leaves the
     // queue untouched (PeekBatch doesn't remove anything) so the next tick
-    // retries the same events; nothing is dropped, matching the
-    // offline-buffering principle used by heartbeat backoff, cached-policy
-    // enforcement, and FileActivityWatcher elsewhere in this agent.
+    // retries the same events; the manager ignores an event_id it already
+    // has, so a resend after a crash is not a duplicate.
     private async Task MaybeFlushAsync(CancellationToken ct)
     {
         var queued = _queue.Count();
@@ -213,7 +252,7 @@ public class BrowserUploadDetector : BackgroundService
         var identity = _configStore.Load();
         if (identity is null)
         {
-            _logger.LogDebug("Not registered with the manager yet -- {Count} browser upload detection event(s) remain queued locally.", queued);
+            _logger.LogDebug("Not registered with the manager yet -- {Count} browser upload event(s) remain queued locally.", queued);
             return;
         }
 
@@ -229,7 +268,7 @@ public class BrowserUploadDetector : BackgroundService
             _queue.RemoveFlushed(batch.Count);
             _lastFlush = DateTime.UtcNow;
             _logger.LogInformation(
-                "Flushed {Sent} browser upload detection event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",
+                "Flushed {Sent} browser upload event(s) to the manager ({Accepted} accepted, {Remaining} still queued locally).",
                 batch.Count,
                 response.Inserted,
                 _queue.Count());
@@ -243,8 +282,59 @@ public class BrowserUploadDetector : BackgroundService
             _lastFlush = DateTime.UtcNow;
             _logger.LogWarning(
                 ex,
-                "Failed to flush queued browser upload detection events to the manager -- still buffered locally ({Remaining} events), will retry next cycle.",
+                "Failed to flush queued browser upload events to the manager -- still buffered locally ({Remaining} events), will retry next cycle.",
                 _queue.Count());
         }
+    }
+}
+
+// Observation -> event: analysis, decision, risk. No I/O besides reading
+// the selected file; no UI Automation; no network.
+public sealed class BrowserUploadObservationProcessor
+{
+    private readonly BrowserUploadFileAnalyzer _analyzer;
+
+    public BrowserUploadObservationProcessor(BrowserUploadFileAnalyzer analyzer) => _analyzer = analyzer;
+
+    public static BrowserUploadScanLimits LimitsFrom(AgentOptions o) => new()
+    {
+        HashMaxBytes = o.BrowserUploadHashMaxBytes,
+        TextMaxChars = (int)Math.Clamp(o.BrowserUploadTextScanMaxChars, 1, 64L * 1024 * 1024),
+        DocumentMaxBytes = o.BrowserUploadDocumentScanMaxBytes,
+        ScanTimeout = TimeSpan.FromSeconds(Math.Clamp(o.BrowserUploadScanTimeoutSeconds, 1, 600)),
+    };
+
+    // legacyMonitored: whether the extension is on the pre-Phase 1 list
+    // (used for "extension suspicion" when no policy applies).
+    public BrowserUploadEventItem Process(
+        BrowserFileDialogDetection detection, BrowserUploadDestinationInfo destination, BrowserUploadPolicySnapshot snapshot,
+        bool legacyMonitored, bool reportFullPath, DateTime nowUtc)
+    {
+        var ext = detection.SelectedFileExtension?.ToLowerInvariant();
+        var monitored = snapshot.Active ? ext is not null && snapshot.Settings.MonitoredExtensions.Contains(ext) : legacyMonitored;
+        var detectorConfig = snapshot.Active ? snapshot.Settings.DetectorConfig() : null;
+        var configKey = snapshot.Active ? $"{snapshot.PolicyId}|{snapshot.PolicyVersion}|{snapshot.ResolvedHash}" : "none";
+
+        var file = _analyzer.Analyze(detection.SelectedFilePath, ext, detectorConfig, configKey, monitored);
+        return Finish(detection, destination, snapshot, file, reportFullPath, nowUtc);
+    }
+
+    public BrowserUploadEventItem ProcessUnanalyzed(
+        BrowserFileDialogDetection detection, BrowserUploadDestinationInfo destination, BrowserUploadPolicySnapshot snapshot,
+        bool legacyMonitored, string reason, bool reportFullPath, DateTime nowUtc)
+    {
+        var ext = detection.SelectedFileExtension?.ToLowerInvariant();
+        var monitored = snapshot.Active ? ext is not null && snapshot.Settings.MonitoredExtensions.Contains(ext) : legacyMonitored;
+        var file = _analyzer.NotAnalyzed(detection.SelectedFilePath, ext, monitored, snapshot.Active, reason);
+        return Finish(detection, destination, snapshot, file, reportFullPath, nowUtc);
+    }
+
+    private static BrowserUploadEventItem Finish(
+        BrowserFileDialogDetection detection, BrowserUploadDestinationInfo destination, BrowserUploadPolicySnapshot snapshot,
+        BrowserUploadFileAnalysis file, bool reportFullPath, DateTime nowUtc)
+    {
+        var decision = BrowserUploadPolicyEvaluator.Evaluate(snapshot, file, destination);
+        var risk = BrowserUploadRiskScorer.Score(file, destination, decision);
+        return BrowserUploadEventBuilder.Build(detection, destination, file, decision, risk, snapshot, reportFullPath, nowUtc);
     }
 }

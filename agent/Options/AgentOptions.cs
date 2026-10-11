@@ -56,6 +56,21 @@ public class AgentOptions
     public int BrowserUploadFlushIntervalSeconds { get; set; } = 20;
     public int BrowserUploadBatchSize { get; set; } = 200;
 
+    // Browser upload security (Phase 1) resource limits -- see
+    // BrowserUploadScanLimits and docs/browser-upload-security.md. Sized for
+    // low-memory endpoints: hashing streams in 80 KB chunks whatever the
+    // size; text and document scans are capped; one file is analyzed at a
+    // time on one background worker.
+    public long BrowserUploadHashMaxBytes { get; set; } = 512L * 1024 * 1024;
+    public long BrowserUploadTextScanMaxChars { get; set; } = 4 * 1024 * 1024;
+    public long BrowserUploadDocumentScanMaxBytes { get; set; } = 25L * 1024 * 1024;
+    public int BrowserUploadScanTimeoutSeconds { get; set; } = 30;
+    // Observations waiting for analysis; past this they are recorded unanalyzed.
+    public int BrowserUploadAnalysisQueueCapacity { get; set; } = 32;
+    // Send the selected file's full path to the manager. Off by default:
+    // the manager gets the file name, a path hash and a coarse location.
+    public bool BrowserUploadReportFullPath { get; set; }
+
     // How often PhishingUrlDetector samples the foreground browser's
     // address bar -- only actually runs when detect_phishing_url is
     // enabled (see PhishingDetectionState); this interval is how quickly
