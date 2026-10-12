@@ -24,9 +24,12 @@ delete/pause, not real-time prevention** -- see "block_file_copy: file copy
 blocking by extension" and "Print security" below before assuming
 otherwise. Clipboard monitoring and best-effort keyboard-paste blocking
 are in section 14. Browser uploads are detected, hashed, classified and
-evaluated warn-only (section 8, Phase 1) but never blocked. Every other
-enforcement channel (browser upload blocking, network shares, etc.),
-sensitive data discovery (reading/
+evaluated (section 8); with a policy set to `enforcement: extension` and the
+managed Aegis-DLP extension installed, Chrome and Edge uploads through file
+inputs, drag and drop and paste are blocked before the page receives the
+file (Phase 2) -- other upload paths and browsers are not covered. Every
+other enforcement channel (network shares, etc.), sensitive data discovery
+(reading/
 classifying file *contents*, distinct from the file *metadata* this and the
 file-activity milestone log), and reports all come in later milestones.
 
@@ -1265,6 +1268,19 @@ Precedence (highest wins), all standard .NET configuration providers:
 confirmed fact.** This is a best-effort heuristic detector, not a reliable
 upload blocker, and it does not block anything.
 
+### Browser upload security, Phase 2 (`enforcement: extension`, migration 0042)
+
+A managed Chrome / Edge extension (`browser-extension/`) withholds selected
+files from the page until the agent decides. It reaches the agent through a
+native-messaging host (the agent executable, registered by `install.ps1`)
+and the service's broker pipe. Supported uploads (file inputs, drag and
+drop, paste) are blocked before any byte leaves -- a row says "Blocked by
+Aegis-DLP" only when the extension's report carried the agent's decision
+token. Fail-open / fail-closed applies when no decision can be had. Upload
+completion is never claimed, and closed shadow DOM, the File System Access
+API and browsers without the extension are not covered. Details, protocol,
+deployment and test results: [`docs/browser-upload-security.md`](docs/browser-upload-security.md), Part B.
+
 ### Browser upload security, Phase 1 (`monitor_browser_uploads`, migration 0041)
 
 Full documentation: [`docs/browser-upload-security.md`](docs/browser-upload-security.md).
@@ -1279,17 +1295,17 @@ Each observation gets:
 - a dedicated, warn-only policy evaluation;
 - a risk score.
 
-Two things it still does not do:
+Two things Phase 1 events still do not do:
 
-- **It does not confirm uploads.** Every event is a file *selection*, with
+- **They do not confirm uploads.** Every event is a file *selection*, with
   `upload_status = unknown`.
-- **It does not block uploads.** A policy can decide `block`; that decision
+- **They do not block uploads.** A policy can decide `block`; that decision
   is recorded with `enforcement_status = block_not_supported`, and
-  `effective_action` is only ever `monitor` or `warn`.
+  `effective_action` is only ever `monitor` or `warn` (blocking is Phase 2,
+  above).
 
 Unsupported, encrypted, oversized or partly scanned files are reported as
-`unknown`, never as clean. Real prevention (a managed browser extension) is
-Phase 2. The sections below describe the original detection signal, which
+`unknown`, never as clean. The sections below describe the original detection signal, which
 Phase 1 keeps. Changes since then:
 
 - the address bar is reduced to a host;

@@ -71,6 +71,20 @@ public class AgentOptions
     // the manager gets the file name, a path hash and a coarse location.
     public bool BrowserUploadReportFullPath { get; set; }
 
+    // Browser upload security, Phase 2: the pipe the native-messaging host
+    // connects to (BrowserExtensionBroker), and who may use it.
+    public bool BrowserBrokerEnabled { get; set; } = true;
+    public string BrowserBrokerPipeName { get; set; } = "AegisDlp.BrowserBroker";
+    public int BrowserBrokerMaxConnections { get; set; } = 16;
+    // Extension ids whose native host may connect (also listed in the host
+    // manifest's allowed_origins). Default: the id of the repository's
+    // browser-extension (fixed by its manifest "key"); an organization that
+    // publishes its own build lists that id instead.
+    public string[] BrowserExtensionAllowedIds { get; set; } = { "bhkdnhmbcfdkgnibeekknmpkfhkdjgbn" };
+    // Images allowed to connect to the pipe (default: this executable, which
+    // is also the native host).
+    public string[] BrowserHostAllowedPaths { get; set; } = Array.Empty<string>();
+
     // How often PhishingUrlDetector samples the foreground browser's
     // address bar -- only actually runs when detect_phishing_url is
     // enabled (see PhishingDetectionState); this interval is how quickly

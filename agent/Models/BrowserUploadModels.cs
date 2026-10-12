@@ -149,7 +149,61 @@ public record BrowserUploadEventItem(
     [JsonPropertyName("risk_band")] public string? RiskBand { get; init; }
     [JsonPropertyName("risk_factors")] public List<BrowserUploadRiskFactor>? RiskFactors { get; init; }
     [JsonPropertyName("alert")] public bool? Alert { get; init; }
+
+    // ---- Phase 2: managed browser extension (manager migration 0042) ----
+    // Set on schema_version 3 events only: an upload ATTEMPT the extension
+    // intercepted (or settled by fallback), one event per file. Omitted when
+    // null, so Phase 1 (schema 2) events keep their exact wire shape -- a
+    // manager without migration 0042 accepts them unchanged.
+    [JsonPropertyName("source"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Source { get; init; }
+    [JsonPropertyName("attempt_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttemptId { get; init; }
+    [JsonPropertyName("attempt_file_index"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AttemptFileIndex { get; init; }
+    [JsonPropertyName("attempt_file_count"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AttemptFileCount { get; init; }
+    [JsonPropertyName("mechanism"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Mechanism { get; init; }
+    [JsonPropertyName("frame_type"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FrameType { get; init; }
+    [JsonPropertyName("top_destination_host"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TopDestinationHost { get; init; }
+    [JsonPropertyName("browser_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? BrowserVersion { get; init; }
+    [JsonPropertyName("extension_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ExtensionVersion { get; init; }
+    [JsonPropertyName("host_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? HostVersion { get; init; }
+    [JsonPropertyName("protocol_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ProtocolVersion { get; init; }
+    [JsonPropertyName("enforcement_mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? EnforcementMode { get; init; }
+    [JsonPropertyName("fallback_mode"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FallbackMode { get; init; }
+    // agent (the agent decided) | fallback (no decision could be obtained).
+    [JsonPropertyName("decision_source"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DecisionSource { get; init; }
+    [JsonPropertyName("attempt_decision"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttemptDecision { get; init; }
+    // verified_hash | metadata_match | unverified | mismatch -- how well the
+    // file the agent analyzed is known to be the one the browser holds.
+    [JsonPropertyName("file_identity"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FileIdentity { get; init; }
+    [JsonPropertyName("upload_state"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UploadState { get; init; }
+    [JsonPropertyName("state_history"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<BrowserUploadStateEntry>? StateHistory { get; init; }
+    // What the extension reported doing, and whether it carried the
+    // agent-issued decision token for this attempt.
+    [JsonPropertyName("outcome"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Outcome { get; init; }
+    [JsonPropertyName("outcome_verified"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? OutcomeVerified { get; init; }
+    [JsonPropertyName("decided_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DecidedAt { get; init; }
+    [JsonPropertyName("decision_expires_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DecisionExpiresAt { get; init; }
+    [JsonPropertyName("enforced_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? EnforcedAt { get; init; }
+    [JsonPropertyName("enforcement_detail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? EnforcementDetail { get; init; }
 }
+
+public record BrowserUploadStateEntry(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("at")] string At);
+
+// Extension / native-host health reported per browser (migration 0042).
+public record BrowserExtensionStatusItem(
+    [property: JsonPropertyName("browser")] string Browser,
+    [property: JsonPropertyName("extension_version")] string ExtensionVersion,
+    [property: JsonPropertyName("host_version")] string HostVersion,
+    [property: JsonPropertyName("protocol_version")] int ProtocolVersion,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("connections")] int Connections,
+    [property: JsonPropertyName("last_seen_at")] string LastSeenAt);
+
+public record BrowserExtensionStatusRequest(
+    [property: JsonPropertyName("enforcement_configured")] bool EnforcementConfigured,
+    [property: JsonPropertyName("statuses")] List<BrowserExtensionStatusItem> Statuses,
+    [property: JsonPropertyName("reported_at")] string ReportedAt);
 
 public record BrowserUploadPiiFinding(
     [property: JsonPropertyName("type")] string Type,

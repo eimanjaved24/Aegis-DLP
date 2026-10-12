@@ -156,6 +156,11 @@ export function fetchPrintEvents(filters = {}) {
   return request(`/api/print-events?${params.toString()}`);
 }
 
+// Aegis-DLP browser extension / native host health (migration 0042).
+export function fetchBrowserExtensionStatus() {
+  return request('/api/browser-extension-status');
+}
+
 export function fetchBrowserUploadEvents(filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {

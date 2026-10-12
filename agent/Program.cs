@@ -27,6 +27,15 @@ if (InteractiveSessionLauncher.IsSessionHelperInvocation(args))
     return SessionHelperHost.Run(args[1]);
 }
 
+// Browser upload security, Phase 2: Chrome / Edge launch this executable as
+// the native-messaging host of the Aegis-DLP extension, passing the
+// extension's origin first. It relays between the extension (stdin/stdout)
+// and the service's broker pipe and never becomes the agent.
+if (BrowserNativeHost.IsNativeHostInvocation(args))
+{
+    return await BrowserNativeHost.RunAsync(args);
+}
+
 var builderSettings = new HostApplicationBuilderSettings
 {
     Args = args,
@@ -162,6 +171,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 builder.Services.AddSingleton<FileActivityWatcher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FileActivityWatcher>());
 builder.Services.AddHostedService<BrowserUploadDetector>();
+builder.Services.AddHostedService<BrowserExtensionBroker>();
 builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();

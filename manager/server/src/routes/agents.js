@@ -10,6 +10,7 @@ const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
+  validateExtensionStatus,
 } = require('../lib/browserUploadSecurity');
 const {
   MAX_EVENTS_PER_BATCH: MAX_TEXT_FINDING_EVENTS_PER_BATCH,
@@ -959,6 +960,30 @@ router.post('/browser-upload-events', async (req, res) => {
   }
 
   return res.status(200).json({ ok: true, inserted: events.length });
+});
+
+// POST /api/agents/browser-extension-status -- the agent's view of the
+// Aegis-DLP browser extension / native host per browser (migration 0042):
+// versions, connected or not, and whether the policy asks for extension
+// enforcement. Latest state per endpoint and browser.
+router.post('/browser-extension-status', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+  const error = validateExtensionStatus(req.body);
+  if (error) return res.status(400).json({ error });
+  const { enforcement_configured: enforcementConfigured, statuses, reported_at: reportedAt } = req.body;
+  if (statuses.length === 0) return res.status(200).json({ ok: true, updated: 0 });
+  const rows = statuses.map((s) => ({
+    endpoint_id: endpoint.id, browser: s.browser, extension_version: s.extension_version, host_version: s.host_version,
+    protocol_version: s.protocol_version, status: s.status, connections: s.connections, enforcement_configured: enforcementConfigured,
+    last_seen_at: s.last_seen_at, reported_at: reportedAt, updated_at: new Date().toISOString(),
+  }));
+  const { error: dbError } = await supabase.from('browser_extension_status').upsert(rows, { onConflict: 'endpoint_id,browser' });
+  if (dbError) {
+    console.error('[browser-extension-status] upsert failed:', dbError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, updated: rows.length });
 });
 
 // POST /api/agents/pii-scan-events

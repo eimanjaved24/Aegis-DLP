@@ -91,3 +91,21 @@ test('block settings always carry the Phase 1 notice; nothing in the form promis
   assert.match(form.BU_BLOCKING_NOTICE, /does not block uploads/);
   assert.match(form.BU_ACTION_OPTIONS.find((a) => a.value === 'block').label, /recorded only/);
 });
+
+test('Phase 2 enforcement settings round-trip; the notices describe what is really enforced', async () => {
+  const form = await formModule();
+  const state = { ...form.browserUploadFormState(null), action: 'block', enforcement: 'extension', fallbackMode: 'fail_closed',
+    decisionTimeoutSec: '5', warnMode: 'notify', maxFileSizeMb: '100' };
+  const built = form.buildBrowserUploadConfig(state);
+  assert.deepEqual(built.config, { action: 'block', enforcement: 'extension', fallback_mode: 'fail_closed', decision_timeout_ms: 5000, warn_mode: 'notify', max_file_size_mb: 100 });
+  assert.deepEqual(validateBrowserUploadConfig(built.config).value, built.config);
+  assert.deepEqual(form.buildBrowserUploadConfig(form.browserUploadFormState(built.config)).config, built.config);
+  const notices = form.browserUploadNotices(state);
+  assert.ok(notices.includes(form.BU_ENFORCEMENT_NOTICE));
+  assert.ok(notices.includes(form.BU_FAIL_CLOSED_NOTICE));
+  assert.ok(!notices.includes(form.BU_BLOCKING_NOTICE)); // "does not block" would be false here
+  assert.match(form.BU_ENFORCEMENT_NOTICE, /does not cover/);
+  assert.match(form.buildBrowserUploadConfig({ ...state, decisionTimeoutSec: '0.5' }).error, /between 1 and 60 seconds/);
+  assert.match(form.buildBrowserUploadConfig({ ...state, maxFileSizeMb: '0' }).error, /maximum file size/);
+  assert.equal(form.buildBrowserUploadConfig({ ...state, maxFileSizeMb: '' }).config.max_file_size_mb, undefined);
+});

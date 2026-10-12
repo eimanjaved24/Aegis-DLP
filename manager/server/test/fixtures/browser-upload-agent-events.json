@@ -525,7 +525,7 @@
       "hash_status": "not_attempted",
       "hash_skip_reason": "path_unavailable",
       "content_scan_status": "unreadable",
-      "content_scan_detail": "the file path is not available (the dialog showed a file name without its folder, or an unsupported path)",
+      "content_scan_detail": "the file path is not known (no usable path was observed for it, or the path is not supported)",
       "content_source": null,
       "scan_attempts": 0,
       "scanned_at": "2026-10-12T09:30:00.0000000Z",

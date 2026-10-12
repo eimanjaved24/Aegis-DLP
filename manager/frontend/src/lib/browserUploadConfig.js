@@ -47,10 +47,22 @@ const ALL_DETECTORS = BU_PII_DETECTORS.map((d) => d.value);
 export const BU_DEFAULTS = {
   action: 'warn', scope: 'monitored_extensions', minClassification: 'confidential', piiMinConfidence: 0, piiMinFindings: 1,
   unknownDestinationAction: 'allow', incompleteScanAction: 'warn', alertMinRisk: 50,
+  // Phase 2 (migration 0042)
+  enforcement: 'off', fallbackMode: 'fail_open', decisionTimeoutMs: 15000, warnMode: 'confirm',
 };
 
+// Enforcement off (Phase 1 behavior).
 export const BU_BLOCKING_NOTICE =
   'Phase 1 does not block uploads. A "block" decision is recorded on the event and raised as a warning; the upload itself is not affected.';
+
+// Enforcement by the managed browser extension (Phase 2).
+export const BU_ENFORCEMENT_NOTICE =
+  'Blocking is enforced by the managed Aegis-DLP browser extension (Chrome and Edge) for files chosen through a page file input, dropped onto a page, or pasted into it: the page does not receive the file until the agent allows it. '
+  + 'It does not cover browsers without the extension, inputs inside closed shadow DOM, the File System Access API, or files a page already holds.';
+
+export const BU_FAIL_CLOSED_NOTICE =
+  'Fail-closed: when no decision can be obtained (agent or native host unavailable, timeout), the extension keeps supported uploads from the page. '
+  + 'It cannot protect upload paths the extension does not intercept, or browsers where it is not installed.';
 
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -87,6 +99,11 @@ export function browserUploadFormState(config) {
     unknownDestinationAction: c.unknown_destination_action || BU_DEFAULTS.unknownDestinationAction,
     incompleteScanAction: c.incomplete_scan_action || BU_DEFAULTS.incompleteScanAction,
     alertMinRisk: String(c.alert_min_risk ?? BU_DEFAULTS.alertMinRisk),
+    enforcement: c.enforcement || BU_DEFAULTS.enforcement,
+    fallbackMode: c.fallback_mode || BU_DEFAULTS.fallbackMode,
+    decisionTimeoutSec: String((c.decision_timeout_ms ?? BU_DEFAULTS.decisionTimeoutMs) / 1000),
+    warnMode: c.warn_mode || BU_DEFAULTS.warnMode,
+    maxFileSizeMb: c.max_file_size_mb === undefined || c.max_file_size_mb === null ? '' : String(c.max_file_size_mb),
   };
 }
 
@@ -123,6 +140,12 @@ export function buildBrowserUploadConfig(state) {
   const risk = String(state.alertMinRisk).trim() === '' ? BU_DEFAULTS.alertMinRisk : Number(state.alertMinRisk);
   if (!Number.isInteger(risk) || risk < 0 || risk > 100) return { error: 'The alert risk threshold must be a whole number between 0 and 100.' };
 
+  const timeoutSec = String(state.decisionTimeoutSec).trim() === '' ? BU_DEFAULTS.decisionTimeoutMs / 1000 : Number(state.decisionTimeoutSec);
+  const timeoutMs = Math.round(timeoutSec * 1000);
+  if (!Number.isFinite(timeoutSec) || timeoutMs < 1000 || timeoutMs > 60000) return { error: 'The decision timeout must be between 1 and 60 seconds.' };
+  const maxMb = String(state.maxFileSizeMb).trim() === '' ? null : Number(state.maxFileSizeMb);
+  if (maxMb !== null && (!Number.isInteger(maxMb) || maxMb < 1 || maxMb > 1000000)) return { error: 'The maximum file size must be a whole number of MB (1 or more), or empty.' };
+
   const config = {};
   if (state.action !== BU_DEFAULTS.action) config.action = state.action;
   if (state.scope !== BU_DEFAULTS.scope) config.scope = state.scope;
@@ -138,6 +161,11 @@ export function buildBrowserUploadConfig(state) {
   if (state.unknownDestinationAction !== BU_DEFAULTS.unknownDestinationAction) config.unknown_destination_action = state.unknownDestinationAction;
   if (state.incompleteScanAction !== BU_DEFAULTS.incompleteScanAction) config.incomplete_scan_action = state.incompleteScanAction;
   if (risk !== BU_DEFAULTS.alertMinRisk) config.alert_min_risk = risk;
+  if (state.enforcement !== BU_DEFAULTS.enforcement) config.enforcement = state.enforcement;
+  if (state.fallbackMode !== BU_DEFAULTS.fallbackMode) config.fallback_mode = state.fallbackMode;
+  if (timeoutMs !== BU_DEFAULTS.decisionTimeoutMs) config.decision_timeout_ms = timeoutMs;
+  if (state.warnMode !== BU_DEFAULTS.warnMode) config.warn_mode = state.warnMode;
+  if (maxMb !== null) config.max_file_size_mb = maxMb;
   return { config: Object.keys(config).length === 0 ? null : config };
 }
 
@@ -145,7 +173,11 @@ export function buildBrowserUploadConfig(state) {
 export function browserUploadNotices(state) {
   const n = [];
   const usesBlock = state.action === 'block' || state.incompleteScanAction === 'block' || state.unknownDestinationAction === 'block';
-  if (usesBlock) n.push(BU_BLOCKING_NOTICE);
+  const enforced = state.enforcement === 'extension';
+  if (usesBlock && !enforced) n.push(BU_BLOCKING_NOTICE);
+  if (enforced) n.push(BU_ENFORCEMENT_NOTICE);
+  if (enforced && state.fallbackMode === 'fail_closed') n.push(BU_FAIL_CLOSED_NOTICE);
+  if (enforced && state.action === 'monitor') n.push('Monitor mode: the extension records attempts but never holds a file back.');
   if (state.unknownDestinationAction !== 'allow') {
     n.push('"Unknown destination" applies whenever the page could not be read from the browser\'s address bar -- this can be frequent.');
   }

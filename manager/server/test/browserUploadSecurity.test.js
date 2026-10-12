@@ -162,7 +162,7 @@ describe('browser upload event validation (API)', () => {
 
   test('forged enforcement and upload confirmations are refused', () => {
     const forged = [
-      [buEvent({ effective_action: 'block' }), /monitor or warn -- upload blocking is not implemented/],
+      [buEvent({ effective_action: 'block' }), /monitor or warn -- a file-dialog observation is never enforced/],
       [buEvent({ enforcement_status: 'blocked' }), /block_not_supported/],
       [buEvent({ enforcement_status: 'not_requested' }), /block_not_supported/],
       [buEvent({ policy_decision: 'warn', configured_action: 'warn', enforcement_status: 'block_not_supported' }), /not_requested/],
@@ -200,7 +200,7 @@ describe('browser upload event validation (API)', () => {
       [buEvent({ classification: 'internal' }), /never clean|exactly when PII was found/],
       [buEvent({ risk_score: 50, risk_band: 'high' }), /add up to 50/],
       [buEvent({ risk_band: 'low' }), /must be medium/],
-      [buEvent({ schema_version: 3 }), /schema_version must be 2/],
+      [buEvent({ schema_version: 4 }), /schema_version must be 2 or 3/],
       [buEvent({ event_id: 'not-a-uuid' }), /UUID/],
       [{ ...buEvent(), file_contents: 'x' }, /not an accepted field/],
     ];
@@ -237,7 +237,8 @@ describe('browser upload event validation (API)', () => {
     assert.deepEqual(consts('BrowserUploadDecisionReasons').sort(), [...BU_DECISION_REASONS].sort());
     assert.deepEqual(consts('BrowserUploadFileCategories').sort(), [...BU_FILE_CATEGORIES].sort());
     assert.deepEqual(consts('BrowserUploadHashStatuses').filter((s) => BU_HASH_STATUSES.includes(s)).sort(), [...BU_HASH_STATUSES].sort());
-    const migration = fs.readFileSync(path.join(ROOT, 'manager/supabase/migrations/0041_browser_upload_security.sql'), 'utf8');
+    const migration = ['0041_browser_upload_security.sql', '0042_browser_upload_enforcement.sql']
+      .map((f) => fs.readFileSync(path.join(ROOT, 'manager/supabase/migrations', f), 'utf8')).join(' ');
     for (const s of [...BU_SCAN_STATUSES, ...BU_DECISION_REASONS, ...BU_FILE_CATEGORIES]) assert.ok(migration.includes(`'${s}'`), s);
     assert.doesNotMatch(migration, /'upload_confirmed'/);
   });

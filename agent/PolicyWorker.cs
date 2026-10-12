@@ -247,13 +247,19 @@ public class PolicyWorker : BackgroundService
         _logger.LogInformation(
             "[POLICY] monitor_browser_uploads = {Active} (action {Action}, scope {Scope}, min classification {MinClass}, {Detectors} PII detector(s), " +
             "{BlockedDest} blocked / {AllowedDest} allowed destination(s), incomplete scan {Incomplete}, unknown destination {UnknownDest}); " +
-            "upload blocking implemented: {Blocking}.",
+            "enforcement {Enforcement} (fallback {Fallback}, decision timeout {Timeout} ms).",
             bu.Active, bu.Settings.Action, bu.Settings.AllFiles ? "all_files" : "monitored_extensions", bu.Settings.MinClassification,
             bu.Settings.PiiDetectors.Count, bu.Settings.BlockedDestinations.Count, bu.Settings.AllowedDestinations.Count,
-            bu.Settings.IncompleteScanAction, bu.Settings.UnknownDestinationAction, BrowserUploadEnforcement.BlockingImplemented);
-        if (bu.Active && bu.Settings.Action == BrowserUploadActions.Block)
+            bu.Settings.IncompleteScanAction, bu.Settings.UnknownDestinationAction, bu.Settings.Enforcement, bu.Settings.FallbackMode,
+            bu.Settings.DecisionTimeoutMs);
+        if (bu.Active && bu.Settings.Action == BrowserUploadActions.Block && !bu.Settings.ExtensionEnforcement)
         {
-            _logger.LogWarning("[POLICY] monitor_browser_uploads is set to block, but Phase 1 cannot block uploads: block decisions are recorded and warned only.");
+            _logger.LogWarning("[POLICY] monitor_browser_uploads is set to block without extension enforcement: block decisions are recorded and warned only.");
+        }
+        else if (bu.Active && bu.Settings.ExtensionEnforcement)
+        {
+            _logger.LogInformation("[POLICY] Browser uploads are enforced by the Aegis-DLP browser extension (Chrome / Edge; file inputs, drag and drop, paste). " +
+                "Other browsers and upload paths are not covered.");
         }
 
         var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");

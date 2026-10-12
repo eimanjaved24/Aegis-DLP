@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
-  BU_ACTION_OPTIONS, BU_BLOCKING_NOTICE, BU_FILE_CATEGORY_OPTIONS, BU_PII_DETECTORS, browserUploadConflicts, browserUploadNotices,
-  normalizeDestination, normalizeExtension,
+  BU_ACTION_OPTIONS, BU_BLOCKING_NOTICE, BU_ENFORCEMENT_NOTICE, BU_FILE_CATEGORY_OPTIONS, BU_PII_DETECTORS, browserUploadConflicts,
+  browserUploadNotices, normalizeDestination, normalizeExtension,
 } from '../lib/browserUploadConfig';
 
 function ChipList({ id, label, values, onChange, normalize, placeholder, invalidMessage }) {
@@ -79,14 +79,14 @@ function CategoryChecks({ title, field, state, set }) {
   );
 }
 
-function RuleAction({ id, label, value, onChange, hint }) {
+function RuleAction({ id, label, value, onChange, hint, blockLabel }) {
   return (
     <div>
       <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor={id}>{label}</label>
       <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
         <option value="allow">Allow</option>
         <option value="warn">Warn</option>
-        <option value="block">Block (recorded only)</option>
+        <option value="block">{blockLabel}</option>
       </select>
       {hint && <span className="mt-1 block max-w-xs text-xs text-slate-400">{hint}</span>}
     </div>
@@ -96,6 +96,7 @@ function RuleAction({ id, label, value, onChange, hint }) {
 // Browser upload security, Phase 1 (monitor_browser_uploads).
 export default function BrowserUploadSecuritySettings({ state, onChange, version }) {
   const set = (patch) => onChange({ ...state, ...patch });
+  const blockLabel = state.enforcement === 'extension' ? 'Block' : 'Block (recorded only)';
   const conflicts = browserUploadConflicts(state);
   const notices = browserUploadNotices(state);
   const toggleDetector = (d) =>
@@ -104,18 +105,71 @@ export default function BrowserUploadSecuritySettings({ state, onChange, version
   return (
     <div className="space-y-4 rounded-md border border-slate-200 p-3" data-testid="browser-upload-security-settings">
       <div className="space-y-1 text-xs text-slate-600">
-        <p className="text-sm font-medium text-slate-700">Browser upload security (Phase 1)</p>
+        <p className="text-sm font-medium text-slate-700">Browser upload security</p>
         <p>
           When a file is selected in a browser{"'"}s upload dialog, the agent records the page it was on, hashes the file (SHA-256), scans
           supported formats (text, CSV, JSON, DOCX, XLSX, PDF with a text layer) for personal data -- categories and counts only, never the
           values -- and evaluates this policy. A selection is not proof of an upload: the dialog may have been cancelled.
         </p>
-        <p className="font-medium text-amber-700" data-testid="browser-upload-no-blocking">{BU_BLOCKING_NOTICE}</p>
+        <p className="font-medium text-amber-700" data-testid="browser-upload-no-blocking">
+          {state.enforcement === 'extension' ? BU_ENFORCEMENT_NOTICE : BU_BLOCKING_NOTICE}
+        </p>
         {version && (
           <p className="text-slate-400" data-testid="browser-upload-policy-version">
             Policy version {new Date(version).toLocaleString()} -- events record the version they were evaluated under.
           </p>
         )}
+      </div>
+
+      <div className="space-y-2 border-t border-slate-200 pt-3" data-testid="browser-upload-enforcement">
+        <p className="text-sm font-medium text-slate-700">Enforcement</p>
+        <div className="flex flex-wrap gap-4">
+          <fieldset>
+            <legend className="mb-1 text-xs font-medium text-slate-700">How decisions are applied</legend>
+            <label className="flex items-start gap-2 text-xs text-slate-700">
+              <input type="radio" name="bu-enforcement" className="mt-0.5" checked={state.enforcement === 'off'} onChange={() => set({ enforcement: 'off' })} />
+              <span>Record only (default) <span className="block text-slate-400">decisions are recorded; uploads are never held back</span></span>
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-700">
+              <input type="radio" name="bu-enforcement" className="mt-0.5" checked={state.enforcement === 'extension'} onChange={() => set({ enforcement: 'extension' })} />
+              <span>Enforce with the browser extension <span className="block text-slate-400">requires the managed Aegis-DLP extension in Chrome / Edge</span></span>
+            </label>
+          </fieldset>
+          {state.enforcement === 'extension' && (
+            <>
+              <fieldset>
+                <legend className="mb-1 text-xs font-medium text-slate-700">When no decision can be obtained</legend>
+                <label className="flex items-start gap-2 text-xs text-slate-700">
+                  <input type="radio" name="bu-fallback" className="mt-0.5" checked={state.fallbackMode === 'fail_open'} onChange={() => set({ fallbackMode: 'fail_open' })} />
+                  <span>Fail open (default) <span className="block text-slate-400">let the upload proceed and record it</span></span>
+                </label>
+                <label className="flex items-start gap-2 text-xs text-slate-700">
+                  <input type="radio" name="bu-fallback" className="mt-0.5" checked={state.fallbackMode === 'fail_closed'} onChange={() => set({ fallbackMode: 'fail_closed' })} />
+                  <span>Fail closed <span className="block text-slate-400">stop the upload; the user can retry</span></span>
+                </label>
+              </fieldset>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bu-timeout">Decision timeout (seconds)</label>
+                <input id="bu-timeout" type="number" min="1" max="60" step="1" value={state.decisionTimeoutSec} onChange={(e) => set({ decisionTimeoutSec: e.target.value })}
+                  className="w-24 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+                <span className="mt-1 block text-xs text-slate-400">1-60; then the fallback applies.</span>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bu-warn-mode">Warnings</label>
+                <select id="bu-warn-mode" value={state.warnMode} onChange={(e) => set({ warnMode: e.target.value })}
+                  className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+                  <option value="confirm">Ask the user to confirm (default)</option>
+                  <option value="notify">Notify and continue</option>
+                </select>
+              </div>
+            </>
+          )}
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bu-max-size">Maximum file size (MB)</label>
+            <input id="bu-max-size" type="number" min="1" step="1" value={state.maxFileSizeMb} placeholder="no limit" onChange={(e) => set({ maxFileSizeMb: e.target.value })}
+              className="w-28 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+          </div>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-4 border-t border-slate-200 pt-3">
@@ -124,7 +178,12 @@ export default function BrowserUploadSecuritySettings({ state, onChange, version
           {BU_ACTION_OPTIONS.map((o) => (
             <label key={o.value} className="flex items-start gap-2 text-xs text-slate-700">
               <input type="radio" name="bu-action" className="mt-0.5" checked={state.action === o.value} onChange={() => set({ action: o.value })} />
-              <span>{o.label} <span className="block text-slate-400">{o.hint}</span></span>
+              <span>
+                {o.value === 'block' ? blockLabel : o.label}
+                <span className="block text-slate-400">
+                  {o.value === 'block' && state.enforcement === 'extension' ? 'the extension keeps the file from the page (supported upload paths)' : o.hint}
+                </span>
+              </span>
             </label>
           ))}
         </fieldset>
@@ -199,9 +258,9 @@ export default function BrowserUploadSecuritySettings({ state, onChange, version
         </p>
         <div className="flex flex-wrap gap-4">
           <RuleAction id="bu-unknown-dest" label="Page unknown" value={state.unknownDestinationAction}
-            onChange={(v) => set({ unknownDestinationAction: v })} hint="Default: allow." />
+            onChange={(v) => set({ unknownDestinationAction: v })} hint="Default: allow." blockLabel={blockLabel} />
           <RuleAction id="bu-incomplete" label="Content not fully scanned" value={state.incompleteScanAction}
-            onChange={(v) => set({ incompleteScanAction: v })} hint="Unsupported, encrypted, too large, changed or unreadable files. Default: warn." />
+            onChange={(v) => set({ incompleteScanAction: v })} hint="Unsupported, encrypted, too large, changed or unreadable files. Default: warn." blockLabel={blockLabel} />
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bu-alert-risk">Alert at risk {'>='}</label>
             <input id="bu-alert-risk" type="number" min="0" max="100" step="1" value={state.alertMinRisk} onChange={(e) => set({ alertMinRisk: e.target.value })}
@@ -217,7 +276,7 @@ export default function BrowserUploadSecuritySettings({ state, onChange, version
           incomplete scan, unknown page; otherwise allow.
         </p>
         {conflicts.map((c) => <p key={c} className="text-red-600">Conflict: {c}</p>)}
-        {notices.filter((n) => n !== BU_BLOCKING_NOTICE).map((n) => <p key={n} className="text-amber-700">Note: {n}</p>)}
+        {notices.filter((n) => n !== BU_BLOCKING_NOTICE && n !== BU_ENFORCEMENT_NOTICE).map((n) => <p key={n} className="text-amber-700">Note: {n}</p>)}
       </div>
     </div>
   );

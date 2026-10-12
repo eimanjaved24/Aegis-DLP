@@ -254,3 +254,11 @@ Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
 sc.exe delete $ServiceName | Out-Null
 
 Write-Host "Removed service '$ServiceName'."
+
+# Browser upload security, Phase 2: remove the native-messaging host
+# registration (the extension then reports the agent as unavailable and
+# applies its fallback).
+foreach ($key in @("HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.aegisdlp.browser_host", "HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.aegisdlp.browser_host")) {
+    if (Test-Path $key) { Remove-Item -Path $key -Force }
+}
+Write-Host "Removed the native-messaging host registration."

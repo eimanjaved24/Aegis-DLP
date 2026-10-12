@@ -13,6 +13,11 @@ namespace EndpointDlp.Agent.Services;
 // testable part; BrowserUploadDetector owns the UI Automation signal, the
 // background analysis worker and the queue.
 //
+// (Phase 2 -- real blocking through the managed browser extension -- reuses
+// the analysis, policy and risk code here; see BrowserUploadAttempts.cs.
+// Everything below about "nothing is blocked" describes this file-dialog
+// observation path.)
+//
 // What Phase 1 is and is not:
 //   * A file-picker observation is NOT an upload. The dialog can close on
 //     Cancel as well as Open, and nothing here sees the file leave the
@@ -65,10 +70,26 @@ public static class BrowserUploadEnforcement
     public const string NotRequested = "not_requested";
     public const string BlockNotSupported = "block_not_supported";
 
+    // The file-dialog observation path (Phase 1, schema 2 events) can't
+    // block: it sees a selection after the fact. Blocking exists only via
+    // the browser extension (Phase 2, BrowserUploadAttempts.cs).
     public const bool BlockingImplemented = false;
 
     public const string BlockNotSupportedDetail =
         "Upload blocking is not implemented in Phase 1: the policy decision is recorded and the upload is not affected.";
+}
+
+// Phase 2: how a decision is enforced.
+public static class BrowserUploadEnforcementModes
+{
+    public const string Off = "off";             // Phase 1: recorded, never blocked
+    public const string Extension = "extension"; // the browser extension withholds files until the agent decides
+}
+
+public static class BrowserUploadFallbackModes
+{
+    public const string FailOpen = "fail_open";
+    public const string FailClosed = "fail_closed";
 }
 
 public static class BrowserUploadDecisionReasons
@@ -76,6 +97,7 @@ public static class BrowserUploadDecisionReasons
     public const string NoPolicy = "no_policy";
     public const string BlockedDestination = "blocked_destination";
     public const string BlockedFileCategory = "blocked_file_category";
+    public const string FileTooLarge = "file_too_large";
     public const string AllowedDestination = "allowed_destination";
     public const string SensitiveContent = "sensitive_content";
     public const string AllowedFileCategory = "allowed_file_category";
@@ -230,9 +252,19 @@ public sealed record BrowserUploadSettings(
     IReadOnlyList<string> AllowedDestinations,
     string UnknownDestinationAction,
     string IncompleteScanAction,
-    int AlertMinRisk)
+    int AlertMinRisk,
+    string Enforcement,
+    string FallbackMode,
+    int DecisionTimeoutMs,
+    string WarnMode,
+    long? MaxFileSizeBytes)
 {
     public const int DefaultAlertMinRisk = 50;
+    public const int DefaultDecisionTimeoutMs = 15000;
+
+    // Phase 2: the managed browser extension withholds a selected file from
+    // the page until the agent has decided (BrowserExtensionBroker).
+    public bool ExtensionEnforcement => Enforcement == BrowserUploadEnforcementModes.Extension;
 
     public static readonly BrowserUploadSettings Default = From(null);
 
@@ -275,7 +307,12 @@ public sealed record BrowserUploadSettings(
                 BrowserUploadActions.Allow, BrowserUploadActions.Warn, BrowserUploadActions.Block),
             IncompleteScanAction: Pick(c?.IncompleteScanAction, BrowserUploadActions.Warn,
                 BrowserUploadActions.Allow, BrowserUploadActions.Warn, BrowserUploadActions.Block),
-            AlertMinRisk: c?.AlertMinRisk is >= 0 and <= 100 ? c.AlertMinRisk.Value : DefaultAlertMinRisk);
+            AlertMinRisk: c?.AlertMinRisk is >= 0 and <= 100 ? c.AlertMinRisk.Value : DefaultAlertMinRisk,
+            Enforcement: Pick(c?.Enforcement, BrowserUploadEnforcementModes.Off, BrowserUploadEnforcementModes.Off, BrowserUploadEnforcementModes.Extension),
+            FallbackMode: Pick(c?.FallbackMode, BrowserUploadFallbackModes.FailOpen, BrowserUploadFallbackModes.FailOpen, BrowserUploadFallbackModes.FailClosed),
+            DecisionTimeoutMs: c?.DecisionTimeoutMs is >= 1000 and <= 60000 ? c.DecisionTimeoutMs.Value : DefaultDecisionTimeoutMs,
+            WarnMode: Pick(c?.WarnMode, "confirm", "confirm", "notify"),
+            MaxFileSizeBytes: c?.MaxFileSizeMb is >= 1 and <= 1_000_000 ? c.MaxFileSizeMb.Value * 1024L * 1024 : null);
     }
 
     private static List<string> Categories(List<string>? values) =>
@@ -515,7 +552,7 @@ public sealed class BrowserUploadFileAnalyzer
         if (string.IsNullOrWhiteSpace(path) || !IsUsablePath(path))
         {
             return Unavailable(extension, extCategory, monitoredExtension, scanContent, BrowserUploadHashStatuses.PathUnavailable,
-                "the file path is not available (the dialog showed a file name without its folder, or an unsupported path)", null, false);
+                "the file path is not known (no usable path was observed for it, or the path is not supported)", null, false);
         }
 
         string readPath;
@@ -983,6 +1020,7 @@ public static class BrowserUploadPolicyEvaluator
     // Deterministic, first match wins:
     //   1 blocked destination      -> action
     //   2 blocked file category    -> action
+    //   2b file over max_file_size -> action
     //   3 allowed destination      -> allow (a sanctioned destination)
     //   4 sensitive content        -> action  (classification >= min and >= pii_min_findings)
     //   5 allowed file category    -> allow
@@ -991,8 +1029,11 @@ public static class BrowserUploadPolicyEvaluator
     //   8 otherwise                -> allow
     // "action" is the policy's configured action: monitor and warn recommend
     // "warn", block recommends "block". Destination rules only match a host
-    // that was actually observed.
-    public static BrowserUploadDecision Evaluate(BrowserUploadPolicySnapshot snapshot, BrowserUploadFileAnalysis file, BrowserUploadDestinationInfo destination)
+    // that was actually observed. topHost (Phase 2: the top-level page of an
+    // embedded upload frame) can only make a blocked-destination rule match,
+    // never an allow rule.
+    public static BrowserUploadDecision Evaluate(
+        BrowserUploadPolicySnapshot snapshot, BrowserUploadFileAnalysis file, BrowserUploadDestinationInfo destination, string? topHost = null)
     {
         if (!snapshot.Active)
         {
@@ -1004,13 +1045,18 @@ public static class BrowserUploadPolicyEvaluator
         var violation = s.Action == BrowserUploadActions.Block ? BrowserUploadActions.Block : BrowserUploadActions.Warn;
 
         (string Decision, string Reason, string? Rule)? hit = null;
-        if (BrowserUploadDestination.FirstMatch(destination.Host, s.BlockedDestinations) is { } blockedHost)
+        if ((BrowserUploadDestination.FirstMatch(destination.Host, s.BlockedDestinations)
+             ?? BrowserUploadDestination.FirstMatch(topHost, s.BlockedDestinations)) is { } blockedHost)
         {
             hit = (violation, BrowserUploadDecisionReasons.BlockedDestination, $"destination:{blockedHost}");
         }
         else if (s.BlockedFileCategories.Contains(file.FileCategory))
         {
             hit = (violation, BrowserUploadDecisionReasons.BlockedFileCategory, $"file_category:{file.FileCategory}");
+        }
+        else if (s.MaxFileSizeBytes is { } max && file.Size > max)
+        {
+            hit = (violation, BrowserUploadDecisionReasons.FileTooLarge, $"max_file_size:{max / (1024 * 1024)}mb");
         }
         else if (BrowserUploadDestination.FirstMatch(destination.Host, s.AllowedDestinations) is { } allowedHost)
         {

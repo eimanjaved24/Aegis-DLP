@@ -21,7 +21,7 @@ const POLICY_TYPES = [
   { value: 'monitor_bluetooth_devices', label: 'Bluetooth security: monitor paired devices (inventory, events, risk; never acts)' },
   { value: 'block_bluetooth_devices', label: 'Bluetooth security: remediate devices after pairing (not pre-pairing; input devices protected)' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
-  { value: 'monitor_browser_uploads', label: 'Browser upload security: hash, classify and evaluate selected files (Phase 1: warns, never blocks)' },
+  { value: 'monitor_browser_uploads', label: 'Browser upload security: analyze uploads; blocks only with browser-extension enforcement' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
   { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
@@ -407,8 +407,15 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         return;
       }
       browserUploadConfig = built.config;
-      const blocking = browserUploadNotices(buState).includes(BU_BLOCKING_NOTICE);
-      if (enabled && blocking && !window.confirm(`${BU_BLOCKING_NOTICE}\n\nSave this policy with block decisions recorded as warnings?`)) {
+      const notices = browserUploadNotices(buState);
+      if (enabled && buState.enforcement === 'extension') {
+        const stops = buState.action === 'block' || buState.incompleteScanAction === 'block' || buState.unknownDestinationAction === 'block'
+          || buState.fallbackMode === 'fail_closed';
+        if (stops && !window.confirm(`This policy can stop uploads in Chrome and Edge:\n\n- ${notices.join('\n- ')}\n\nSave it?`)) {
+          return;
+        }
+      } else if (enabled && notices.includes(BU_BLOCKING_NOTICE)
+        && !window.confirm(`${BU_BLOCKING_NOTICE}\n\nSave this policy with block decisions recorded as warnings?`)) {
         return;
       }
     }

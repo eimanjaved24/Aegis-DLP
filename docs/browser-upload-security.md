@@ -1,15 +1,33 @@
-# Browser upload security: Phase 1
+# Browser upload security
 
-Phase 1 covers **detection, file identification, content classification, risk and warn-only policy evaluation**. It does **not** prevent uploads, and it does **not** confirm that an upload happened.
+Two layers:
 
-| You might assume | What Phase 1 actually does |
+- **Phase 1 (Part A):** the agent observes files selected in browser file dialogs. It hashes and classifies them, and evaluates a policy. It never stops an upload.
+- **Phase 2 (Part B):** a managed Chrome / Edge extension withholds selected files from the page until the agent decides, so supported uploads can really be **blocked**. Phase 2 is off unless a policy sets `enforcement: extension`.
+
+| You might assume | What actually happens |
 |---|---|
-| An event means a file was uploaded | An event means a file was **selected** in a browser's file-picker dialog. The dialog may have been cancelled. `upload_status` is always `unknown`. |
-| A "block" policy blocks uploads | A block decision is **recorded** (`policy_decision = block`) and raised as a warning. `effective_action` is `warn` or `monitor`, never `block`. `enforcement_status = block_not_supported`. The upload is not affected. |
-| The destination is where the file went | The destination is the **host of the page** the browser was showing when the dialog closed, read from the address bar. That is where the user was, not proof of where bytes went. |
-| A file with no findings is safe | Only a **completely scanned** file with no findings is `internal`. Unsupported, encrypted, oversized, changed, unreadable or partially scanned files are `unknown`, and the scan status says why. |
+| An event means a file was uploaded | **Never confirmed.** No mechanism observes a remote server receiving a file. An allowed upload's outcome is always `unknown`. `prevented` (Phase 2) means the extension kept the file from the page, so that attempt could not send it. |
+| A "block" policy blocks every upload | **Phase 2 only, supported paths only:** file inputs, drag and drop, and paste in pages of Chrome / Edge with the extension. Phase 1 rows and uncovered paths are recorded only (`block_not_supported`, or "not covered"). |
+| "Blocked" can be claimed by anything | A row is `blocked` only if the extension reported "withheld" **with the agent's decision token** for that attempt. The API and the table refuse anything else. |
+| The destination is where the file went | Phase 1: the page host from the address bar. Phase 2: the origin of the frame the file was handed to. Neither proves where a request went. |
+| A file with no findings is safe | Only a **completely scanned** file with no findings is `internal`. Anything not fully scanned is `unknown`, and the policy decides (`incomplete_scan_action`). |
 
-Code: `agent/Services/BrowserUploadSecurity.cs` (pure logic), `agent/Services/BrowserUploadDetector.cs` (signal, worker, queue, upload), `manager/server/src/lib/browserUploadSecurity.js`, `manager/supabase/migrations/0041_browser_upload_security.sql`, `manager/frontend/src/components/BrowserActivityPage.jsx`, `manager/frontend/src/components/BrowserUploadSecuritySettings.jsx`.
+Code:
+
+- **Phase 1:** `agent/Services/BrowserUploadSecurity.cs`, `agent/Services/BrowserUploadDetector.cs`.
+- **Phase 2:**
+  - `browser-extension/src/` (the extension);
+  - `agent/Services/BrowserNativeHost.cs` (native-messaging host);
+  - `agent/Services/BrowserExtensionBroker.cs` (pipe server);
+  - `agent/Services/BrowserExtensionProtocol.cs` (protocol);
+  - `agent/Services/BrowserUploadAttempts.cs` (decisions, states, events).
+- **Manager:** `manager/server/src/lib/browserUploadSecurity.js` and migrations `0041`, `0042`.
+- **Console:** `manager/frontend/src/components/BrowserActivityPage.jsx`, `BrowserUploadSecuritySettings.jsx`.
+
+---
+
+# Part A: Phase 1 (file-dialog observation)
 
 ## 1. Before and after
 
@@ -281,19 +299,288 @@ What the tests cover:
 - **Multi-select.** File names without a folder can't be hashed or scanned (`path_unavailable`).
 - **In-flight observations.** An observation still waiting in the in-memory analysis channel when the agent stops is lost. Queued events are not.
 
-## 12. Phase 2: actual prevention (not implemented)
+---
 
-Blocking needs a mechanism that sees the upload itself, inside the browser, before it is sent:
+# Part B: Phase 2 (enforcement with the managed browser extension)
 
-- **Managed browser extension (recommended).** Chrome and Edge allow a force-installed, policy-managed MV3 extension. It can intercept `<input type=file>` change events, drag-and-drop and paste. It can identify the real request target (`webRequest` / `declarativeNetRequest`, which can observe and cancel requests by URL but not inspect bodies in MV3), and ask the agent for a decision over native messaging, using the same evaluator. Firefox needs its own enterprise-policy-installed extension.
-- **Endpoint proxy / TLS inspection.** Can see request bodies, but needs a trusted root certificate, breaks pinned apps and is heavy. Not consistent with this agent's current architecture.
-- **Browser enterprise policies (`URLBlocklist`, `AllowFileSelectionDialogs`).** Coarse: they block sites or all file dialogs, not specific files.
+## B1. What can and cannot be blocked
 
-Remaining work for Phase 2:
+Supported browsers: **Google Chrome and Microsoft Edge, version 120 or later** (MV3, `minimum_chrome_version` 120), with the Aegis-DLP extension force-installed and the native host registered. Tested on **Microsoft Edge 155** and **Chromium 151** (Playwright's build).
 
-- the extension and native-messaging host;
-- a decision protocol with timeouts and fail-open/fail-closed policy;
-- an `upload_confirmed` evidence source (a request that completed) and a schema change to allow it;
-- `effective_action = block` with verified enforcement, and new enforcement statuses;
-- user notification UX;
-- extension tamper detection.
+| Upload path | Intercepted? | How |
+|---|---|---|
+| `<input type=file>`, including a native `<form>` post, `fetch` / XHR uploads started from the input's `change` handler, multiple files, and inputs created dynamically | **Yes, blocked before upload.** Tested in both browsers. | The selection is taken out of the input before page code sees it. |
+| Drag and drop onto a page element (not onto an `<input type=file>`; that case counts as the input) | **Yes.** Tested in both browsers. | The trusted `drop` event is cancelled before the page's handlers run. |
+| Paste of files (`paste` with `clipboardData.files`) | **Implemented, not verified in a real browser.** | Same as drop. Pasting into the OS clipboard during tests was avoided. |
+| An input inside a **closed** shadow root | **No.** Tested: the upload goes through and no attempt is recorded. | Its events are retargeted, so the extension can't see the input. |
+| File System Access API (`showOpenFilePicker`) | **No** | No input or drop event exists. |
+| Files a page already holds (IndexedDB, OPFS, an earlier selection, data generated by the page), and uploads from workers | **No** | |
+| Browsers without the extension (other browsers, other profiles, the extension removed by an administrator) | **No** | Visible as missing coverage in the console. |
+| Pages that aren't `http(s)` (`file:`, browser pages), and the browser's own features | **No** | |
+
+**How the block works.** At `document_start`, before any page script, a content script registers capture listeners on `window` for `input`, `change`, `drop` and `paste`. For a trusted file selection it:
+
+- copies the `File`s;
+- empties the input (`input.value = ""`);
+- stops both events.
+
+The page never sees the selection. A form posted in the meantime has no file (the submit is held, with a message), and no request can contain it. On **allow**, the files are put back (`input.files = ...`) and `input` / `change` are dispatched again. Drop and paste work the same way: the original event is cancelled, and allowed files are re-dispatched in a new `DragEvent` / `ClipboardEvent`. Because the page never had the file, a **block cannot have sent any bytes**. Nothing is monkey-patched and no script runs in the page's own world.
+
+The extension shows **"Upload blocked"** only after verifying that none of the selected files is in the input (for drop and paste, the event was cancelled first). It then reports `withheld`, and if verification fails it reports `withhold_failed`.
+
+## B2. Components and trust boundaries
+
+```
+page ──(DOM events only)──> content script ──runtime messages──> service worker
+   ──native messaging (stdin/stdout)──> native host (EndpointDlp.Agent.exe, user's session)
+   ──named pipe \\.\pipe\AegisDlp.BrowserBroker──> agent service (LocalSystem, Session 0)
+   ──existing authenticated API──> manager
+```
+
+| Boundary | Protection |
+|---|---|
+| **Page ↔ extension** | Pages can't message the extension: there is no `externally_connectable`. Only trusted (user) events start an attempt, and the extension's own re-dispatched events are marked and ignored. The frame origin comes from the browser (`sender.origin`), not the page. UI lives in a **closed** shadow root. |
+| **Extension ↔ host** | The browser launches the host only for the extensions in the manifest's `allowed_origins`. The host also checks the origin it was launched for against `Agent:BrowserExtensionAllowedIds` and exits otherwise. |
+| **Host ↔ agent** | Pipe ACL: SYSTEM full; INTERACTIVE logons read and write but can't create instances; NETWORK denied. The service creates the first instance at startup, so nobody can squat the name. The agent accepts a client only if its **process image** is in `Agent:BrowserHostAllowedPaths` (by default the agent executable, which is the host) and it is in a user session. The host connects only to a pipe served from **Session 0** (`BrowserBrokerRequireService`, read from `appsettings.json` beside the executable, never from the environment). |
+| **Files** | The agent analyzes a path only if the browser's user can open it. It checks by **impersonating the pipe client**. |
+| **Decisions** | Each decision carries an HMAC token: a per-agent-process key over the attempt, decision, effective action, policy version and expiry. The extension can't turn a block into an allow that counts, because an outcome is verified against the agent's own decision and token. |
+| **Agent ↔ manager** | Unchanged: the agent API token over the existing API. The manager rejects inconsistent or forged states; the table enforces the same rules. |
+
+Never in the extension: enrollment tokens, API keys, signing keys or database credentials. The manifest's `key` is a **public** key; it only fixes the development extension id.
+
+## B3. Protocol v1
+
+The framing is the same on both hops: a 4-byte little-endian length, then UTF-8 JSON of at most **64 KB**. Every message is `{"v":1,"type":...}` plus its own fields only. Unknown types, unknown fields and out-of-range values are refused (`invalid_message`). Another `v` gets `unsupported_version`. Nothing from a message body is logged.
+
+**Extension → host**
+
+| Type | Fields |
+|---|---|
+| `hello` | `browser` (chrome / edge), `browser_version`, `extension_version` |
+| `evaluate` | `id` (UUID, the attempt / correlation id), `mechanism` (file_input / drag_drop / paste), `frame` (top / subframe), `origin` (null when opaque), `top_origin`, `files[]`, `observed_at` |
+| `outcome` | `id`, `token`, `outcome`, `detail`, `at` |
+| `fallback_report` | the attempt, plus `reason` (host_unavailable / agent_unavailable / decision_timeout), `fallback_mode`, `outcome` (must match the mode) |
+| `ping` | |
+
+Each entry in `files[]` is `{name (no path), size, last_modified, mime, sha256 (files up to 32 MB)}`.
+
+**Host → agent**
+
+- `host_hello` (`host_version`, `extension_origin`, browser and extension versions).
+- The extension's messages, with `evaluate.candidates`: per file, up to 4 paths **the host observed** in the browser's file dialog. An extension can never send `candidates`.
+
+**Agent → host → extension**
+
+| Type | Fields |
+|---|---|
+| `hello_ack` | `agent` (connected / unavailable), `config` (`policy_active`, `enforcement`, `fallback_mode`, `decision_timeout_ms`, `warn_mode`, `policy_version`) |
+| `config` | pushed within 5 s of a policy change |
+| `decision` | `id`, `decision`, `effective_action`, `reasons[]`, `message` (sanitized: categories and counts only), `risk_score`, `policy_version`, `decided_at`, `expires_at` (60 s), `token`, `files[]` (per-file decision, classification, scan status, file identity, PII counts) |
+| `ack` | |
+| `error` | `code`: invalid_message, unsupported_version, agent_unavailable, busy, rate_limited, unknown_attempt or internal_error |
+| `pong` | |
+
+**Limits:**
+
+- 32 files per attempt;
+- 60 evaluations per minute and 4 concurrent per connection;
+- 2 analyses at a time agent-wide;
+- 512 pending attempts;
+- an outcome window of 2 minutes;
+- a replayed attempt id is refused.
+
+There is no message that runs a command, reads arbitrary files, returns file content or changes policy.
+
+## B4. Decision flow
+
+1. The content script withholds the files, computes SHA-256 in the browser (files up to 32 MB), and asks the service worker.
+2. The worker sends `evaluate` and waits up to `decision_timeout_ms`.
+3. The host adds dialog-path hints and forwards the message.
+4. The agent:
+   - **Path:** uses a hint only if it is a usable full path, has the browser's file name, size and last-modified time (±2 s), and the browser's user can read it.
+   - **File identity:** `verified_hash` when the browser's SHA-256 equals the agent's hash of that path, and `metadata_match` without a browser hash. `mismatch` means the file changed after selection: the scan is marked **stale**, so it is never decided on stale content and the policy's `incomplete_scan_action` applies. `unverified` means no usable path (drag and drop, paste, no dialog observed): content isn't analyzed and the scan is incomplete.
+   - **Analysis:** the same Phase 1 hashing, format detection, extraction and PII engine (Part A).
+   - **Policy:** the same `monitor_browser_uploads` evaluation, plus a **`max_file_size_mb`** rule (`file_too_large`). A blocked top-level host also blocks an upload widget framed inside it. An opaque origin is an unknown destination. Out-of-scope files (Part A §6 scope) are allowed without analysis and not recorded.
+   - **Attempt decision:** the strictest file decision.
+   - **Effective action:** `monitor` unless the policy is active with `enforcement: extension` and `action` isn't `monitor`; otherwise the decision itself.
+5. The extension applies the result:
+   - `block`: keep the files back, then show "Aegis-DLP blocked this upload: \<reason\>".
+   - `warn`: with `confirm` (the default), ask "Upload anyway / Cancel upload", with Cancel focused. With `notify`, hand the files over and show the notice.
+   - `allow` / `monitor`: hand the files over.
+6. The extension reports the outcome with the token. The agent classifies it against its own decision (B6) and queues one event per in-scope file.
+
+**Changed or stale state.** A decision expires after 60 s, and the extension doesn't apply an expired one. A policy change is pushed to connected hosts. Each event records the `policy_version` it was decided under. An agent restart invalidates outstanding tokens, so their outcomes are recorded as unverified.
+
+## B5. Fallback: `fail_open` / `fail_closed`
+
+Fallback applies when the native host is missing, the agent is unreachable or busy, or no decision arrives within `decision_timeout_ms` (1–60 s, default 15 s).
+
+| Setting | Behaviour |
+|---|---|
+| `fail_open` (default) | The files are handed to the page. The attempt is recorded as `fallback_allowed`. |
+| `fail_closed` | The files are kept back, with "Aegis-DLP could not check this file … the upload was stopped" and a **Try again** button (at most 3 retries). The attempt is recorded as `fallback_blocked`. |
+
+- **Before the agent has ever answered,** the extension uses its enterprise-managed `fallback_mode` (`managed_schema.json`), and otherwise fail-open.
+- **Late decisions** that arrive after a timeout are ignored by the extension. The agent records the attempt with `decision_timeout` in its history.
+- **When the agent is down,** fallback reports are queued in the extension (at most 100) and sent once it reconnects.
+- **A fail-closed stop is not a verified block.** Its incident is `logged`, not `blocked`.
+- **No hanging:** the host answers `agent_unavailable` at once when the pipe is down. The content script has its own safety timeout, and inputs are never left disabled.
+- **Coverage:** fail-closed protects only the paths in B1, and only in browsers with the extension.
+
+## B6. Event states and enforcement status
+
+`state_history` is a list of `{state, at}` entries. It is validated by the agent, the API and the table (`browser_upload_history_is_valid`).
+
+```
+file_selected -> upload_attempt_observed -> decision_requested -> decision_returned -> upload_blocked
+                                         \-> enforcement_unavailable -> upload_blocked | upload_allowed_to_proceed
+                       decision_requested/decision_returned -> decision_timeout -> upload_blocked | upload_allowed_to_proceed
+                       decision_returned -> enforcement_failed | upload_outcome_unknown
+                       upload_allowed_to_proceed -> upload_outcome_unknown
+```
+
+Terminal states are `upload_blocked`, `upload_outcome_unknown` and `enforcement_failed`. **`upload_completed` is reserved and can't be reached.** See B7.
+
+`upload_status` is `prevented` exactly when the state is `upload_blocked`, and `unknown` otherwise.
+
+| `enforcement_status` | Meaning |
+|---|---|
+| `blocked` | Decision block, outcome `withheld`, **token verified**. The incident action is `blocked`. |
+| `warned_cancelled` / `warned_proceeded` / `warned_notified` | A warning, and what the user did |
+| `allowed` / `monitor_only` / `not_enforced` | Handed over, by an allow decision, monitor mode, or no enforcement respectively |
+| `fallback_blocked` / `fallback_allowed` | No decision; the fallback was applied |
+| `enforcement_failed` | Withhold or release failed, or the files were released despite a block or a pending confirmation. Severity critical. |
+| `outcome_unverified` | "Withheld" reported without this decision's token. **Never counted as blocked.** |
+| `outcome_not_reported` | No outcome within 2 minutes |
+| `superseded` | A new selection replaced this one before it was settled |
+
+## B7. Upload completion
+
+No Phase 2 mechanism produces a reliable completion signal, so **completion is never recorded**:
+
+- The extension doesn't watch network requests, and a request ending wouldn't prove the server accepted the file anyway.
+- Form submission, tab changes and `fetch` resolution are not completion signals.
+
+An allowed attempt ends `upload_outcome_unknown`. Reporting completion would need a new signal (for example server-side confirmation integrated with a specific service) and a schema change.
+
+## B8. Data and privacy
+
+- **Extension → host:** file name (no path), size, time, MIME type and SHA-256. Never content.
+- **Host → agent:** dialog-observed paths, as hints.
+- **Manager:** categories and counts only, the host only (never a URL), and no full path unless `BrowserUploadReportFullPath` is set.
+- **Messages and logs:** no message body is logged. The user-facing message lists PII categories and counts, never values.
+
+## B9. Manager and console
+
+**Migration `0042_browser_upload_enforcement.sql`** (forward-only, idempotent; apply after 0041):
+
+- the new `browser_upload_config` keys: `enforcement` (off / extension, default off), `fallback_mode`, `decision_timeout_ms`, `warn_mode`, `max_file_size_mb`;
+- 24 Phase 2 columns;
+- the state-history validator;
+- one shape constraint covering legacy, Phase 1 (schema 2, plus the `file_too_large` reason) and Phase 2 (schema 3) rows;
+- `browser_extension_status` (health per endpoint and browser, with RLS);
+- the incident trigger. Phase 2 summaries say what happened ("Aegis-DLP blocked it (the browser extension kept the file from the page)", "stopped by the extension's fail-closed fallback", "ENFORCEMENT FAILED").
+
+**API:**
+
+- `POST /api/agents/browser-upload-events` takes schema 2 and 3 events, validated as in B6, plus the forged-claim checks: a `blocked` without verification, `confirmed` / `completed`, inconsistent fallbacks and protocol versions.
+- `POST /api/agents/browser-extension-status` takes agent health.
+- `GET /api/browser-extension-status` serves the console.
+- `GET /api/browser-upload-events?outcome=blocked|allowed|warned|timeout|failed|not_covered`.
+
+**Console:**
+
+- **Policy form:** an Enforcement section (record only / enforce with the extension; fail-open / fail-closed; timeout; warning mode; maximum size). The notice says exactly what is and isn't covered. Saving a policy that can stop uploads asks for confirmation and names those limits.
+- **Browser Activity:**
+  - coverage panel per endpoint and browser (connected, not connected, or no recent report → enforcement unavailable);
+  - outcome filter;
+  - rows show "Blocked by Aegis-DLP" only for verified blocks, and fallbacks and "not covered" rows are labelled as such;
+  - details show the attempt, decision source, outcome verification, file identity, versions and state timeline.
+
+## B10. Deployment
+
+1. **Database:** apply 0038–0042 in order (0041 and 0042 are the browser-upload migrations).
+2. **Manager server:** deploy. Older agents keep working; Phase 1 and legacy events are unchanged.
+3. **Agent:** `agent/install.ps1` registers the native host machine-wide for Chrome and Edge:
+   - `HKLM\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.aegisdlp.browser_host` and `HKLM\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.aegisdlp.browser_host`;
+   - the manifest is written next to the executable, with `allowed_origins` taken from `Agent:BrowserExtensionAllowedIds`.
+
+   `uninstall.ps1` removes both registrations.
+4. **Extension:** publish it, or self-host a signed CRX, and **force-install** it with the browsers' enterprise policy `ExtensionInstallForcelist`:
+   - Group Policy, Intune, or for one machine `browser-extension/deploy/Set-AegisExtensionPolicy.ps1 -UpdateUrl <https url> [-FallbackMode fail_closed] [-WhatIf]`;
+   - force-installed extensions are visible to users and can't be disabled by them;
+   - publishing assigns a new extension id: put that id in `Agent:BrowserExtensionAllowedIds` and reinstall the agent to rewrite the host manifest. The id in the repository (`bhkdnhmbcfdkgnibeekknmpkfhkdjgbn`) comes from the manifest's public key and is for development.
+5. **Policy:** set `enforcement: extension` on a `monitor_browser_uploads` policy. Start with `action: warn` and `fail_open`, review Browser Activity, then tighten.
+
+**Compatibility:**
+
+- Protocol v1 only. A mismatch gets `unsupported_version`, and the extension applies its fallback.
+- Extension and host versions are reported per browser.
+- Rollback: set `enforcement: off`. Within 5 s the extension stops withholding (`not_enforced`).
+
+**Health:** the agent reports per browser every 60 s. The console treats a report older than 10 minutes as "enforcement unavailable". A disabled, removed or unregistered extension shows as missing, disconnected or stale. The agent cannot block browser uploads on its own.
+
+## B11. Threat model and residual risks
+
+| Threat | Handling |
+|---|---|
+| A page spoofing an upload or a decision | It can't message the extension. Untrusted events are ignored. |
+| A compromised or outdated extension | It can always fail to enforce: the agent's records show the decision it made, and an inconsistent outcome is `enforcement_failed`. A forged `withheld` without the token is `outcome_unverified`. |
+| A fake native host | Refused unless its process image is allowlisted. |
+| A **local user running the host executable by hand** | Can talk to the pipe from their own session. They can ask for decisions about files they can read, and report outcomes for those attempts. Residual risk: their reports are their own attempts, never another user's, and a block still needs a token. |
+| An unpacked extension forging the allowed id with the public key (for example in developer mode) | Residual risk. Enterprise policy should block developer-mode / unpacked extensions (`ExtensionInstallBlocklist` / `DeveloperToolsAvailability`) where this matters. |
+| A stale or tampered policy | Only the agent's cached policy is used (encrypted), and the extension holds only its config. |
+| A file changing after selection or after the scan | Hash mismatch (`mismatch`, stale) or a size / time mismatch (no path), so the decision is never based on stale content. |
+| Simultaneous uploads / restarts / outages | Per-attempt ids, bounded queues, replay refusal, fallback and report queue, sweep of attempts with no outcome, dedup by `event_id`. |
+| Bypass through uncovered paths or browsers | See B1. Shown in the console as missing coverage and "not covered" rows. |
+
+## B12. Tests and verification
+
+| Suite | Command | Result |
+|---|---|---|
+| Extension unit tests (fake native port) | `cd browser-extension && npm test` | 11 passed |
+| Native host protocol (real host exe and real broker, no browser) | `node test/e2e/run-host-protocol.mjs` | 19 / 19 |
+| **Real browser, Chromium 151** | `node test/e2e/run-e2e.mjs --browser chromium` | **21 / 21** |
+| **Real browser, Edge 155** | `node test/e2e/run-e2e.mjs --browser edge` | **21 / 21**, and 21 / 21 again with events posted to a real manager |
+| Agent: Phase 2 | `dotnet test EndpointDlp.Agent.Tests --filter FullyQualifiedName~BrowserUploadEnforcementTests` | 35 passed |
+| Agent: all | `dotnet test EndpointDlp.Agent.Tests` | 1365 passed (1330 before Phase 2) |
+| Server: Phase 2 | `node --test test/browserUploadEnforcement.test.js` (in `manager/server`) | 10 passed |
+| Server: all | `npm test` (in `manager/server`) | 444 passed (433 before Phase 2) |
+| Console | `npm run lint && npm run build` (in `manager/frontend`) | Pass. Only the pre-existing `useAuth.jsx` lint warning remains. |
+
+**What the real-browser runs check:** real extension, real native host started by the browser, real broker, uploads to a local server.
+
+- an allowed native form post arrives (byte hash checked);
+- a policy block leaves the page without the file and the server with nothing;
+- two files in one attempt are both withheld;
+- warn plus cancel and warn plus continue;
+- a slow agent with fail-closed (withheld, retry offered) and with fail-open (sent);
+- drag and drop, blocked and allowed;
+- the closed-shadow-root gap, reproduced;
+- agent down with fail-closed: withheld, queued, and reported after reconnecting;
+- no duplicate events, and nothing claims completion.
+
+**Run against a local Supabase stack:**
+
+- 0042 applied **incrementally** with existing Phase 1 rows;
+- the Edge run posted through the real API: rows `blocked` / `prevented` with verified tokens, fallbacks `logged`, and the health row stored;
+- a headless Edge console walkthrough passed **16 / 16**. It covered the coverage panel, the outcome filters, the blocked-row details, policy save and reload with fail-closed, the form refusing an invalid timeout, and a read-only user getting 403 on a policy PATCH.
+
+**Not verified in a real browser:**
+
+- Content-based decisions and "changed after scanning" with a **native file dialog** (`test/e2e/run-dialog-e2e.mjs`): the workstation was locked, and Windows blocks input to a locked desktop. The agent side of that flow (hints over the real pipe, access check by impersonation, SHA-256 identity, content block, hash-mismatch staleness) is covered by `BrowserUploadEnforcementTests`.
+- Paste interception.
+- Chrome-branded builds: only Chromium and Edge were tested.
+- The installed agent service in Session 0, and HKLM registration through `install.ps1`.
+
+## B13. Safe manual verification
+
+1. Run `browser-extension/test/e2e/upload-server.mjs` (local only) and open its page.
+2. With the agent installed (B10), load the extension (`edge://extensions`, Developer mode, Load unpacked `browser-extension/src`) or force-install it.
+3. Create a policy: `enforcement: extension`, `action: block`, `blocked_destinations: ["127.0.0.1"]`.
+4. Pick a harmless text file in "uploads with fetch". Expected: "Upload blocked", nothing in `/received`, and a row "Blocked by Aegis-DLP / upload: prevented" whose attempt id and policy version match.
+5. Remove the rule. The same file uploads, and the row is "Allowed / outcome unknown".
+6. Stop the agent service with `fail_closed`. Expected: the "could not check this file" message, nothing sent, and a "Stopped by fail-closed fallback" row after the agent returns.
+7. Disable the extension (as an admin, through policy). The console's coverage panel turns red within the next report window.
+
+Repeatable automation of the same steps: `run-e2e.mjs`, and `run-dialog-e2e.mjs` on an unlocked desktop.

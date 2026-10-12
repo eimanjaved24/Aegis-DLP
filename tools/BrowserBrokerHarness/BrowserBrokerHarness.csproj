@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Test-only harness for browser upload security Phase 2: runs the agent's
+    real BrowserExtensionBroker (decision engine, pipe, file analysis,
+    attempt tracker, event queue) as the current user, with a test policy,
+    so browser-extension/test/e2e can drive a real browser + extension +
+    native host against it. Not shipped and not part of the agent build.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\agent\EndpointDlp.Agent.csproj" />
+  </ItemGroup>
+
+</Project>

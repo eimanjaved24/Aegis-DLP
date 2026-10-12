@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Aegis-DLP Upload Protection",
+  "description": "Checks files with the Aegis-DLP endpoint agent before a web page receives them for upload. Managed by your organization.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzbfNvt91+0DVC3AIdIA8y4/SiGuFOu34Ugb83/a0I7eBkIu6hpg1IZOe3+POyD6rEOadM7zqMavXldmpVGwTR2uaMn+iaAVkWCzAb7LjEeh20lzOyeeL/bPMSixqnhtpmyBBq9lnmJM/bWhhNeSNXzy3rYb7n82Jh6XWs6SUvX/WIepnaPcpPLfv5nxqUQvIdwvz8f1oILMNbzQ+hepMfEaXveVgtiXSbU9pdC0srYuuM2mskhF7fo+GTm1zqsj0iLblrgWN4XSYT68mpW7MefE8YXBpOgYzzd3pJL5yoKkuHZZjF6JH3LOhVDow1Ax3mORcWIanSt/HwOp1OJ9sFwIDAQAB",
+  "permissions": ["nativeMessaging", "storage"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    }
+  ],
+  "storage": { "managed_schema": "managed_schema.json" }
+}

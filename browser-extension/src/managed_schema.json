@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "fallback_mode": {
+      "title": "Behavior before the extension has ever reached the Aegis-DLP agent",
+      "description": "fail_open (default) lets uploads proceed and records them; fail_closed withholds files until the agent has answered once. After that, the policy's fallback_mode from the agent applies.",
+      "type": "string",
+      "enum": ["fail_open", "fail_closed"]
+    }
+  }
+}

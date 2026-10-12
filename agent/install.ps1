@@ -137,6 +137,32 @@ else {
     Write-Warning "  $dataDir did not appear within 15s of service start -- ACL lockdown skipped. Re-run icacls manually once the agent has started, or investigate why the directory wasn't created."
 }
 
+# --- Browser upload security, Phase 2: native-messaging host -----------
+#
+# Registers EndpointDlp.Agent.exe as the native-messaging host
+# "com.aegisdlp.browser_host" for Chrome and Edge, machine-wide (HKLM), for
+# the extension ids in appsettings.json (Agent:BrowserExtensionAllowedIds).
+# This only lets the Aegis-DLP extension TALK to the agent; it does not
+# install the extension. Installing it is an enterprise-policy decision
+# (ExtensionInstallForcelist) -- see docs/browser-upload-security.md.
+$hostName = "com.aegisdlp.browser_host"
+$settings = Get-Content (Join-Path $InstallDir "appsettings.json") -Raw | ConvertFrom-Json
+$extensionIds = @($settings.Agent.BrowserExtensionAllowedIds)
+if ($extensionIds.Count -eq 0) { $extensionIds = @("bhkdnhmbcfdkgnibeekknmpkfhkdjgbn") }
+$manifestPath = Join-Path $InstallDir "$hostName.json"
+[ordered]@{
+    name            = $hostName
+    description     = "Aegis-DLP browser upload protection"
+    path            = $exePath
+    type            = "stdio"
+    allowed_origins = @($extensionIds | ForEach-Object { "chrome-extension://$_/" })
+} | ConvertTo-Json | Set-Content -Path $manifestPath -Encoding utf8
+foreach ($key in @("HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\$hostName", "HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\$hostName")) {
+    New-Item -Path $key -Force | Out-Null
+    Set-ItemProperty -Path $key -Name "(default)" -Value $manifestPath
+}
+Write-Host "Registered native-messaging host $hostName for Chrome and Edge (extension ids: $($extensionIds -join ', '))."
+
 Write-Host ""
 Write-Host "Installed and started '$ServiceName'."
 Write-Host "Config/token: $env:ProgramData\EndpointDLP\config.json"

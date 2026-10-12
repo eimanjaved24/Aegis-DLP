@@ -69,7 +69,20 @@ public record BrowserUploadConfig(
     // allow | warn (default) | block -- content not (fully) scanned.
     [property: JsonPropertyName("incomplete_scan_action")] string? IncompleteScanAction = null,
     // 0-100: risk at/above which an event alerts (default 50).
-    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null);
+    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
+    // Phase 2 (migration 0042). off (default: Phase 1 behavior, nothing is
+    // blocked) | extension (the managed browser extension withholds files
+    // from the page until the agent decides).
+    [property: JsonPropertyName("enforcement")] string? Enforcement = null,
+    // fail_open (default) | fail_closed -- what the extension does when no
+    // decision can be obtained (agent / native host unavailable, timeout).
+    [property: JsonPropertyName("fallback_mode")] string? FallbackMode = null,
+    // 1000-60000 ms the extension waits for a decision (default 15000).
+    [property: JsonPropertyName("decision_timeout_ms")] int? DecisionTimeoutMs = null,
+    // confirm (default: the user must choose to continue) | notify.
+    [property: JsonPropertyName("warn_mode")] string? WarnMode = null,
+    // Files larger than this (MB) violate the policy (absent = no size rule).
+    [property: JsonPropertyName("max_file_size_mb")] int? MaxFileSizeMb = null);
 
 // Bluetooth device security settings (all optional; see BluetoothSecuritySettings.From).
 public record BluetoothConfig(
