@@ -431,9 +431,9 @@ async function getPrintingReport({ fromDate, toDate }) {
 // Detection-only, heuristic (see root README's "8. Browser upload
 // detection" section) -- confidence is the closest thing this channel has
 // to Printing's outcome, so that's the primary breakdown. Also surfaces
-// how many detections were DNS-corroborated (browser_upload_events.
-// corroborating_domain set by the agent's DnsQueryMonitor/
-// UploadDomainMatchlist), since that's real signal this channel has that
+// how many detections were corroborated (browser_upload_events.
+// corroborating_domain: the browser's address-bar host matched against the
+// agent's UploadDomainMatchlist), since that's real signal this channel has that
 // isn't visible anywhere else in Reports today.
 //
 // feature/incident-management landed (migration 0013) and was checked

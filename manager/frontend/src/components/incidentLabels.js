@@ -15,6 +15,7 @@ export const SOURCE_LABELS = {
   pii_discovery: 'Sensitive data (PII)',
   screen_text: 'Screen text',
   bluetooth: 'Bluetooth',
+  network: 'Network',
 };
 
 export const STATUS_LABELS = {

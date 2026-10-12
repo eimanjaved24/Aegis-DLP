@@ -172,6 +172,14 @@ builder.Services.AddSingleton<FileActivityWatcher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FileActivityWatcher>());
 builder.Services.AddHostedService<BrowserUploadDetector>();
 builder.Services.AddHostedService<BrowserExtensionBroker>();
+// Network monitoring, Phase 1 (monitor_network): connection tables + ETW,
+// metadata only, alerting only. Off unless the policy is enabled.
+builder.Services.AddSingleton<NetworkEventQueue>(_ => new NetworkEventQueue());
+builder.Services.AddSingleton<INetworkConnectionSource, WindowsConnectionTable>();
+builder.Services.AddSingleton<INetworkEtwSource, WindowsNetworkEtwSource>();
+builder.Services.AddSingleton<IProcessInfoResolver, WindowsProcessInfoResolver>();
+builder.Services.AddSingleton<INetworkThreatLookup>(sp => new PhishingFeedNetworkLookup(sp.GetRequiredService<PhishingThreatFeeds>()));
+builder.Services.AddHostedService<NetworkMonitor>();
 builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();

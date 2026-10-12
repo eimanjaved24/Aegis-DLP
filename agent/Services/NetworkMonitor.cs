@@ -1,0 +1,368 @@
+using System.Text.Json;
+using System.Threading.Channels;
+using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Options;
+using EndpointDlp.Agent.Security;
+using Microsoft.Extensions.Options;
+
+namespace EndpointDlp.Agent.Services;
+
+// Network monitoring, Phase 1 -- the running service. Off unless a
+// monitor_network policy is enabled for this endpoint. When on:
+//   * every poll_interval_seconds (default 15) the connection tables are
+//     read on a thread-pool thread and diffed by NetworkTracker;
+//   * ETW (connections / DNS) is started if the policy asks and Windows
+//     allows it; its records go through a bounded channel (drops counted);
+//   * changes are analyzed (NetworkAnalyzer), rate-limited
+//     (event_rate_limit_per_minute; alerts always kept), queued encrypted
+//     and uploaded in batches; health is reported every minute.
+// No failure here stops the agent or any other module.
+public sealed class NetworkMonitor : BackgroundService
+{
+    private const int EtwChannelCapacity = 5000;
+
+    private readonly ILogger<NetworkMonitor> _logger;
+    private readonly PolicyStore _policyStore;
+    private readonly ConfigStore _configStore;
+    private readonly ManagerApiClient _api;
+    private readonly NetworkEventQueue _queue;
+    private readonly INetworkConnectionSource _table;
+    private readonly INetworkEtwSource _etw;
+    private readonly NetworkTracker _tracker;
+    private readonly NetworkAnalyzer _analyzer;
+    private readonly INetworkThreatLookup? _threats;
+    private readonly Channel<EtwNetworkRecord> _etwRecords = Channel.CreateBounded<EtwNetworkRecord>(
+        new BoundedChannelOptions(EtwChannelCapacity) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+
+    private NetworkPolicySnapshot _policy = NetworkPolicySnapshot.None;
+    private DateTime _lastPoll = DateTime.MinValue;
+    private DateTime? _lastSnapshotOk;
+    private string? _tableError;
+    private int _tableFailures;
+    private long _emitted;
+    private long _dropped;
+    private long _etwDropped;
+    private int _restarts;
+    private DateTime? _lastUpload;
+    private DateTime? _lastEvent;
+    private readonly Queue<DateTime> _rateWindow = new();
+
+    public NetworkMonitor(
+        ILogger<NetworkMonitor> logger, PolicyStore policyStore, ConfigStore configStore, ManagerApiClient api, NetworkEventQueue queue,
+        INetworkConnectionSource table, INetworkEtwSource etw, IProcessInfoResolver processes, INetworkThreatLookup? threats = null)
+    {
+        _logger = logger;
+        _policyStore = policyStore;
+        _configStore = configStore;
+        _api = api;
+        _queue = queue;
+        _table = table;
+        _etw = etw;
+        _threats = threats;
+        _tracker = new NetworkTracker(processes);
+        _analyzer = new NetworkAnalyzer(threats);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var lastFlush = DateTime.MinValue;
+        var lastHealth = DateTime.MinValue;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    ApplyPolicy();
+                    var now = DateTime.UtcNow;
+                    if (_policy.Active)
+                    {
+                        DrainEtw(now);
+                        if (now - _lastPoll >= TimeSpan.FromSeconds(_policy.Settings.PollIntervalSeconds))
+                        {
+                            await PollAsync(now, ct);
+                        }
+                    }
+                    if (now - lastFlush >= TimeSpan.FromSeconds(20))
+                    {
+                        lastFlush = now;
+                        await FlushAsync(ct);
+                    }
+                    if (now - lastHealth >= TimeSpan.FromSeconds(60))
+                    {
+                        lastHealth = now;
+                        await ReportHealthAsync(ct);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "[NETWORK] Monitoring cycle failed; continuing.");
+                }
+                await Task.Delay(TimeSpan.FromSeconds(1), ct).ContinueWith(_ => { });
+            }
+        }
+        finally
+        {
+            _etw.Stop();
+        }
+    }
+
+    // Starts / stops collection when the policy changes.
+    internal void ApplyPolicy()
+    {
+        NetworkPolicySnapshot next;
+        try
+        {
+            next = NetworkPolicySnapshot.FromPolicies(_policyStore.Load()?.Policies);
+        }
+        catch (Exception)
+        {
+            next = _policy;
+        }
+        // Same policy and version: nothing to do (settings hold lists, so
+        // compare identity, not the records).
+        if (next.Active == _policy.Active && next.PolicyId == _policy.PolicyId && next.PolicyVersion == _policy.PolicyVersion) return;
+        var wasActive = _policy.Active;
+        _policy = next;
+        if (!next.Active)
+        {
+            _etw.Stop();
+            _tracker.Reset();
+            _logger.LogInformation("[NETWORK] Network monitoring off (no enabled monitor_network policy).");
+            return;
+        }
+        if (!wasActive)
+        {
+            _tracker.Reset(); // the first snapshot is the baseline again
+            _restarts++;
+        }
+        var s = next.Settings;
+        var status = _etw.Start(s.EtwConnections && s.Tcp, s.DnsMonitoring, r =>
+        {
+            if (!_etwRecords.Writer.TryWrite(r)) Interlocked.Increment(ref _etwDropped);
+        });
+        _logger.LogInformation("[NETWORK] Network monitoring on: poll every {Interval}s, tcp {Tcp}, udp {Udp}; ETW {Status}{Detail}.",
+            s.PollIntervalSeconds, s.Tcp, s.Udp, status, _etw.Detail is null ? "" : $" ({_etw.Detail})");
+    }
+
+    private async Task PollAsync(DateTime now, CancellationToken ct)
+    {
+        _lastPoll = now;
+        var s = _policy.Settings;
+        NetworkSnapshot snapshot;
+        try
+        {
+            snapshot = await Task.Run(() => _table.Read(s.Tcp, s.Udp), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _tableFailures++;
+            _tableError = ex.GetType().Name;
+            return;
+        }
+        if (snapshot.Endpoints.Count == 0 && snapshot.Errors.Count > 0)
+        {
+            // Nothing read: never treat that as "every connection closed".
+            _tableFailures++;
+            _tableError = string.Join("; ", snapshot.Errors);
+            return;
+        }
+        _tableFailures = snapshot.Errors.Count > 0 ? _tableFailures + 1 : 0;
+        _tableError = snapshot.Errors.Count > 0 ? string.Join("; ", snapshot.Errors) : null;
+        _lastSnapshotOk = now;
+        Emit(_tracker.ApplySnapshot(snapshot, now, s), now);
+    }
+
+    private void DrainEtw(DateTime now)
+    {
+        var budget = 2000;
+        var changes = new List<TrackerChange>();
+        while (budget-- > 0 && _etwRecords.Reader.TryRead(out var r))
+        {
+            changes.AddRange(_tracker.ApplyEtw(r, now, _policy.Settings));
+        }
+        if (changes.Count > 0) Emit(changes, now);
+    }
+
+    private void Emit(List<TrackerChange> changes, DateTime now)
+    {
+        var limit = _policy.Settings.EventRateLimitPerMinute;
+        foreach (var change in changes)
+        {
+            var result = _analyzer.Analyze(change, _policy.Settings, now);
+            while (_rateWindow.Count > 0 && now - _rateWindow.Peek() > TimeSpan.FromMinutes(1)) _rateWindow.Dequeue();
+            if (_rateWindow.Count >= limit && !result.Alert)
+            {
+                _dropped++; // over the per-minute budget: counted, never silent
+                continue;
+            }
+            _rateWindow.Enqueue(now);
+            var item = NetworkEventBuilder.Build(change, result, _policy, now);
+            if (_queue.Enqueue(item))
+            {
+                _emitted++;
+                _lastEvent = now;
+            }
+            else
+            {
+                _dropped++;
+            }
+        }
+    }
+
+    private async Task FlushAsync(CancellationToken ct)
+    {
+        var identity = _configStore.Load();
+        if (identity is null) return;
+        for (var round = 0; round < 5; round++)
+        {
+            var batch = _queue.PeekBatch(500);
+            if (batch.Count == 0) return;
+            try
+            {
+                await _api.UploadNetworkEventsAsync(identity.ApiToken, new NetworkEventBatchRequest(batch), ct);
+                _queue.RemoveFlushed(batch.Count);
+                _lastUpload = DateTime.UtcNow;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // Kept for the next flush (every 20 s); event_id makes a resend harmless.
+                _logger.LogDebug(ex, "[NETWORK] Upload failed; {Count} event(s) stay queued.", _queue.Count());
+                return;
+            }
+        }
+    }
+
+    internal NetworkHealthReport Health(DateTime now)
+    {
+        var s = _policy.Settings;
+        NetworkSourceHealth Off() => new("disabled", null, null, 0, null);
+        var etwStatus = _etw.Status;
+        var table = !_policy.Active ? Off()
+            : _lastSnapshotOk is null && _tableFailures == 0 ? new NetworkSourceHealth("starting", null, null, 0, null)
+            : new NetworkSourceHealth(_tableFailures == 0 ? "healthy" : "failed", _tableError, _lastSnapshotOk?.ToString("O"), _tableFailures, null);
+        NetworkSourceHealth Etw(bool wanted) => !_policy.Active || !wanted ? Off()
+            : new NetworkSourceHealth(etwStatus, etwStatus == "running" ? $"port byte order: {_tracker.EtwPortOrder}" : _etw.Detail, null, 0,
+                _etw.EventsLost + Interlocked.Read(ref _etwDropped));
+        var intel = !_policy.Active || !s.ThreatIntel ? Off()
+            : _threats is null ? new NetworkSourceHealth("unsupported", "no threat feed in this build", null, 0, null)
+            : new NetworkSourceHealth(_threats.Status == "available" ? "healthy" : _threats.Status,
+                _threats.Status == "available" ? null : "URLhaus / PhishTank feeds are refreshed by the detect_phishing_url policy", null, 0, null);
+        return new NetworkHealthReport(
+            now.ToString("O"), _policy.Active, _policy.PolicyVersion, table, Etw(s.EtwConnections && s.Tcp), Etw(s.DnsMonitoring), intel,
+            _tracker.Count, _tracker.TcpCount, _tracker.UdpCount, _queue.Count(), _emitted, _dropped + _tracker.Overflowed, _restarts,
+            _lastUpload?.ToString("O"), _lastEvent?.ToString("O"), Environment.OSVersion.VersionString);
+    }
+
+    private async Task ReportHealthAsync(CancellationToken ct)
+    {
+        var identity = _configStore.Load();
+        if (identity is null) return;
+        try
+        {
+            await _api.UploadNetworkHealthAsync(identity.ApiToken, Health(DateTime.UtcNow), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "[NETWORK] Health report failed.");
+        }
+    }
+
+    public override void Dispose()
+    {
+        _etw.Dispose();
+        base.Dispose();
+    }
+}
+
+// Encrypted, bounded, file-backed queue (same design as the other event
+// queues): %ProgramData%\EndpointDLP\network-events-queue.jsonl.
+public sealed class NetworkEventQueue
+{
+    public const int MaxQueuedEvents = 20_000;
+    private readonly object _lock = new();
+    private readonly string _path;
+    private readonly ISecureFileStore _store;
+
+    public NetworkEventQueue(string? configDir = null, ISecureFileStore? store = null)
+    {
+        _path = Path.Combine(configDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "EndpointDLP"),
+            "network-events-queue.jsonl");
+        _store = store ?? new DpapiSecureFileStore(new DpapiEncryptionService());
+    }
+
+    public bool Enqueue(NetworkEventItem item)
+    {
+        lock (_lock)
+        {
+            if (_store.CountLines(_path) >= MaxQueuedEvents) return false;
+            _store.AppendEncryptedLine(_path, JsonSerializer.SerializeToUtf8Bytes(item));
+            return true;
+        }
+    }
+
+    public List<NetworkEventItem> PeekBatch(int max)
+    {
+        lock (_lock)
+        {
+            var list = new List<NetworkEventItem>();
+            foreach (var line in _store.ReadDecryptedLines(_path, max))
+            {
+                try
+                {
+                    if (JsonSerializer.Deserialize<NetworkEventItem>(line) is { } e) list.Add(e);
+                }
+                catch (JsonException)
+                {
+                    // A corrupt line is dropped with the batch.
+                }
+            }
+            return list;
+        }
+    }
+
+    public void RemoveFlushed(int count)
+    {
+        lock (_lock) _store.RemoveLines(_path, count);
+    }
+
+    public int Count()
+    {
+        lock (_lock) return _store.CountLines(_path);
+    }
+}
+
+// The phishing module's URLhaus / PhishTank host sets, read-only. Nothing is
+// downloaded for network monitoring; the feeds are refreshed (and their
+// provenance / format checked) by the detect_phishing_url pipeline.
+public sealed class PhishingFeedNetworkLookup : INetworkThreatLookup
+{
+    private readonly PhishingThreatFeeds _feeds;
+
+    public PhishingFeedNetworkLookup(PhishingThreatFeeds feeds) => _feeds = feeds;
+
+    public string Status
+    {
+        get
+        {
+            var u = _feeds.Urlhaus;
+            if (!u.HasEverLoaded) return "not_loaded";
+            return u.IsStale(PhishingThreatFeeds.StaleAfter, DateTime.UtcNow) ? "stale" : "available";
+        }
+    }
+
+    public string? Match(string hostOrIp)
+    {
+        if (_feeds.Urlhaus.ContainsHost(hostOrIp)) return PhishingBlocklistFeed.SourceName;
+        if (_feeds.PhishTank.HasEverLoaded && _feeds.PhishTank.ContainsHost(hostOrIp)) return PhishTankFeed.SourceName;
+        return null;
+    }
+}

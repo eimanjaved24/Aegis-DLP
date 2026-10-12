@@ -564,6 +564,26 @@ Full documentation: [`docs/bluetooth-security.md`](docs/bluetooth-security.md).
 * Migration `0040_bluetooth_security.sql`; console: Policies (Bluetooth
   security) and the Bluetooth Devices page.
 
+### Network monitoring (`monitor_network`)
+
+Full documentation: [`docs/network-monitoring.md`](docs/network-monitoring.md).
+
+* Records TCP connections and UDP endpoints (IPv4 / IPv6) with their owning
+  process, from the Windows connection tables (IP Helper, polled; no
+  `netstat`) and, when the agent runs as LocalSystem, ETW connect / close
+  events and DNS-client lookups. Connection lifecycle (seen, state changes,
+  closed -- observed or inferred), listening ports, DNS name -> address.
+* Explainable rules with rule ids and evidence (blocked IP / CIDR, blocked
+  domain, threat-intel feed match, suspicious port, sensitive process, high
+  connection rate, repeated failures), a deterministic 0-100 risk score whose
+  factors add up, a 10-minute alert cooldown, and incidents for alerts.
+* **Monitoring and alerting only**: it never blocks traffic or changes the
+  firewall. **Metadata only**: no packets, payloads, byte counts, URLs or
+  HTTPS contents; process paths only when the policy allows.
+* Telemetry health per source (healthy / access denied / failed / ...).
+* Migration `0043_network_monitoring.sql`; console: Policies (Network
+  monitoring) and the Network Monitoring page.
+
 ### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 
 Full documentation: [`docs/print-security.md`](docs/print-security.md).

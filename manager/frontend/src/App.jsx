@@ -14,6 +14,7 @@ import BrowserActivityPage from './components/BrowserActivityPage';
 import PrintActivityPage from './components/PrintActivityPage';
 import UsbDevicesPage from './components/UsbDevicesPage';
 import BluetoothDevicesPage from './components/BluetoothDevicesPage';
+import NetworkMonitoringPage from './components/NetworkMonitoringPage';
 import IncidentsPage from './components/IncidentsPage';
 import AlertCenter from './components/AlertCenter';
 import DesktopNotifier from './components/DesktopNotifier';
@@ -80,6 +81,7 @@ function AppShell() {
     { id: 'print-activity', label: 'Print Activity' },
     { id: 'usb-devices', label: 'USB Devices' },
     { id: 'bluetooth-devices', label: 'Bluetooth Devices' },
+    { id: 'network', label: 'Network Monitoring' },
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
@@ -126,6 +128,7 @@ function AppShell() {
         {tab === 'print-activity' && <PrintActivityPage />}
         {tab === 'usb-devices' && <UsbDevicesPage />}
         {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
+        {tab === 'network' && <NetworkMonitoringPage />}
         {tab === 'incidents' && <IncidentsPage />}
         {tab === 'reports' && <ReportsPage />}
         {tab === 'notifications' && <NotificationsPage />}

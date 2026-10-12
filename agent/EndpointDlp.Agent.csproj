@@ -37,6 +37,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- ETW consumption for network monitoring (Services/NetworkEtwSource.cs):
+         Microsoft-Windows-Kernel-Network (TCP connect / established / closed)
+         and Microsoft-Windows-DNS-Client (query completed, 3008). Microsoft's
+         TraceEvent library (PerfView). A real-time ETW session needs
+         Administrator / LocalSystem or Performance Log Users membership;
+         without it the agent reports the source as access_denied. -->
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.13" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
@@ -56,21 +63,6 @@
          to nuget.org (see the static verification report), confirm this
          is still current stable before your first real build. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
-    <!-- Consumes the built-in Microsoft-Windows-DNS-Client ETW provider in
-         Services/DnsQueryMonitor.cs. NOTE: DnsQueryMonitor is RETIRED (see
-         that file's header),BrowserUploadDetector no longer uses it,
-         replaced by Services/BrowserAddressBarReader.cs. Kept here only
-         because DnsQueryMonitor.cs itself is kept as historical/reference
-         code and still needs to compile; safe to remove both together if
-         that historical code is ever deleted.
-         This is the standard Microsoft-maintained ETW consumption library
-         (also known as "PerfView's TraceEvent library"), not a
-         third-party wrapper. VERSION NOT VERIFIED: this sandbox has no
-         access to nuget.org, so this couldn't be restored or built here,
-         confirm this is still the latest stable 3.x version before your
-         first real build, and bump it if not (breaking API changes across
-         3.x are rare, but check the release notes). -->
-    
   </ItemGroup>
 
   <ItemGroup>

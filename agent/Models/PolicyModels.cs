@@ -40,7 +40,38 @@ public record PolicyItem(
     [property: JsonPropertyName("bluetooth_config")] BluetoothConfig? BluetoothConfig = null,
     // Only for type="monitor_browser_uploads" (migration 0041). See
     // BrowserUploadSettings.From for every default.
-    [property: JsonPropertyName("browser_upload_config")] BrowserUploadConfig? BrowserUploadConfig = null);
+    [property: JsonPropertyName("browser_upload_config")] BrowserUploadConfig? BrowserUploadConfig = null,
+    // Only for type="monitor_network" (migration 0043). See NetworkSettings.From.
+    [property: JsonPropertyName("network_config")] NetworkConfig? NetworkConfig = null);
+
+// Network monitoring settings (all optional; see NetworkSettings.From).
+// Monitoring and alerting only -- nothing here blocks traffic.
+public record NetworkConfig(
+    [property: JsonPropertyName("poll_interval_seconds")] int? PollIntervalSeconds = null,
+    // tcp, udp (default both)
+    [property: JsonPropertyName("protocols")] List<string>? Protocols = null,
+    [property: JsonPropertyName("include_loopback")] bool? IncludeLoopback = null,
+    [property: JsonPropertyName("include_listeners")] bool? IncludeListeners = null,
+    // ETW: TCP connect / close events and DNS-client queries (need LocalSystem / admin)
+    [property: JsonPropertyName("etw_connections")] bool? EtwConnections = null,
+    [property: JsonPropertyName("dns_monitoring")] bool? DnsMonitoring = null,
+    [property: JsonPropertyName("process_paths")] bool? ProcessPaths = null,
+    // IPs or CIDRs; host names (suffix match on a dot boundary)
+    [property: JsonPropertyName("blocked_ips")] List<string>? BlockedIps = null,
+    [property: JsonPropertyName("allowed_ips")] List<string>? AllowedIps = null,
+    [property: JsonPropertyName("blocked_domains")] List<string>? BlockedDomains = null,
+    [property: JsonPropertyName("allowed_domains")] List<string>? AllowedDomains = null,
+    [property: JsonPropertyName("suspicious_ports")] List<int>? SuspiciousPorts = null,
+    // Process names (e.g. "powershell.exe") whose outbound public connections alert.
+    [property: JsonPropertyName("sensitive_processes")] List<string>? SensitiveProcesses = null,
+    // Process names never collected (privacy exclusion).
+    [property: JsonPropertyName("excluded_processes")] List<string>? ExcludedProcesses = null,
+    [property: JsonPropertyName("threat_intel")] bool? ThreatIntel = null,
+    [property: JsonPropertyName("max_new_connections_per_minute")] int? MaxNewConnectionsPerMinute = null,
+    [property: JsonPropertyName("failed_attempts_threshold")] int? FailedAttemptsThreshold = null,
+    [property: JsonPropertyName("event_rate_limit_per_minute")] int? EventRateLimitPerMinute = null,
+    [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
+    [property: JsonPropertyName("retention_days")] int? RetentionDays = null);
 
 // Browser upload security settings (all optional; see BrowserUploadSettings.From).
 // Phase 1 never blocks an upload: "block" is recorded as the policy's

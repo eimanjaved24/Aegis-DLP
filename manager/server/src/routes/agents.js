@@ -8,6 +8,7 @@ const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require(
 const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
+const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
   validateExtensionStatus,
@@ -307,6 +308,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_browser_uploads (migration 0041); null =
       // every browser upload setting at its default.
       browser_upload_config: p.browser_upload_config ?? null,
+      // Only meaningful for monitor_network (migration 0043); null = every
+      // network monitoring setting at its default.
+      network_config: p.network_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -907,6 +911,62 @@ router.post('/bluetooth-events', async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
   return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/network-events -- network monitoring events (migration
+// 0043): connection / DNS metadata, ingested once per event_id; the
+// network_connections latest-state table and incidents are kept by
+// triggers. Unknown fields (payloads, byte counts, URLs), a UDP "peer",
+// a block decision and risk factors that don't add up are refused.
+const MAX_NETWORK_EVENTS_PER_BATCH = 1000;
+router.post('/network-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_NETWORK_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_NETWORK_EVENTS_PER_BATCH} per batch` });
+  }
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateNetworkEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  // Oldest first, so the connection-state trigger sees events in order.
+  const rows = events.map((item) => toNetworkRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.observed_at) - Date.parse(b.observed_at));
+  const { error } = await supabase.from('network_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[network-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/network-health -- the network collector's telemetry
+// health (latest per endpoint): which sources work, which don't and why.
+router.post('/network-health', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const validationError = validateNetworkHealth(req.body);
+  if (validationError) {
+    return res.status(400).json({ error: validationError });
+  }
+  const { error } = await supabase.from('network_health').upsert(toNetworkHealthRow(endpoint.id, req.body), { onConflict: 'endpoint_id' });
+  if (error) {
+    console.error('[network-health] upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true });
 });
 
 // POST /api/agents/browser-upload-events -- browser file-selection events.

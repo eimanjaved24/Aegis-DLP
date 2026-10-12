@@ -262,6 +262,16 @@ public class PolicyWorker : BackgroundService
                 "Other browsers and upload paths are not covered.");
         }
 
+        // Network monitoring (Phase 1): NetworkMonitor reads the cached policy
+        // itself; this only reports what applies. Monitoring and alerting
+        // only -- no firewall change, no blocking.
+        var net = NetworkPolicySnapshot.FromPolicies(policy.Policies);
+        _logger.LogInformation(
+            "[POLICY] monitor_network = {Active} (poll {Interval}s, tcp {Tcp}, udp {Udp}, ETW connections {Etw}, DNS {Dns}, " +
+            "{Blocked} blocked / {Allowed} allowed IP rule(s), {BlockedDomains} blocked domain(s)); alerting only.",
+            net.Active, net.Settings.PollIntervalSeconds, net.Settings.Tcp, net.Settings.Udp, net.Settings.EtwConnections, net.Settings.DnsMonitoring,
+            net.Settings.BlockedIps.Count, net.Settings.AllowedIps.Count, net.Settings.BlockedDomains.Count);
+
         var fileCopyItem = policy.Policies.Find(p => p.Type == "block_file_copy");
         var shouldBlockFileCopy = fileCopyItem?.Enabled ?? false;
         var hasExtensions = fileCopyItem?.Extensions is { Count: > 0 };
@@ -376,7 +386,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != ClipboardPolicySnapshot.MonitorClipboardType
                 && item.Type != ClipboardPolicySnapshot.BlockSensitiveClipboardType
                 && item.Type != ScreenTextPolicyState.DetectScreenTextType
-                && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads)
+                && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads
+                && item.Type != NetworkPolicyTypes.MonitorNetwork)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

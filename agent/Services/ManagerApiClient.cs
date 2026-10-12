@@ -131,6 +131,24 @@ public async Task<PrintEventBatchResponse> UploadPrintEventsAsync(string apiToke
         return result ?? throw new InvalidOperationException("Manager returned an empty bluetooth-events response.");
     }
 
+    public async Task<NetworkEventBatchResponse> UploadNetworkEventsAsync(string apiToken, NetworkEventBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/network-events") { Content = JsonContent.Create(request) };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<NetworkEventBatchResponse>(cancellationToken: ct)
+            ?? throw new InvalidOperationException("Manager returned an empty network-events response.");
+    }
+
+    public async Task UploadNetworkHealthAsync(string apiToken, NetworkHealthReport report, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/network-health") { Content = JsonContent.Create(report) };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task UploadBrowserExtensionStatusAsync(string apiToken, BrowserExtensionStatusRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/browser-extension-status")

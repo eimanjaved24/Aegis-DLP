@@ -10,6 +10,7 @@ const { validatePrintConfig } = require('../lib/printSecurity');
 const { validateUsbConfig } = require('../lib/usbSecurity');
 const { validateBluetoothConfig } = require('../lib/bluetoothSecurity');
 const { validateBrowserUploadConfig } = require('../lib/browserUploadSecurity');
+const { validateNetworkConfig } = require('../lib/networkMonitoring');
 
 const router = express.Router();
 
@@ -36,12 +37,16 @@ const VALID_TYPES = new Set([
   // warn-only policy evaluation, carrying browser_upload_config. Never
   // blocks an upload; block_file_copy keeps its own meaning.
   'monitor_browser_uploads',
+  // Migration 0043. Network monitoring, Phase 1: connection / DNS metadata
+  // and alerting, carrying network_config. Never blocks traffic.
+  'monitor_network',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
 const USB_TYPES = new Set(['monitor_usb_devices', 'block_usb_devices']);
 const BLUETOOTH_TYPES = new Set(['monitor_bluetooth_devices', 'block_bluetooth_devices']);
 const BROWSER_UPLOAD_TYPES = new Set(['monitor_browser_uploads']);
+const NETWORK_TYPES = new Set(['monitor_network']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -269,6 +274,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     usb_config: usbConfig,
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
+    network_config: networkConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -409,6 +415,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // network_config: optional, only for monitor_network.
+  if (networkConfig !== undefined && networkConfig !== null) {
+    if (type !== undefined && !NETWORK_TYPES.has(type)) {
+      return 'network_config can only be set on a monitor_network policy';
+    }
+    const result = validateNetworkConfig(networkConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -463,6 +480,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     usb_config: usbConfig,
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
+    network_config: networkConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -489,6 +507,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(BLUETOOTH_TYPES.has(type) ? { bluetooth_config: validateBluetoothConfig(bluetoothConfig, type).value } : {}),
       // And the browser upload type (0041).
       ...(BROWSER_UPLOAD_TYPES.has(type) ? { browser_upload_config: validateBrowserUploadConfig(browserUploadConfig).value } : {}),
+      // And the network type (0043).
+      ...(NETWORK_TYPES.has(type) ? { network_config: validateNetworkConfig(networkConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -543,6 +563,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     usb_config: usbConfig,
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
+    network_config: networkConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -574,6 +595,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (BROWSER_UPLOAD_TYPES.has(type)) {
       update.browser_upload_config = validateBrowserUploadConfig(browserUploadConfig).value;
     }
+    if (NETWORK_TYPES.has(type)) {
+      update.network_config = validateNetworkConfig(networkConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -599,6 +623,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (browserUploadConfig !== undefined) {
       update.browser_upload_config = validateBrowserUploadConfig(browserUploadConfig).value;
     }
+    if (networkConfig !== undefined) {
+      update.network_config = validateNetworkConfig(networkConfig).value;
+    }
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
@@ -620,6 +647,13 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // And the browser upload type's browser_upload_config.
   if (type !== undefined && !BROWSER_UPLOAD_TYPES.has(type) && before && BROWSER_UPLOAD_TYPES.has(before.type)) {
     update.browser_upload_config = null;
+  }
+  // And the network type's network_config.
+  if (type !== undefined && !NETWORK_TYPES.has(type) && before && NETWORK_TYPES.has(before.type)) {
+    update.network_config = null;
+  }
+  if (type === undefined && networkConfig !== undefined && networkConfig !== null && before && !NETWORK_TYPES.has(before.type)) {
+    return res.status(400).json({ error: 'network_config can only be set on a monitor_network policy' });
   }
   if (type === undefined && browserUploadConfig !== undefined && browserUploadConfig !== null && before && !BROWSER_UPLOAD_TYPES.has(before.type)) {
     return res.status(400).json({ error: 'browser_upload_config can only be set on a monitor_browser_uploads policy' });

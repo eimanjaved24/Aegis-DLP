@@ -414,6 +414,23 @@ export function fetchUsbDeviceEvents(filters = {}) {
   return usbQuery('/api/usb-device-events', filters);
 }
 
+// Network monitoring (migration 0043).
+export function fetchNetworkEvents(filters = {}) {
+  return usbQuery('/api/network-events', filters);
+}
+
+export function fetchNetworkConnections(filters = {}) {
+  return usbQuery('/api/network-connections', filters);
+}
+
+export function fetchNetworkHealth() {
+  return request('/api/network-health');
+}
+
+export function fetchNetworkSummary() {
+  return request('/api/network-summary');
+}
+
 // Bluetooth device inventory and events (migration 0040).
 export function fetchBluetoothDevices(filters = {}) {
   return usbQuery('/api/bluetooth-devices', filters);

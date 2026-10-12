@@ -12,6 +12,8 @@ import { buildUsbConfig, usbBlockingWarnings, usbFormState } from '../lib/usbCon
 import BluetoothSecuritySettings from './BluetoothSecuritySettings';
 import { bluetoothFormState, bluetoothImpactWarnings, buildBluetoothConfig } from '../lib/bluetoothConfig';
 import BrowserUploadSecuritySettings from './BrowserUploadSecuritySettings';
+import NetworkSecuritySettings from './NetworkSecuritySettings';
+import { buildNetworkConfig, networkFormState } from '../lib/networkConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 
 const POLICY_TYPES = [
@@ -22,6 +24,7 @@ const POLICY_TYPES = [
   { value: 'block_bluetooth_devices', label: 'Bluetooth security: remediate devices after pairing (not pre-pairing; input devices protected)' },
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'monitor_browser_uploads', label: 'Browser upload security: analyze uploads; blocks only with browser-extension enforcement' },
+  { value: 'monitor_network', label: 'Network monitoring: connections, DNS, alerts (metadata only; never blocks traffic)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
   { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
@@ -156,6 +159,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Browser upload security settings (migration 0041).
   const [buState, setBuState] = useState(() => browserUploadFormState(policy?.browser_upload_config));
   const isBrowserUploadType = type === 'monitor_browser_uploads';
+
+  // Network monitoring settings (migration 0043).
+  const [netState, setNetState] = useState(() => networkFormState(policy?.network_config));
+  const isNetworkType = type === 'monitor_network';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -420,6 +427,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       }
     }
 
+    let networkConfig = null;
+    if (isNetworkType) {
+      const built = buildNetworkConfig(netState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      networkConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -438,6 +455,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       usb_config: usbConfig,
       bluetooth_config: bluetoothConfig,
       browser_upload_config: browserUploadConfig,
+      network_config: networkConfig,
     };
 
     try {
@@ -539,6 +557,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isUsbType && <UsbSecuritySettings type={type} state={usbState} onChange={setUsbState} />}
 
         {isBluetoothType && <BluetoothSecuritySettings type={type} state={btState} onChange={setBtState} />}
+
+        {isNetworkType && <NetworkSecuritySettings state={netState} onChange={setNetState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />
