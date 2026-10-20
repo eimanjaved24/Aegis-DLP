@@ -30,7 +30,7 @@ type and auth middleware are reused unchanged; there is no second event model.
 | Statistic | For every measured behaviour: mean and **sample** standard deviation (n−1) of its **daily count**, plus max, 95th percentile, event total, active days, and its share of its group. |
 | Missing days | Counted as **0**. Every local day from the user's first valid event in the window to the window end is an observation, so a mean is never an average of active days only. |
 | New users | Measured from their first valid event, not from the window start: a user who appeared 8 days ago has 8 observations, not 30 with 22 zeros. |
-| Sufficiency | `ready` needs **all** of: ≥ `min_events` (50), ≥ `min_observed_days` (7, days from first event to window end), ≥ `min_active_days` (5). Otherwise `insufficient_data` with every failed rule in `status_reason`. A minimum longer than the window is clamped to it. |
+| Sufficiency | `ready` needs **all** of: ≥ `min_events` (50), ≥ `min_observed_days` (10 since Round 3, was 7; days from first event to window end), ≥ `min_active_days` (5). Otherwise `insufficient_data` with every failed rule in `status_reason`. A minimum longer than the window is clamped to it. |
 | Insufficient data | A header row is stored (so "no baseline" ≠ "not enough data") with **no statistics**. They are re-checked sooner (`retry_hours`, 6). Statistics are never estimated from thin data. |
 | Inactive users | Known to UEBA but no usable event in the window → `inactive`, no statistics. Active only today (nothing complete yet) → `insufficient_data / no_complete_day_yet`. |
 | Never-seen users | Not found (404). Nothing is persisted, so arbitrary ids cannot create rows. |

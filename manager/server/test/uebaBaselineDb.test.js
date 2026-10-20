@@ -53,8 +53,10 @@ after(async () => { await db.close(); });
 beforeEach(reset);
 
 describe('migration 0037', () => {
-  test('is the last migration and applies on top of the existing schema', () => {
-    assert.equal(migrationFiles().at(-1), '0037_ueba_baselines.sql');
+  test('applies on top of the existing schema (0043 builds on it next)', () => {
+    const files = migrationFiles();
+    assert.ok(files.includes('0037_ueba_baselines.sql'));
+    assert.ok(files.indexOf('0037_ueba_baselines.sql') > files.indexOf('0036_ueba_foundation.sql'));
   });
 
   test('creates both tables, their indexes and the functions', async () => {
@@ -115,7 +117,7 @@ describe('user baseline', () => {
     assert.equal(new Date(b.next_refresh_at).toISOString(), '2026-10-07T12:00:00.000Z');
     assert.equal(new Date(b.first_event_at).toISOString().slice(0, 10), '2026-09-20');
     assert.equal(new Date(b.last_event_at).toISOString().slice(0, 10), '2026-09-29');
-    assert.deepEqual(b.thresholds, { min_events: 50, min_active_days: 5, min_observed_days: 7, top_n: 20 });
+    assert.deepEqual(b.thresholds, { min_events: 50, min_active_days: 5, min_observed_days: 10, top_n: 20 });
     assert.equal(await count('select count(*) n from public.ueba_user_baselines'), 1);
   });
 
@@ -178,14 +180,14 @@ describe('user baseline', () => {
   });
 
   test('newly created user: measured from their first day, not diluted by earlier days', async () => {
-    // first event 8 days before the window ends; 10 events/day
-    await addDays(db, ALICE, daysBetween('2026-09-28', '2026-10-05'), [{ count: 10, category: 'file_access', loc: 'desktop', ext: 'docx' }]);
+    // first event 10 days before the window ends; 10 events/day
+    await addDays(db, ALICE, daysBetween('2026-09-26', '2026-10-05'), [{ count: 10, category: 'file_access', loc: 'desktop', ext: 'docx' }]);
     const b = await svc.createBaseline(ALICE, o());
     assert.equal(b.status, 'ready');
-    assert.equal(b.observed_days, 8);
+    assert.equal(b.observed_days, 10);
     near(stat(b, 'overall_activity', 'total').baseline_mean, 10);
     near(stat(b, 'overall_activity', 'total').baseline_standard_deviation, 0);
-    assert.equal(stat(b, 'overall_activity', 'total').sample_count, 8);
+    assert.equal(stat(b, 'overall_activity', 'total').sample_count, 10);
   });
 
   test('missing or blank user ids are rejected before any query', async () => {

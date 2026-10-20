@@ -23,7 +23,7 @@ describe('decideStatus', () => {
     const d = rules.decideStatus(facts(), cfg);
     assert.equal(d.status, 'ready');
     assert.equal(d.reason, null);
-    assert.deepEqual(d.thresholds, { min_events: 50, min_active_days: 5, min_observed_days: 7, top_n: 20 });
+    assert.deepEqual(d.thresholds, { min_events: 50, min_active_days: 5, min_observed_days: 10, top_n: 20 });
   });
 
   test('a user never seen in the event stream has no status (not found)', () => {
@@ -38,7 +38,7 @@ describe('decideStatus', () => {
   });
 
   test('exactly the minimum is sufficient (boundaries are inclusive)', () => {
-    assert.equal(rules.decideStatus(facts({ event_count: 50, observed_days: 7, active_days: 5 }), cfg).status, 'ready');
+    assert.equal(rules.decideStatus(facts({ event_count: 50, observed_days: 10, active_days: 5 }), cfg).status, 'ready');
   });
 
   test('observation period too short -> insufficient_data', () => {

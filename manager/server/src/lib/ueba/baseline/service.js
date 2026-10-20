@@ -14,6 +14,7 @@
 
 const { loadConfig, LIMITS, isValidTzShape, RULES_VERSION } = require('./config');
 const rules = require('./rules');
+const specialized = require('./specialized');
 const baselineRepo = require('./repository');
 const { canonicalUserIdForQuery } = require('../identity');
 const { UebaInputError } = require('../repository');
@@ -28,7 +29,7 @@ class BaselineCooldownError extends Error {
   }
 }
 
-const ACTIVITY_TYPES = Object.freeze(['overall_activity', 'application_usage', 'file_access']);
+const ACTIVITY_TYPES = Object.freeze([...specialized.CORE_ACTIVITY_TYPES, ...specialized.SPECIALIZED_ACTIVITY_TYPES]);
 
 function canonicalUser(userId) {
   const uid = canonicalUserIdForQuery(userId);
@@ -89,6 +90,17 @@ async function build(mode, userId, options = {}) {
     throw new BaselineNotFoundError('no events have been recorded for this user');
   }
 
+  // Round 3: the specialized modules, from the same window. Computed after the
+  // not-found check (so unknown users still persist nothing) and stored in the
+  // SAME atomic call as the core baseline: a failure here leaves the previous
+  // baseline untouched and the scheduler simply retries.
+  const spec = await baselineRepo.aggregateSpecialized({
+    userId: uid, to: now, windowDays, tz, minLiveHours: config.minLiveHours,
+  }, client);
+  const modules = specialized.decideModules(spec.modules, config, windowDays);
+  const coreStats = decision.status === rules.STATUS.READY ? facts.stats : [];
+  const stats = specialized.entitledStats(decision.status, [...coreStats, ...(spec.stats || [])], modules);
+
   await baselineRepo.store(mode, {
     userId: uid,
     status: decision.status,
@@ -107,7 +119,8 @@ async function build(mode, userId, options = {}) {
     rulesVersion: RULES_VERSION,
     nextRefreshAt: rules.nextRefreshAt(decision.status, now, config),
     calculatedAt: now,
-    stats: decision.status === rules.STATUS.READY ? facts.stats : [],
+    stats,
+    modules,
   }, client);
 
   // Ids and outcome only -- never the user's identity or any behaviour.
@@ -118,9 +131,10 @@ async function build(mode, userId, options = {}) {
 // API shape: the stored header plus compact per-behaviour statistics.
 function toApi(baseline) {
   if (!baseline) return null;
-  const { stats, ...header } = baseline;
+  const { stats, modules, ...header } = baseline;
   return {
     ...header,
+    modules: modules || [],
     statistics: (stats || []).map((s) => ({
       activity_type: s.activity_type,
       metric_key: s.metric_key,
@@ -129,7 +143,7 @@ function toApi(baseline) {
       sample_count: s.sample_count,
       event_count: s.event_count,
       active_days: s.active_days,
-      max_daily: s.max_daily,
+      max_daily: Number(s.max_daily),
       p95_daily: Number(s.p95_daily),
       share: s.share === null || s.share === undefined ? null : Number(s.share),
     })),
@@ -163,6 +177,10 @@ async function getStatisticalInputs(userId, filter = {}, options = {}) {
     status: baseline.status,
     status_reason: baseline.status_reason,
     calculated_at: baseline.calculated_at,
+    modules: (baseline.modules || []).map((m) => ({
+      module: m.module, activity_type: m.activity_type, status: m.status,
+      status_reason: m.status_reason, telemetry_status: m.telemetry_status,
+    })),
     statistics: rules.toStatisticalInputs(baseline),
   };
 }

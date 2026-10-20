@@ -3,6 +3,7 @@ const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { recordHeartbeat: recordUebaLiveness } = require('../lib/ueba/liveness');
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 const {
@@ -161,7 +162,8 @@ router.post('/register', registerLimiter, async (req, res) => {
   });
 });
 
-// POST /api/agents/heartbeat -- UNCHANGED from main.
+// POST /api/agents/heartbeat -- unchanged from main except the best-effort UEBA
+// liveness ledger write below (migration 0043).
 router.post('/heartbeat', async (req, res) => {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -239,6 +241,10 @@ router.post('/heartbeat', async (req, res) => {
       console.error('[heartbeat] health upsert failed:', healthError.message);
     }
   }
+
+  // Evidence the agent was running (one row per endpoint per hour). Not awaited:
+  // it can never delay or fail a heartbeat, and it swallows its own errors.
+  void recordUebaLiveness(secret.endpoint_id);
 
   return res.status(200).json({ ok: true, heartbeat_interval_seconds: HEARTBEAT_INTERVAL_SECONDS });
 });

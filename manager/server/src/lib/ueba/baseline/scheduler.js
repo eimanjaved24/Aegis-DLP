@@ -4,7 +4,7 @@
 // Server-side only and bounded: at most `batch` users per tick, one at a
 // time, each through the same service the API uses. The endpoint agent is not
 // involved. Opt-in (UEBA_BASELINE_REFRESH_ENABLED=true) so a deployment
-// without migration 0037 is unaffected.
+// without migrations 0037/0043 is unaffected.
 //
 //   UEBA_BASELINE_REFRESH_ENABLED=true
 //   UEBA_BASELINE_REFRESH_INTERVAL_SECONDS  default 3600
@@ -12,7 +12,8 @@
 
 const baselineRepo = require('./repository');
 const service = require('./service');
-const { loadConfig } = require('./config');
+const { loadConfig, RULES_VERSION } = require('./config');
+const { pruneLiveness } = require('../liveness');
 
 // One pass. Never throws. -> { considered, ready, insufficient_data, inactive, failed }
 async function refreshDueBaselines(options = {}) {
@@ -22,7 +23,7 @@ async function refreshDueBaselines(options = {}) {
   };
   let list;
   try {
-    list = await baselineRepo.candidates({ limit: options.batch || 25, now: options.now }, options.client);
+    list = await baselineRepo.candidates({ limit: options.batch || 25, now: options.now, rulesVersion: RULES_VERSION }, options.client);
   } catch (err) {
     console.error('[ueba-baseline] candidate lookup failed:', err.message);
     summary.failed += 1;
@@ -55,7 +56,7 @@ async function refreshDueBaselines(options = {}) {
 
 function startUebaBaselineRefresh() {
   if (process.env.UEBA_BASELINE_REFRESH_ENABLED !== 'true') {
-    console.log('[ueba-baseline] refresh disabled (set UEBA_BASELINE_REFRESH_ENABLED=true after applying migration 0037)');
+    console.log('[ueba-baseline] refresh disabled (set UEBA_BASELINE_REFRESH_ENABLED=true after applying migrations 0037/0043)');
     return null;
   }
   const intervalMs = Math.max(60, Number(process.env.UEBA_BASELINE_REFRESH_INTERVAL_SECONDS || 3600)) * 1000;
@@ -64,7 +65,11 @@ function startUebaBaselineRefresh() {
   const tick = async () => {
     if (running) return; // never overlap runs
     running = true;
-    try { await refreshDueBaselines({ batch }); } finally { running = false; }
+    try {
+      await refreshDueBaselines({ batch });
+      // Keep the heartbeat ledger bounded (best-effort, never throws).
+      await pruneLiveness({ retentionDays: loadConfig().livenessRetentionDays });
+    } finally { running = false; }
   };
   const first = setTimeout(tick, 30 * 1000); // let the event sync run first
   first.unref?.();

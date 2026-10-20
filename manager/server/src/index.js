@@ -23,6 +23,7 @@ const notificationSettingsRouter = require('./routes/notificationSettings');
 const auditLogsRouter = require('./routes/auditLogs');
 const uebaRouter = require('./routes/ueba');
 const uebaBaselinesRouter = require('./routes/uebaBaselines');
+const uebaWorkingHoursRouter = require('./routes/uebaWorkingHours');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startUebaSync } = require('./lib/ueba/sync');
@@ -70,6 +71,7 @@ app.use('/api', notificationSettingsRouter);
 app.use('/api', auditLogsRouter);
 app.use('/api', uebaRouter);
 app.use('/api', uebaBaselinesRouter);
+app.use('/api', uebaWorkingHoursRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

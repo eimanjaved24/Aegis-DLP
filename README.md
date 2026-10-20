@@ -2853,8 +2853,9 @@ are in `docs/ueba-foundation.md`.
 Round 2 builds, per user, a statistical description of **normal** behaviour
 from the Round 1 event stream: overall activity, application usage and file
 access. It does **not** score, flag or alert on anything -- there is no z-score,
-anomaly detection, risk score or escalation yet, and the clipboard-frequency,
-customer-profile, after-hours and daily-activity baselines are not built.
+anomaly detection, risk score or escalation yet. (The clipboard-frequency,
+customer-profile, after-hours and daily-activity baselines arrived in Round 3 --
+see section 17.)
 
 Full reference (rules, schema, API, the contract for the anomaly engine, known
 limitations): `docs/ueba-baselines.md`. Test and verification record:
@@ -2881,7 +2882,9 @@ data is stored as `insufficient_data` or `inactive` with **no statistics**.
    ueba_user_baselines;`
 
 Defaults are deliberately conservative: a baseline is `ready` only with at
-least 50 events, 7 observed days and 5 active days in the window (30 days).
+least 50 events, 10 observed days (7 before Round 3; now matches the
+statistical engine's minimum sample count) and 5 active days in the window
+(30 days).
 All of this is configurable (`UEBA_BASELINE_*` in `.env.example`); the
 thresholds in force are stored on each baseline (`thresholds`). Environment
 changes need a manager restart.
@@ -3004,3 +3007,75 @@ Also explicitly out of scope for UEBA-Lite Round 1: user baselines (activity,
 application, file, clipboard, customer-profile, after-hours, daily),
 statistical deviation and z-scores, anomaly and persistent-anomaly detection,
 user risk scores, behavioural alerts and risk escalation -- all later rounds.
+
+## 17. UEBA specialized baselines (Round 3)
+
+Round 3 extends the Round 2 engine (no parallel engine, same scheduler, same
+`ueba_baseline_stats` table and statistics contract) with four specialized
+baselines per user: **clipboard frequency, customer-profile access, after-hours
+and daily activity**. Like Round 2 it only *describes* historical behaviour --
+no z-scores, anomaly detection, risk scores or alerts.
+
+Full reference (rules, schema, API, contract, limits):
+`docs/ueba-specialized-baselines.md`.
+
+### The one rule to remember
+
+**A missing day is not a zero day.** A day counts toward a specialized baseline
+only if it was *observed*: the user had a relevant event, or there is evidence
+monitoring was running (agent heartbeats; for clipboard also an effective
+clipboard policy; for profile access a live upstream feed). Other days are
+**gaps**: left out of the mean and standard deviation and reported
+(`gap_days`, `telemetry_status`). "Telemetry unavailable" and "verified zero
+activity" are different states.
+
+### What each module needs
+
+| Module | `activity_type` | Ready when | Honest limits |
+|---|---|---|---|
+| clipboard_frequency | `clipboard_activity` | >= 10 observed days | Aegis records only *sensitive* clipboard findings while the clipboard policy is on, so this is sensitive-clipboard frequency. Counts only, never content. |
+| customer_profile_access | `customer_profile_access` | upstream feed present and >= 10 observed days | **Aegis has no profile-access telemetry.** Reports `unavailable` / `no_source` until an upstream module calls `ingestCustomerProfileAccess` (contract in the docs). Identifiers are stored only as keyed hashes. |
+| after_hours | `after_hours_activity` | working hours configured, >= 50 scheduled events, >= 10 observed days | **No default schedule**: `unconfigured` until set. Describes `established_pattern` (>= 5 days and >= 30% of days), never anomalies. |
+| daily_activity | `daily_activity` | 50 events, 10 observed days, 5 active days | Quiet days are verified zeros only with heartbeat evidence; otherwise gaps (`data_quality: active_days_only`). |
+
+### Turning it on
+
+1. Apply `0043_ueba_specialized_baselines.sql` (after `0037`). It adds the
+   heartbeat liveness ledger, working-hours table and module status table.
+2. Rebuild baselines: `POST /api/ueba/baselines/<user>/recalculate`, or enable
+   the background refresh (rules version 2 makes existing baselines due
+   immediately). Each baseline response now lists its `modules`.
+3. **Configure working hours** (admin, MFA) or after-hours stays `unconfigured`:
+   `PUT /api/ueba/working-hours/org` with
+   `{"tz":"Asia/Karachi","workdays":[1,2,3,4,5],"start":"09:00","end":"18:00"}`.
+   Per-user and per-endpoint schedules override it
+   (`/api/ueba/working-hours/users/<user>`, `.../endpoints/<id>`). Changes are
+   audit-logged and apply at the next recalculation.
+4. Let agents run. Heartbeats now write one row per endpoint per hour to
+   `ueba_endpoint_liveness`; quiet days only become verified zeros from that
+   point on (nothing is back-filled).
+
+### Configuration added
+
+`UEBA_BASELINE_MIN_LIVE_HOURS` (4), `UEBA_BASELINE_AFTER_HOURS_PATTERN_SHARE`
+(0.3), `UEBA_BASELINE_AFTER_HOURS_PATTERN_MIN_DAYS` (5),
+`UEBA_LIVENESS_RETENTION_DAYS` (100), and `UEBA_PROFILE_HASH_KEY` (required,
+>= 16 characters, only if a profile-access feed is ever wired in).
+`UEBA_BASELINE_MIN_OBSERVED_DAYS` now defaults to 10.
+
+### Contract for the statistical / anomaly engine
+
+`GET /api/ueba/baselines/<user>/statistics` returns the Round 2 rows plus a
+`data_quality { module, module_status, telemetry_status, observed_days,
+gap_days }` block on specialized rows. For those rows `sample_count` is the
+number of *observed* days. Only score a metric whose module is `ready`; treat
+`partial` telemetry as lower confidence.
+
+### Verification record
+
+571/571 tests pass (488 from Rounds 1-2 plus 83 new: DST, boundary times,
+time zones, overnight shifts, gap-vs-zero rules, atomic rollback, idempotency,
+privacy, API authorization). Verified live on a real Supabase: modules appear on
+recalculate, profile access reports `no_source`, after-hours is `unconfigured`
+until working hours are set and `ready` afterwards, and the working-hours change
+is recorded in `audit_logs`.

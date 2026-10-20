@@ -96,30 +96,54 @@ function nextRefreshAt(status, now, config) {
 //                                 (null when only one day was observed)
 //   sample_count                  number of daily observations behind mean/stddev
 //   observation_window            { start, end, days, tz } the statistics describe
+const CORE_TYPES = new Set(['overall_activity', 'application_usage', 'file_access']);
+
 function toStatisticalInputs(baseline) {
-  if (!baseline || baseline.status !== STATUS.READY) return [];
+  if (!baseline) return [];
   const observation_window = {
     start: baseline.observation_start,
     end: baseline.observation_end,
     days: baseline.window_days,
     tz: baseline.tz,
   };
-  return (baseline.stats || []).map((s) => ({
-    user_id: baseline.user_id,
-    activity_type: s.activity_type,
-    metric_key: s.metric_key,
-    baseline_mean: Number(s.baseline_mean),
-    baseline_standard_deviation: s.baseline_stddev === null || s.baseline_stddev === undefined ? null : Number(s.baseline_stddev),
-    sample_count: s.sample_count,
-    observation_window,
-    supporting: {
-      event_count: s.event_count,
-      active_days: s.active_days,
-      max_daily: s.max_daily,
-      p95_daily: Number(s.p95_daily),
-      share: s.share === null || s.share === undefined ? null : Number(s.share),
-    },
-  }));
+  const modules = new Map((baseline.modules || []).map((m) => [m.activity_type, m]));
+  const rows = [];
+  for (const s of baseline.stats || []) {
+    const isCore = CORE_TYPES.has(s.activity_type);
+    const mod = modules.get(s.activity_type);
+    // Core rows need a ready core baseline; specialized rows need their own
+    // module to be ready (a module may be ready while the core baseline is not).
+    if (isCore ? baseline.status !== STATUS.READY : !mod || mod.status !== 'ready') continue;
+    const row = {
+      user_id: baseline.user_id,
+      activity_type: s.activity_type,
+      metric_key: s.metric_key,
+      baseline_mean: Number(s.baseline_mean),
+      baseline_standard_deviation: s.baseline_stddev === null || s.baseline_stddev === undefined ? null : Number(s.baseline_stddev),
+      sample_count: s.sample_count,
+      observation_window,
+      supporting: {
+        event_count: s.event_count,
+        active_days: s.active_days,
+        max_daily: Number(s.max_daily),
+        p95_daily: Number(s.p95_daily),
+        share: s.share === null || s.share === undefined ? null : Number(s.share),
+      },
+    };
+    if (mod) {
+      // For specialized rows sample_count = OBSERVED days (verified or active);
+      // gap days were left out rather than counted as zero.
+      row.data_quality = {
+        module: mod.module,
+        module_status: mod.status,
+        telemetry_status: mod.telemetry_status,
+        observed_days: mod.observed_days,
+        gap_days: mod.gap_days,
+      };
+    }
+    rows.push(row);
+  }
+  return rows;
 }
 
 module.exports = {
