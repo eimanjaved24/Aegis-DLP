@@ -1,5 +1,6 @@
 // Public surface of the UEBA-Lite layers built so far: the statistical
-// foundation (Round 1) and anomaly detection + storage primitives (Round 2).
+// foundation (Round 1), anomaly detection + storage primitives (Round 2) and
+// persistent anomaly detection (Round 3).
 // Later rounds import from here, not from the individual files.
 
 'use strict';
@@ -25,6 +26,25 @@ const {
   loadAnomalyConfigFromEnv,
 } = require('./anomalyConfig');
 const { anomalyResultToRow, saveAnomalyResult, listAnomalyResults } = require('./anomalyStore');
+const {
+  PERSISTENCE_STATUS,
+  OPEN_STATUSES,
+  CLOSED_STATUSES,
+  DEFAULT_PERSISTENCE_CONFIG,
+  resolvePersistenceConfig,
+  loadPersistenceConfigFromEnv,
+} = require('./persistenceConfig');
+const {
+  TRANSITION,
+  PERSISTENCE_RECORD_FIELDS,
+  toPersistenceRecord,
+  processAnomaly,
+  evaluatePersistence,
+  evaluateOpenPersistence,
+  getPersistenceState,
+  listActivePersistentAnomalies,
+  getAnomalyActivity,
+} = require('./persistentAnomaly');
 
 module.exports = {
   // Round 1: statistical foundation
@@ -48,4 +68,20 @@ module.exports = {
   anomalyResultToRow,
   saveAnomalyResult,
   listAnomalyResults,
+  // Round 3: persistent anomaly detection
+  PERSISTENCE_STATUS,
+  OPEN_STATUSES,
+  CLOSED_STATUSES,
+  TRANSITION,
+  PERSISTENCE_RECORD_FIELDS,
+  DEFAULT_PERSISTENCE_CONFIG,
+  resolvePersistenceConfig,
+  loadPersistenceConfigFromEnv,
+  toPersistenceRecord,
+  processAnomaly,
+  evaluatePersistence,
+  evaluateOpenPersistence,
+  getPersistenceState,
+  listActivePersistentAnomalies,
+  getAnomalyActivity,
 };

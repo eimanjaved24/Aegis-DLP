@@ -23,6 +23,8 @@ const notificationSettingsRouter = require('./routes/notificationSettings');
 const auditLogsRouter = require('./routes/auditLogs');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
+const { supabase } = require('./lib/supabaseClient');
+const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -79,4 +81,5 @@ app.listen(PORT, () => {
   console.log(`Endpoint DLP manager API listening on port ${PORT}`);
   startOfflineSweeper();
   startNotifier();
+  startUebaPersistenceSweeper(supabase); // opt-in: UEBA_PERSISTENCE_SWEEPER_ENABLED=true
 });
