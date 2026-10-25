@@ -25,9 +25,16 @@ const reportsRouter = require('./routes/reports');
 const agentBuildsRouter = require('./routes/agentBuilds');
 const notificationSettingsRouter = require('./routes/notificationSettings');
 const auditLogsRouter = require('./routes/auditLogs');
+const uebaRouter = require('./routes/ueba');
+const uebaBaselinesRouter = require('./routes/uebaBaselines');
+const uebaWorkingHoursRouter = require('./routes/uebaWorkingHours');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startNetworkRetention } = require('./lib/networkRetention');
+const { supabase } = require('./lib/supabaseClient');
+const { startUebaSync } = require('./lib/ueba/sync');
+const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
+const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -76,6 +83,9 @@ app.use('/api', reportsRouter);
 app.use('/api', agentBuildsRouter);
 app.use('/api', notificationSettingsRouter);
 app.use('/api', auditLogsRouter);
+app.use('/api', uebaRouter);
+app.use('/api', uebaBaselinesRouter);
+app.use('/api', uebaWorkingHoursRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });
@@ -92,4 +102,9 @@ app.listen(PORT, () => {
   startOfflineSweeper();
   startNotifier();
   startNetworkRetention();
+  // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
+  // (see .env.example): event sync -> baseline refresh -> persistence sweep.
+  startUebaSync();
+  startUebaBaselineRefresh();
+  startUebaPersistenceSweeper(supabase);
 });

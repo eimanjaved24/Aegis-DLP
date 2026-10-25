@@ -36,11 +36,13 @@ function migrationFiles() {
 }
 
 // Returns { db, applied }. Throws, naming the file, if any migration fails.
-async function createMigratedDb() {
+// `include` (optional) picks which migration files to apply, e.g. to build a
+// database that is one migration behind for an upgrade-path test.
+async function createMigratedDb(include = () => true) {
   const db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(SUPABASE_BASELINE);
   const applied = [];
-  for (const file of migrationFiles()) {
+  for (const file of migrationFiles().filter(include)) {
     try {
       await db.exec(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
     } catch (err) {

@@ -86,9 +86,12 @@ ever come from the agent's own token-authenticated batch upload call -- see
 1. Create a new project at [supabase.com](https://supabase.com).
 2. In the Supabase dashboard, open **SQL Editor** and run each file in
    `manager/supabase/migrations/` **in order** (`0001_init.sql` through
-   `0017_notifications.sql` as of this milestone; the audit-log and
-   notification migrations are included in that sequence, and each one builds
-   on the last, so skipping ahead will fail).
+   `0048_ueba_persistent_anomalies.sql` as of this milestone -- there is no `0021`;
+   run every file that exists, in order; the audit-log, notification, phishing,
+   clipboard, print/USB/Bluetooth/browser-upload/network security and UEBA
+   (event foundation `0044`, baselines `0045`/`0046`, anomaly results `0047`,
+   persistent anomalies `0048`) migrations are all part of that sequence, and each one
+   builds on the last, so skipping ahead will fail).
    (Or, if you use the [Supabase CLI](https://supabase.com/docs/guides/cli):
    `supabase link` then `supabase db push` from `manager/supabase`.)
 3. In **Project Settings -> API**, note down:
@@ -134,6 +137,13 @@ a secret).
 
 `AGENT_UPDATE_SIGNING_PRIVATE_KEY` isn't a Supabase key -- it's generated
 locally, once per deployment, not per team member. See section 11 for how.
+
+Optional, server-only (`manager/server/.env`): `UEBA_SYNC_ENABLED` (default
+`false`; set `true` only after applying migration `0044`),
+`UEBA_SYNC_INTERVAL_SECONDS` (default 60) and `UEBA_BACKFILL_DAYS` (default
+30). See section 15. UEBA baselines (section 16) add
+`UEBA_BASELINE_REFRESH_ENABLED` (default `false`; apply migrations `0045`
+and `0046` first) and optional tuning variables listed in `manager/server/.env.example`.
 
 ## 3. Run the manager locally
 
@@ -228,6 +238,14 @@ Runs on `http://localhost:4000` by default (`PORT` in `.env`). Endpoints:
 - `GET /api/print-events` -- console, any authenticated role. Paginated
   print jobs, filterable by endpoint, outcome, verdict, destination and
   date.
+- `GET /api/ueba/events`, `GET /api/ueba/events/:userId`,
+  `GET /api/ueba/activity/:userId` -- read-only UEBA-Lite event and activity
+  queries. `admin`/`auditor`/`super_admin` only (MFA for admin roles). See
+  section 15.
+- `POST /api/ueba/baselines/:userId`, `POST /api/ueba/baselines/:userId/recalculate`,
+  `GET /api/ueba/baselines/:userId`, `GET /api/ueba/baselines/:userId/statistics`
+  -- UEBA-Lite user baselines. Reads: `admin`/`auditor`/`super_admin`; writes:
+  `admin`/`super_admin` (MFA for admin roles). See section 16.
 - `GET /health` -- basic liveness check.
 
 All routes above except the agent-facing ones and `/health` require
@@ -2835,11 +2853,167 @@ before stopping the old service, which fails while it runs. Stop it first
 `install.ps1`, which re-applies the recovery settings.
 
 
+## 15. UEBA-Lite foundation (Round 1 -- data only)
+
+The first of several UEBA rounds. **Round 1 builds the data foundation and
+nothing else**: a consistent, indexed, privacy-minimal stream of per-user
+activity for later behavioural baselines. There are **no** baselines,
+z-scores, anomaly detection, risk scores, behavioural alerts or escalation
+yet -- those are Rounds 2 and 3.
+
+Full reference: `docs/ueba-foundation.md`. Test and verification record:
+`VERIFICATION-ueba-round1.md`.
+
+### How it works
+
+Existing Aegis events live in seven differently-shaped tables
+(`file_events`, `clipboard_events`, `screen_text_events`, `print_events`,
+`browser_upload_events`, `pii_scan_events`, `phishing_url_events`). A
+background sync in the manager (`manager/server/src/lib/ueba/sync.js`) reads
+new rows in bounded keyset batches, normalizes each in Node
+(`normalize.js` -- pure and deterministic, reusable by baseline code), and
+stores a compact copy in one table, `ueba_events` (migration
+`0044_ueba_foundation.sql`). The agent and the agent ingest routes are
+untouched, so no per-event work is added to the endpoint.
+
+- **User identity** is the event's own Windows account, lower-cased
+  (`domain\user`). Sources with no user (`browser_upload_events`,
+  `pii_scan_events`, `phishing_url_events`) are stored as `unresolved` and
+  excluded from per-user queries. `endpoints.logged_in_user` is never used to
+  fill gaps -- it is who is logged in *now*, not who did something earlier.
+- **Privacy**: file paths and names, document names, masked values, URLs and
+  clipboard/OCR text are never copied. Only coarse categories are kept; the
+  source row (`source` + `source_event_id`) remains the system of record.
+- **Data quality**: duplicates are impossible (unique on source + source
+  id); malformed rows are counted and logged, never silently dropped;
+  anything unusual the normalizer decides is recorded in `quality_flags`
+  (`user_unresolved`, `timestamp_missing`, `unknown_event_type`,
+  `pre_ueba`, ...).
+
+### Turning it on
+
+1. Apply `0044_ueba_foundation.sql`.
+2. Set `UEBA_SYNC_ENABLED=true` in `manager/server/.env` (off by default so a
+   deployment without the migration is unaffected) and restart the manager.
+3. Check it: `select source, rows_synced, rows_rejected, last_error from
+   ueba_sync_state;`
+
+Per run, per source, the sync reads at most 20 batches of 500 rows.
+
+### API (read-only)
+
+`GET /api/ueba/events`, `/events/:userId` and `/activity/:userId`.
+`admin`, `auditor` or `super_admin` only (admin roles also need MFA) --
+stricter than the detection-log pages because these rows describe named
+people. Time windows are capped at 90 days, pages at 500 rows, and
+pagination is keyset (`limit` + `next_cursor`). Parameters and response shapes
+are in `docs/ueba-foundation.md`.
+
+### Limitations that matter for Round 2
+
+- Three sources carry no user, so their rows cannot feed per-user baselines
+  until `user_name` is added to those tables and the agent payloads.
+- Clipboard and screen-text rows exist only for sensitive findings, and only
+  while the matching policy (`monitor_clipboard`, `detect_screen_text`) is
+  enabled -- not general clipboard or application usage.
+- No Aegis source records customer/profile access, general application usage
+  or endpoint authentication yet. The schema accepts those categories; nothing
+  fills them.
+- File events recorded by an agent older than migration `0023` have no user,
+  permanently.
+- No retention/pruning of `ueba_events` (same open follow-up as the other
+  event tables).
+
+## 16. UEBA-Lite baselines (Round 2 -- normal behaviour only)
+
+Round 2 builds, per user, a statistical description of **normal** behaviour
+from the Round 1 event stream: overall activity, application usage and file
+access. It does **not** score, flag or alert on anything -- there is no z-score,
+anomaly detection, risk score or escalation yet. (The clipboard-frequency,
+customer-profile, after-hours and daily-activity baselines arrived in Round 3 --
+see section 17.)
+
+Full reference (rules, schema, API, the contract for the anomaly engine, known
+limitations): `docs/ueba-baselines.md`. Test and verification record:
+`VERIFICATION-ueba-round2.md`.
+
+### How it works
+
+`ueba_baseline_aggregate` (migration `0045_ueba_baselines.sql`) reads one
+user's events for a window of whole local days in a single SQL pass and
+returns, for each measured behaviour, the mean and sample standard deviation of
+its **daily count** (missing days count as 0). `service.js` applies the
+sufficiency rules and `ueba_baseline_store` saves the result atomically into
+`ueba_user_baselines` (one row per user) and `ueba_baseline_stats` (one row per
+behaviour -- the table the anomaly engine reads). A baseline with too little
+data is stored as `insufficient_data` or `inactive` with **no statistics**.
+
+### Turning it on
+
+1. Apply `0045_ueba_baselines.sql` (after `0044`) and keep `UEBA_SYNC_ENABLED=true`.
+2. Build one on demand: `POST /api/ueba/baselines/<url-encoded DOMAIN\user>`
+   as an admin (with MFA). Or set `UEBA_BASELINE_REFRESH_ENABLED=true` to let
+   the manager build and refresh baselines in the background.
+3. Check it: `select user_id, status, status_reason, sample_count from
+   ueba_user_baselines;`
+
+Defaults are deliberately conservative: a baseline is `ready` only with at
+least 50 events, 10 observed days (7 before Round 3; now matches the
+statistical engine's minimum sample count) and 5 active days in the window
+(30 days).
+All of this is configurable (`UEBA_BASELINE_*` in `.env.example`); the
+thresholds in force are stored on each baseline (`thresholds`). Environment
+changes need a manager restart.
+
+### OPEN DECISION (team): filter file-system noise out of the file-access baseline?
+
+**Status: not decided, not implemented.** Today the file-access baseline keeps
+**every** file event, on purpose ("outliers are history"). A real run on a
+developer machine showed what that costs:
+
+- About 40% of one user's 12,582 events had no extension, and most of the rest
+  were tool/build churn -- `.lck`, `.lock`, `.tmp`, `.pyc`, `.pdb`, `.cache`,
+  `.crdownload`, VM files (`.vmem`, `.nvram`) -- not something the person did.
+- That inflates the means and standard deviations (daily total mean 1,797,
+  standard deviation 1,379), so the numbers describe the tools, not the user.
+- 99.9% of events were in one location (`downloads`), so the location
+  breakdown carried almost no information for that user.
+
+Options for the team:
+
+| | Option | Trade-off |
+|---|---|---|
+| A | **Keep as is** (current) | Nothing hidden; statistics are noisy on developer/VM machines and a later z-score engine will see wide deviations. |
+| B | **Configurable extension ignore-list in the baseline aggregation** (suggested starting point), e.g. `UEBA_BASELINE_IGNORE_EXTENSIONS=tmp,lock,lck,pyc,pdb,cache,crdownload`. Ignored events are left out of the per-behaviour statistics but **counted** in the baseline (like `excluded_event_count` for bad timestamps), so nothing disappears silently. | Cleaner statistics. Risk: an attacker can hide behind an ignored extension -- mitigated by keeping a separate `file_access / noise:total` statistic so a surge in ignored files is still measurable. |
+| C | Filter in the Round 1 normalizer / `ueba_events` | **Not recommended**: it discards data for every later consumer and cannot be undone. |
+| D | Per-process filtering (ignore files written by build tools/IDEs) | Most accurate, but needs the agent to report the writing process, which no Aegis file event carries today. |
+
+Open questions to settle first: which extensions belong on the list and who
+owns it; whether files with no extension should be ignored or stay as
+`type:__unknown__`; whether the ignore-list applies to the activity baseline
+(`overall_activity`) as well as `file_access`; whether Teammate 2's statistical
+engine should receive the noise statistic.
+
+Where it would change: the `ev` CTE of `ueba_baseline_aggregate` in a new
+migration (do not edit `0045` after it has been applied), `config.js`
+(parse/validate the list), the `thresholds` snapshot stored on each baseline
+(so a baseline records which list it used), and `uebaBaselineDb.test.js`.
+Existing baselines would need a recalculation to pick the change up.
+
+### Other known limitations
+
+- Application usage only reflects screen-text and clipboard findings, not full
+  application use; distinct files cannot be counted (no path or hash stored).
+- No baseline history -- a recalculation overwrites the previous numbers.
+- Creating or recalculating a baseline is not written to `audit_logs`.
+
+The complete list is in `docs/ueba-baselines.md`.
+
 ## Repo layout
 
 ```
 manager/
-  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events)
+  supabase/   SQL migrations (endpoints, groups, enrollment codes, auth/roles, policies, file activity, file-copy policy, browser upload detection, printing policy/events, incidents/alerts, audit logs, realtime, agent health + remote commands, agent updates, notification channels, URL phishing detection, clipboard/screen-text events, print/USB/Bluetooth/browser-upload/network security, UEBA event foundation, UEBA baselines, UEBA anomaly results and persistent anomalies)
   server/     Express API layer, holds the Supabase service role key
   frontend/   React + Vite admin console, holds the Supabase anon key
 agent/        .NET 8 Worker Service, talks only to the Express API
@@ -2907,3 +3081,105 @@ logging only, same as browser upload detection), and the ML-classifier
 approach an earlier unmerged branch explored (see section 13's "What was
 investigated but not reused" -- a deliberate scope decision, not a gap).
 All come later.
+
+Also explicitly out of scope for UEBA-Lite Round 1: user baselines (activity,
+application, file, clipboard, customer-profile, after-hours, daily),
+statistical deviation and z-scores, anomaly and persistent-anomaly detection,
+user risk scores, behavioural alerts and risk escalation -- all later rounds.
+
+## 17. UEBA specialized baselines (Round 3)
+
+Round 3 extends the Round 2 engine (no parallel engine, same scheduler, same
+`ueba_baseline_stats` table and statistics contract) with four specialized
+baselines per user: **clipboard frequency, customer-profile access, after-hours
+and daily activity**. Like Round 2 it only *describes* historical behaviour --
+no z-scores, anomaly detection, risk scores or alerts.
+
+Full reference (rules, schema, API, contract, limits):
+`docs/ueba-specialized-baselines.md`.
+
+### The one rule to remember
+
+**A missing day is not a zero day.** A day counts toward a specialized baseline
+only if it was *observed*: the user had a relevant event, or there is evidence
+monitoring was running (agent heartbeats; for clipboard also an effective
+clipboard policy; for profile access a live upstream feed). Other days are
+**gaps**: left out of the mean and standard deviation and reported
+(`gap_days`, `telemetry_status`). "Telemetry unavailable" and "verified zero
+activity" are different states.
+
+### What each module needs
+
+| Module | `activity_type` | Ready when | Honest limits |
+|---|---|---|---|
+| clipboard_frequency | `clipboard_activity` | >= 10 observed days | Aegis records only *sensitive* clipboard findings while the clipboard policy is on, so this is sensitive-clipboard frequency. Counts only, never content. |
+| customer_profile_access | `customer_profile_access` | upstream feed present and >= 10 observed days | **Aegis has no profile-access telemetry.** Reports `unavailable` / `no_source` until an upstream module calls `ingestCustomerProfileAccess` (contract in the docs). Identifiers are stored only as keyed hashes. |
+| after_hours | `after_hours_activity` | working hours configured, >= 50 scheduled events, >= 10 observed days | **No default schedule**: `unconfigured` until set. Describes `established_pattern` (>= 5 days and >= 30% of days), never anomalies. |
+| daily_activity | `daily_activity` | 50 events, 10 observed days, 5 active days | Quiet days are verified zeros only with heartbeat evidence; otherwise gaps (`data_quality: active_days_only`). |
+
+### Turning it on
+
+1. Apply `0046_ueba_specialized_baselines.sql` (after `0045`). It adds the
+   heartbeat liveness ledger, working-hours table and module status table.
+2. Rebuild baselines: `POST /api/ueba/baselines/<user>/recalculate`, or enable
+   the background refresh (rules version 2 makes existing baselines due
+   immediately). Each baseline response now lists its `modules`.
+3. **Configure working hours** (admin, MFA) or after-hours stays `unconfigured`:
+   `PUT /api/ueba/working-hours/org` with
+   `{"tz":"Asia/Karachi","workdays":[1,2,3,4,5],"start":"09:00","end":"18:00"}`.
+   Per-user and per-endpoint schedules override it
+   (`/api/ueba/working-hours/users/<user>`, `.../endpoints/<id>`). Changes are
+   audit-logged and apply at the next recalculation.
+4. Let agents run. Heartbeats now write one row per endpoint per hour to
+   `ueba_endpoint_liveness`; quiet days only become verified zeros from that
+   point on (nothing is back-filled).
+
+### Configuration added
+
+`UEBA_BASELINE_MIN_LIVE_HOURS` (4), `UEBA_BASELINE_AFTER_HOURS_PATTERN_SHARE`
+(0.3), `UEBA_BASELINE_AFTER_HOURS_PATTERN_MIN_DAYS` (5),
+`UEBA_LIVENESS_RETENTION_DAYS` (100), and `UEBA_PROFILE_HASH_KEY` (required,
+>= 16 characters, only if a profile-access feed is ever wired in).
+`UEBA_BASELINE_MIN_OBSERVED_DAYS` now defaults to 10.
+
+### Contract for the statistical / anomaly engine
+
+`GET /api/ueba/baselines/<user>/statistics` returns the Round 2 rows plus a
+`data_quality { module, module_status, telemetry_status, observed_days,
+gap_days }` block on specialized rows. For those rows `sample_count` is the
+number of *observed* days. Only score a metric whose module is `ready`; treat
+`partial` telemetry as lower confidence.
+
+### Verification record
+
+571/571 tests pass (488 from Rounds 1-2 plus 83 new: DST, boundary times,
+time zones, overnight shifts, gap-vs-zero rules, atomic rollback, idempotency,
+privacy, API authorization). Verified live on a real Supabase: modules appear on
+recalculate, profile access reports `no_source`, after-hours is `unconfigured`
+until working hours are set and `ready` afterwards, and the working-hours change
+is recorded in `audit_logs`.
+
+## 18. UEBA-Lite anomaly detection and persistence (integrated)
+
+The detection half (statistical engine, NORMAL / SUSPICIOUS / ANOMALOUS
+classification, persistent anomaly episodes) now runs on the baselines of
+sections 15-17. Full reference, including the field-by-field contract and the
+hosted deployment plan: `docs/ueba-integration.md`. Layer contracts:
+`docs/ueba-statistical-contract.md`, `docs/ueba-anomaly-contract.md`,
+`docs/ueba-persistence-contract.md`.
+
+- **Link:** `lib/ueba/detectionAdapter.js` -- `scoreBaselineObservation(client,
+  { userId, activityType, metricKey, observedValue, window })` scores one
+  completed local day of one baseline metric against the stored baseline and
+  records the result (`ueba_anomaly_results`, migration `0047`) and its
+  persistence episode (`ueba_persistent_anomalies`, `0048`). Only `ready`
+  baselines/modules are scored; a day inside the baseline window is refused;
+  re-scoring a day is idempotent.
+- **Turning it on:** apply `0047` and `0048`; set
+  `UEBA_PERSISTENCE_SWEEPER_ENABLED=true` so open episodes expire/recover on time.
+  Baselines are daily, so set `UEBA_PERSISTENCE_WINDOW_SECONDS` to at least
+  `(UEBA_PERSISTENCE_MIN_ANOMALIES - 1)` days plus one second (e.g. `604800`):
+  the 24-hour default can never be met by one observation per day.
+- **Not there yet:** nothing produces the daily observed values or calls the
+  adapter on a schedule; no customer-profile or authentication telemetry exists;
+  no anomaly API routes, risk score, behavioural alerts or escalation.
