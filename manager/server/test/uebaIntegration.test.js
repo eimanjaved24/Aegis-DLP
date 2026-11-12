@@ -34,6 +34,8 @@ const UEBA_MIGRATIONS = [
   '0046_ueba_specialized_baselines.sql',
   '0047_ueba_anomaly_results.sql',
   '0048_ueba_persistent_anomalies.sql',
+  '0049_ueba_daily_observation.sql',
+  '0050_ueba_detection_access.sql',
 ];
 const readMigration = (f) => fs.readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8');
 
@@ -76,15 +78,15 @@ describe('migrations after integration', () => {
     }
   });
 
-  test('hosted upgrade path: 0044-0047 applied (with data), then 0048, then all five re-applied', async () => {
-    const { db, applied } = await createMigratedDb((f) => f !== '0048_ueba_persistent_anomalies.sql');
+  test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0050, then all of them re-applied', async () => {
+    const { db, applied } = await createMigratedDb((f) => !['0048_ueba_persistent_anomalies.sql', '0049_ueba_daily_observation.sql', '0050_ueba_detection_access.sql'].includes(f));
     try {
       assert.equal(applied.at(-1), '0047_ueba_anomaly_results.sql');
       await db.query(
         `insert into public.ueba_anomaly_results (user_id, activity_type, occurred_at, anomaly_level, reason, calculated_at)
          values ('acme\\alice', 'file_access', '2026-10-01T00:00:00Z', 'INSUFFICIENT_DATA', 'baseline_not_reliable_yet', now())`,
       );
-      await db.exec(readMigration('0048_ueba_persistent_anomalies.sql'));
+      for (const f of UEBA_MIGRATIONS.slice(4)) await db.exec(readMigration(f));
       for (const f of UEBA_MIGRATIONS) await db.exec(readMigration(f)); // a second, full run changes nothing
       const n = await db.query('select count(*)::int as n from public.ueba_anomaly_results');
       assert.equal(n.rows[0].n, 1, 'existing anomaly rows survive');

@@ -3183,3 +3183,12 @@ hosted deployment plan: `docs/ueba-integration.md`. Layer contracts:
 - **Not there yet:** nothing produces the daily observed values or calls the
   adapter on a schedule; no customer-profile or authentication telemetry exists;
   no anomaly API routes, risk score, behavioural alerts or escalation.
+
+## 19. UEBA daily pipeline -- Round 1: daily observation aggregation
+
+`lib/ueba/observation/` turns `ueba_events` into the observed value of one completed local day for every
+metric of a ready baseline, counted exactly as the baseline engine counts (migration `0049`), with explicit
+handling of zero-versus-missing telemetry, DST days, late events and event-stream lag. It starts no job and
+scores nothing by itself. Migration `0050` (and matching edits to `0047`/`0048`) restricts the anomaly and
+persistent-anomaly tables to admin / auditor / super_admin. Full reference, findings and commands:
+`docs/ueba-daily-observation.md`.

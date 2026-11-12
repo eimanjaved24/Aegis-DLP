@@ -131,11 +131,14 @@ create index if not exists ueba_anomaly_results_flagged_time_idx
 alter table public.ueba_anomaly_results enable row level security;
 
 drop policy if exists "authenticated users can read ueba_anomaly_results" on public.ueba_anomaly_results;
-create policy "authenticated users can read ueba_anomaly_results"
+drop policy if exists "admin/auditor/super_admin can read ueba_anomaly_results" on public.ueba_anomaly_results;
+create policy "admin/auditor/super_admin can read ueba_anomaly_results"
   on public.ueba_anomaly_results
   for select
   to authenticated
-  using (public.session_meets_role_requirements());
+  using (public.current_user_role() in ('admin', 'auditor', 'super_admin') and public.session_meets_role_requirements());
 
 revoke all privileges on table public.ueba_anomaly_results from anon;
 revoke all privileges on table public.ueba_anomaly_results from public;
+-- Reads are restricted to admin / auditor / super_admin (see 0050); no client writes at all.
+revoke insert, update, delete, truncate on table public.ueba_anomaly_results from authenticated;

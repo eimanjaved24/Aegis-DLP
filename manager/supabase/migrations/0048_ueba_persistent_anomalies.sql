@@ -161,23 +161,28 @@ alter table public.ueba_persistent_anomalies enable row level security;
 alter table public.ueba_persistent_anomaly_members enable row level security;
 
 drop policy if exists "authenticated users can read ueba_persistent_anomalies" on public.ueba_persistent_anomalies;
-create policy "authenticated users can read ueba_persistent_anomalies"
+drop policy if exists "admin/auditor/super_admin can read ueba_persistent_anomalies" on public.ueba_persistent_anomalies;
+create policy "admin/auditor/super_admin can read ueba_persistent_anomalies"
   on public.ueba_persistent_anomalies
   for select
   to authenticated
-  using (public.session_meets_role_requirements());
+  using (public.current_user_role() in ('admin', 'auditor', 'super_admin') and public.session_meets_role_requirements());
 
 drop policy if exists "authenticated users can read ueba_persistent_anomaly_members" on public.ueba_persistent_anomaly_members;
-create policy "authenticated users can read ueba_persistent_anomaly_members"
+drop policy if exists "admin/auditor/super_admin can read ueba_persistent_anomaly_members" on public.ueba_persistent_anomaly_members;
+create policy "admin/auditor/super_admin can read ueba_persistent_anomaly_members"
   on public.ueba_persistent_anomaly_members
   for select
   to authenticated
-  using (public.session_meets_role_requirements());
+  using (public.current_user_role() in ('admin', 'auditor', 'super_admin') and public.session_meets_role_requirements());
 
 revoke all privileges on table public.ueba_persistent_anomalies from anon;
 revoke all privileges on table public.ueba_persistent_anomalies from public;
 revoke all privileges on table public.ueba_persistent_anomaly_members from anon;
 revoke all privileges on table public.ueba_persistent_anomaly_members from public;
+-- Reads are restricted to admin / auditor / super_admin (see 0050); no client writes at all.
+revoke insert, update, delete, truncate on table public.ueba_persistent_anomalies from authenticated;
+revoke insert, update, delete, truncate on table public.ueba_persistent_anomaly_members from authenticated;
 
 -- ----------------------------------------------------------------------------
 -- ueba_evaluate_persistence: evaluate ONE user + activity as of p_now.
