@@ -15,21 +15,31 @@ const service = require('./service');
 const { loadConfig, RULES_VERSION } = require('./config');
 const { pruneLiveness } = require('../liveness');
 
-// One pass. Never throws. -> { considered, ready, insufficient_data, inactive, failed }
+// One pass. Never throws. -> { considered, ready, insufficient_data, inactive, failed, deferred }
+// options.skipUserIds (Set): users whose daily detection still has unscored
+// days; rebuilding their baseline now would swallow those days, so they wait
+// for the next pass.
 async function refreshDueBaselines(options = {}) {
   const config = options.config || loadConfig();
   const summary = {
-    considered: 0, ready: 0, insufficient_data: 0, inactive: 0, failed: 0,
+    considered: 0, ready: 0, insufficient_data: 0, inactive: 0, failed: 0, deferred: 0,
   };
+  const skip = options.skipUserIds instanceof Set ? options.skipUserIds : new Set();
   let list;
   try {
-    list = await baselineRepo.candidates({ limit: options.batch || 25, now: options.now, rulesVersion: RULES_VERSION }, options.client);
+    // Skipped users still occupy candidate slots, so ask for that many more.
+    const limit = Math.min(200, (options.batch || 25) + skip.size);
+    list = await baselineRepo.candidates({ limit, now: options.now, rulesVersion: RULES_VERSION }, options.client);
   } catch (err) {
     console.error('[ueba-baseline] candidate lookup failed:', err.message);
     summary.failed += 1;
     return summary;
   }
+  let taken = 0;
   for (const c of list) {
+    if (skip.has(c.user_id)) { summary.deferred += 1; continue; }
+    if (taken >= (options.batch || 25)) break;
+    taken += 1;
     summary.considered += 1;
     try {
       // Sequential on purpose: bounded load, one user's failure doesn't stop the rest.
@@ -54,7 +64,13 @@ async function refreshDueBaselines(options = {}) {
   return summary;
 }
 
-function startUebaBaselineRefresh() {
+// options.drivenByDetectionJob: the daily detection job runs refreshDueBaselines
+// itself, right after it scored the pending days, so no separate timer starts.
+function startUebaBaselineRefresh(options = {}) {
+  if (options.drivenByDetectionJob && process.env.UEBA_BASELINE_REFRESH_ENABLED === 'true') {
+    console.log('[ueba-baseline] refresh is driven by the daily detection job (it runs after each detection pass)');
+    return null;
+  }
   if (process.env.UEBA_BASELINE_REFRESH_ENABLED !== 'true') {
     console.log('[ueba-baseline] refresh disabled (set UEBA_BASELINE_REFRESH_ENABLED=true after applying migrations 0045/0046)');
     return null;

@@ -151,6 +151,9 @@ function resolveOptions(options) {
   if (options.logger !== undefined && options.logger !== null && typeof options.logger !== 'function') {
     throw new TypeError('options.logger must be a function');
   }
+  if (options.shouldStop !== undefined && typeof options.shouldStop !== 'function') {
+    throw new TypeError('options.shouldStop must be a function');
+  }
   return {
     now,
     batch,
@@ -162,6 +165,7 @@ function resolveOptions(options) {
     persistenceConfig: options.persistenceConfig === undefined ? loadPersistenceConfigFromEnv() : resolvePersistenceConfig(options.persistenceConfig),
     statisticalConfig: options.statisticalConfig,
     logger: options.logger === undefined ? defaultLogger : options.logger,
+    shouldStop: options.shouldStop,
   };
 }
 
@@ -263,8 +267,9 @@ async function resumeAfter(client, userId, baselineEndIso, tz) {
 // One user
 // ---------------------------------------------------------------------
 
-function newUserReport(userStatus) {
+function newUserReport(userStatus, userId) {
   return {
+    user_id: userId, // for the caller's bookkeeping; never logged
     status: userStatus,
     days_examined: 0,
     days_scored: 0,
@@ -298,7 +303,7 @@ async function processUserDays(client, userId, options = {}) {
   const uid = canonicalUserIdForQuery(userId);
   if (!uid) throw new TypeError('userId is not valid');
 
-  const report = newUserReport('completed');
+  const report = newUserReport('completed', uid);
   const stop = (status, reason, retryable, day) => {
     report.status = status;
     report.stopped_reason = reason;
@@ -471,7 +476,10 @@ async function runDailyDetection(client, options = {}) {
     return { ok: false, started: false, reason: err.code || 'baseline_list_failed', ...totals, users, next_cursor: opts.afterUserId || null, more: false };
   }
 
+  let interrupted = false;
   for (const id of ids) {
+    // Graceful shutdown: finish the user in hand, start no new one.
+    if (opts.shouldStop && opts.shouldStop()) { interrupted = true; break; }
     totals.users_considered += 1;
     const report = await processUserDays(client, id, opts);
     users.push({ index: users.length, ...report });
@@ -487,12 +495,13 @@ async function runDailyDetection(client, options = {}) {
 
   const full = !opts.userIds && ids.length === opts.batch;
   const result = {
-    ok: totals.users_failed === 0,
+    ok: totals.users_failed === 0 && !interrupted,
     started: true,
+    interrupted,
     ...totals,
     users,
     next_cursor: full ? ids[ids.length - 1] : null,
-    more: full,
+    more: full || interrupted,
   };
   log(opts, 'run_done', {
     users: totals.users_considered, completed: totals.users_completed, skipped: totals.users_skipped, failed: totals.users_failed,

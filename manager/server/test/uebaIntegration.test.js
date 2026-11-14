@@ -36,6 +36,7 @@ const UEBA_MIGRATIONS = [
   '0048_ueba_persistent_anomalies.sql',
   '0049_ueba_daily_observation.sql',
   '0050_ueba_detection_access.sql',
+  '0051_ueba_job_lock.sql',
 ];
 const readMigration = (f) => fs.readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8');
 
@@ -78,8 +79,8 @@ describe('migrations after integration', () => {
     }
   });
 
-  test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0050, then all of them re-applied', async () => {
-    const { db, applied } = await createMigratedDb((f) => !['0048_ueba_persistent_anomalies.sql', '0049_ueba_daily_observation.sql', '0050_ueba_detection_access.sql'].includes(f));
+  test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0051, then all of them re-applied', async () => {
+    const { db, applied } = await createMigratedDb((f) => !['0048_ueba_persistent_anomalies.sql', '0049_ueba_daily_observation.sql', '0050_ueba_detection_access.sql', '0051_ueba_job_lock.sql'].includes(f));
     try {
       assert.equal(applied.at(-1), '0047_ueba_anomaly_results.sql');
       await db.query(
@@ -294,7 +295,8 @@ describe('background jobs and the heartbeat hook', () => {
     once(/app\.use\('\/api', uebaBaselinesRouter\)/g);
     once(/app\.use\('\/api', uebaWorkingHoursRouter\)/g);
     once(/^\s*startUebaSync\(\);/gm);
-    once(/^\s*startUebaBaselineRefresh\(\);/gm);
+    once(/^\s*startUebaBaselineRefresh\(/gm);
+    once(/startUebaDetectionJob\(supabase,/g); // opt-in; also drives the baseline refresh when on
     once(/^\s*startUebaPersistenceSweeper\(supabase\);/gm);
     once(/^\s*startNetworkRetention\(\);/gm);
   });

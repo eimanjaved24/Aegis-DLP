@@ -35,6 +35,10 @@ const { supabase } = require('./lib/supabaseClient');
 const { startUebaSync } = require('./lib/ueba/sync');
 const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
 const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
+const { startUebaDetectionJob } = require('./lib/ueba/detection/scheduler');
+const { refreshDueBaselines } = require('./lib/ueba/baseline/scheduler');
+const { pruneLiveness } = require('./lib/ueba/liveness');
+const { loadConfig: loadBaselineConfig } = require('./lib/ueba/baseline/config');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -105,6 +109,27 @@ app.listen(PORT, () => {
   // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
   // (see .env.example): event sync -> baseline refresh -> persistence sweep.
   startUebaSync();
-  startUebaBaselineRefresh();
+  // Daily detection (opt-in, UEBA_DETECTION_JOB_ENABLED). When enabled it runs
+  // the baseline refresh itself after each detection pass, so a refresh can
+  // never swallow a day that was not scored yet.
+  const detectionJob = startUebaDetectionJob(supabase, {
+    refresh: async ({ skipUserIds }) => {
+      await refreshDueBaselines({ batch: Math.min(200, Math.max(1, Number(process.env.UEBA_BASELINE_REFRESH_BATCH || 25))), skipUserIds });
+      await pruneLiveness({ retentionDays: loadBaselineConfig().livenessRetentionDays });
+    },
+  });
+  startUebaBaselineRefresh({ drivenByDetectionJob: Boolean(detectionJob) });
   startUebaPersistenceSweeper(supabase);
+  if (detectionJob) {
+    // Graceful shutdown: finish (or interrupt between users) the run in hand and release the lease.
+    let stopping = false;
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      process.once(signal, async () => {
+        if (stopping) return;
+        stopping = true;
+        await detectionJob.stop();
+        process.exit(0);
+      });
+    }
+  }
 });
