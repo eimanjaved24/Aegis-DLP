@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Webcam privacy protection: Windows blackout enforcement (Teammate 3).
+
+    Standalone class library, deliberately NOT under agent/: the agent's
+    csproj compiles every .cs file below agent/, so placing this there would
+    silently change the agent build. Nothing here references the agent and
+    the agent does not reference this yet; see README.md "Integration with
+    the main agent" for the planned path (it runs inside the per-session
+    helper, never in the Session 0 service).
+
+    The decision logic (PrivacyEnforcementController and friends) is plain
+    portable C#; only Windows/ (the WPF overlay and the Win32 display
+    enumeration) is Windows-specific. UseWPF matches the agent, which
+    already references the WPF framework.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EndpointDlp.WebcamPrivacy.Enforcement</RootNamespace>
+    <AssemblyName>EndpointDlp.WebcamPrivacy.Enforcement</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EndpointDlp.WebcamPrivacy.Enforcement.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Local demo / manual test tool for the blackout enforcement module.
+       Feeds SIMULATED detection events; needs no webcam and no model.
+       Not shipped. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EndpointDlp.WebcamPrivacy.Enforcement\EndpointDlp.WebcamPrivacy.Enforcement.csproj" />
+  </ItemGroup>
+
+</Project>
