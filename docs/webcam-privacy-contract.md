@@ -19,22 +19,46 @@ unauthorized visual capture of sensitive information displayed on screen.
 - `camera`
 
 ## Capture
-- Target: 2–5 FPS.
+- Target: 2–5 FPS (`capture_fps`, default 3).
 - Capture and inference must not block the main Windows agent.
 - Frames remain in memory.
 - Do not save frames by default.
+- Frames are delivered at the configured `frame_width` x `frame_height`
+  (default 640x480). If a camera ignores the requested size the capture
+  module resizes by stretching (no letterbox), so choose a size that matches
+  the camera's aspect ratio (e.g. 640x360 for 16:9) or objects look squashed.
 
 ## Detector Contract
-Input: OpenCV frame (numpy-compatible image)
+Input: a BGR24 frame. The agent is C#, so frames are managed byte arrays, not
+OpenCV/numpy objects, and the detector never sees a native image handle.
 
-Output:
+| Field       | Description                                                        |
+|-------------|--------------------------------------------------------------------|
+| `data`      | `byte[]`, 3 bytes per pixel in B,G,R order, row-major, top row first |
+| `width`     | Frame width in pixels                                              |
+| `height`    | Frame height in pixels                                             |
+| `stride`    | Bytes per row. Currently `width * 3` (no padding); consumers must read it, not assume it |
+| `timestamp` | UTC time the frame was read from the camera                        |
 
-| Field          | Description                          |
-|----------------|--------------------------------------|
-| `class_name`   | One of the detection classes above   |
-| `confidence`   | Detector confidence, 0.0–1.0         |
-| `bounding_box` | Location of the object in the frame  |
-| `timestamp`    | Time the frame was captured          |
+Frame rules:
+- The buffer stays valid for as long as the consumer holds it. Consumers treat
+  it as **read-only**: the same frame object can reach other subscribers.
+- Consume frames on one dedicated thread (latest-frame interface). Do not run
+  detection inside the capture module's frame event, which runs on the capture
+  thread. When detection is slower than capture, the capture module drops older
+  frames; the count is reported in its status.
+- Neither module references the other. The integration step maps the capture
+  frame to the detector input; it is the only code that references both.
+
+Output (one result per detection; a frame can have several, or none):
+
+| Field          | Description                                                        |
+|----------------|--------------------------------------------------------------------|
+| `class_name`   | One of the detection classes above                                 |
+| `confidence`   | Detector confidence, 0.0–1.0                                       |
+| `bounding_box` | Pixels in the input frame: `x`, `y` (top-left origin), `width`, `height` |
+| `timestamp`    | Time the frame was captured (copied from the input frame)          |
+| `model_name`   | Name/identifier of the model that produced the detection           |
 
 ## Privacy Event Contract
 
@@ -61,7 +85,8 @@ Output:
 - `target_detection_classes`
 - `confidence_threshold`
 - `consecutive_detection_threshold`
-- `detection_fps`
+- `detection_fps` (detector throttle; must not exceed `capture_fps`, and
+  `capture_fps` is the 2–5 rate at which the capture module produces frames)
 - `blackout_enabled`
 - `blackout_duration`
 - `cooldown_seconds`
