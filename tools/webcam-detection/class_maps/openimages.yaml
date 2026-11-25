@@ -1,0 +1,7 @@
+# Open Images V7 subset exported with FiftyOne using
+#   classes=["Mobile phone", "Camera"]   (in exactly this order)
+# VERIFY against the `names:` list in the exported dataset.yaml before use.
+mapping:
+  0: phone         # Mobile phone
+  1: camera        # Camera
+unmapped: error

@@ -1,0 +1,9 @@
+work/
+runs/
+export/
+downloads/
+.venv/
+__pycache__/
+*.pt
+*.onnx
+benchmark.json
