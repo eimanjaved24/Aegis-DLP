@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Same TFM as agent/EndpointDlp.Agent.csproj. A project reference between
+         net8.0-windows and plain net8.0 is rejected by NuGet (NU1201), so the
+         agent can only reference this library if it is windows-flavored too. -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EndpointDlp.WebcamPrivacy.Capture</RootNamespace>
+    <AssemblyName>EndpointDlp.WebcamCapture</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The nested test project lives under Tests/. Without these removals this
+         library would compile the test sources (and fail: no xunit reference). -->
+    <Compile Remove="Tests\**" />
+    <EmbeddedResource Remove="Tests\**" />
+    <None Remove="Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Lets the test project use the internal constructor that injects a fake
+         clock/sleep, so pacing and reconnect tests run instantly. -->
+    <InternalsVisibleTo Include="EndpointDlp.WebcamCapture.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- VERSIONS NOT VERIFIED: the authoring sandbox had no nuget.org access
+         (same caveat the agent csproj states). Confirm on a real
+         `dotnet restore` and bump if a newer stable exists.
+         OpenCvSharp4 = managed wrapper; OpenCvSharp4.runtime.win = the native
+         OpenCV binaries for Windows. Only OpenCvWebcamProvider.cs touches them. -->
+    <PackageReference Include="OpenCvSharp4" Version="4.10.0.20241108" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.10.0.20241108" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>
