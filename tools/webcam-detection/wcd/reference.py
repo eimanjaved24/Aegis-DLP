@@ -60,18 +60,22 @@ def decode(output: np.ndarray, conf_thres: float, iou_thres: float, ratio: float
     """Decode a YOLOv8 head output of shape (1, 4+nc, N).
 
     Returns [{"class_id", "confidence", "box": [x1, y1, x2, y2]}] in original
-    frame pixels. class_ids optionally restricts which model classes are kept
-    (e.g. {67} for COCO "cell phone").
+    frame pixels. class_ids optionally restricts which model classes are scored
+    (e.g. {67} for COCO "cell phone"); the C# engine behaves the same way.
     """
     if output.ndim != 3 or output.shape[0] != 1 or output.shape[1] >= output.shape[2]:
         raise ValueError(f"unexpected output shape {output.shape}; expected (1, 4+nc, N)")
     pred = output[0].T
     boxes, scores = pred[:, :4], pred[:, 4:]
-    cls = scores.argmax(1)
+    if class_ids is not None:
+        # Score only the wanted classes (e.g. COCO "cell phone"): an object the
+        # model calls "remote" 0.4 / "cell phone" 0.35 still counts as a phone.
+        ids = np.array(sorted(class_ids))
+        cls = ids[scores[:, ids].argmax(1)]
+    else:
+        cls = scores.argmax(1)
     conf = scores[np.arange(len(pred)), cls]
     keep = conf >= conf_thres
-    if class_ids is not None:
-        keep &= np.isin(cls, list(class_ids))
     boxes, conf, cls = boxes[keep], conf[keep], cls[keep]
     if not len(boxes):
         return []

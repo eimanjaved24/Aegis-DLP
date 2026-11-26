@@ -68,3 +68,13 @@ def test_decode_class_filter_and_empty():
 def test_decode_rejects_bad_shape():
     with pytest.raises(ValueError):
         ref.decode(np.zeros((1, 8400, 6), np.float32), 0.5, 0.45, 1.0, (0, 0), (640, 640))
+
+
+def test_decode_class_filter_scores_only_wanted_classes():
+    # model says class 1 (0.60) beats class 0 (0.40) on the same anchor;
+    # with a filter on class 0 it must still be reported as class 0 @ 0.40
+    out = np.zeros((1, 6, 100), np.float32)
+    out[0, :4, 0] = (320, 320, 100, 100)
+    out[0, 4, 0], out[0, 5, 0] = 0.40, 0.60
+    dets = ref.decode(out, 0.3, 0.45, 1.0, (0, 0), (640, 640), class_ids={0})
+    assert [(d["class_id"], round(d["confidence"], 2)) for d in dets] == [(0, 0.4)]
