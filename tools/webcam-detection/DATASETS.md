@@ -25,17 +25,13 @@ a phone/camera at their own desks and label those frames themselves. Keep
 these images local (they are people's faces); do not upload or commit them.
 
 ## Getting Open Images (FiftyOne, runs on your machine)
-```python
-import fiftyone.zoo as foz
-ds = foz.load_zoo_dataset("open-images-v7", split="train",
-        label_types=["detections"], classes=["Mobile phone", "Camera"],
-        max_samples=3000)
-ds.export(export_dir="downloads/openimages", dataset_type=fiftyone.types.YOLOv5Dataset,
-          label_field="ground_truth", classes=["Mobile phone", "Camera"])
+```powershell
+pip install fiftyone
+python fetch_openimages.py --out downloads\openimages --train 1500 --val 300
 ```
-(`pip install fiftyone`; add `import fiftyone`.) Repeat for `split="validation"`
-if you want its own images; we re-split everything anyway. Confirm the exported
-class order matches `class_maps/openimages.yaml`.
+Exports YOLO format with class order `Mobile phone`=0, `Camera`=1 (matches `class_maps/openimages.yaml`) and writes
+a `SOURCE.txt` with the date and license notes. The script has not been run by its author; if the FiftyOne API
+differs, adjust the two calls in it. Confirm the exported class order before remapping.
 
 ## Pipeline
 ```

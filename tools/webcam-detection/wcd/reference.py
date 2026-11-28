@@ -7,27 +7,45 @@ buffers have, so results are directly comparable.
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image
 
 PAD_VALUE = 114  # Ultralytics letterbox grey
 
 
+def _axis(src_len: int, dst_len: int):
+    """Bilinear sampling table with OpenCV's pixel-centre convention (no antialiasing)."""
+    scale = src_len / dst_len
+    s = np.maximum((np.arange(dst_len) + 0.5) * scale - 0.5, 0.0)
+    lo = np.floor(s).astype(np.int64)
+    at_end = lo >= src_len - 1
+    lo = np.where(at_end, src_len - 1, lo)
+    hi = np.where(at_end, src_len - 1, lo + 1)
+    frac = np.where(at_end, 0.0, s - lo).astype(np.float32)
+    return lo, hi, frac
+
+
 def preprocess(frame_bgr: np.ndarray, size: int = 640):
-    """Letterbox to size x size. Returns (tensor[1,3,size,size] f32, ratio, (pad_x, pad_y))."""
+    """Letterbox to size x size. Returns (tensor[1,3,size,size] f32, ratio, (pad_x, pad_y)).
+
+    Same algorithm as the C# YoloPreprocessor (and Ultralytics' cv2.INTER_LINEAR letterbox),
+    so both produce the same tensor for the same frame.
+    """
     if frame_bgr.ndim != 3 or frame_bgr.shape[2] != 3 or frame_bgr.dtype != np.uint8:
         raise ValueError("frame must be HxWx3 uint8 (BGR)")
     h, w = frame_bgr.shape[:2]
     if h == 0 or w == 0:
         raise ValueError("empty frame")
     r = min(size / h, size / w)
-    nh, nw = max(1, round(h * r)), max(1, round(w * r))
-    rgb = np.ascontiguousarray(frame_bgr[:, :, ::-1])
-    resized = np.asarray(Image.fromarray(rgb).resize((nw, nh), Image.BILINEAR))
-    canvas = np.full((size, size, 3), PAD_VALUE, np.uint8)
-    top, left = (size - nh) // 2, (size - nw) // 2
-    canvas[top:top + nh, left:left + nw] = resized
-    x = np.transpose(canvas.astype(np.float32) / 255.0, (2, 0, 1))[None]
-    return np.ascontiguousarray(x), r, (left, top)
+    nh, nw = min(size, max(1, round(h * r))), min(size, max(1, round(w * r)))
+    x0, x1, fx = _axis(w, nw)
+    y0, y1, fy = _axis(h, nh)
+    src = frame_bgr.astype(np.float32)
+    top = src[y0][:, x0] + (src[y0][:, x1] - src[y0][:, x0]) * fx[None, :, None]
+    bot = src[y1][:, x0] + (src[y1][:, x1] - src[y1][:, x0]) * fx[None, :, None]
+    resized = (top + (bot - top) * fy[:, None, None]) / 255.0           # nh x nw x 3 (BGR)
+    canvas = np.full((size, size, 3), PAD_VALUE / 255.0, np.float32)
+    ptop, pleft = (size - nh) // 2, (size - nw) // 2
+    canvas[ptop:ptop + nh, pleft:pleft + nw] = resized[:, :, ::-1]      # -> RGB
+    return np.ascontiguousarray(np.transpose(canvas, (2, 0, 1))[None]), r, (pleft, ptop)
 
 
 def nms(xyxy: np.ndarray, scores: np.ndarray, classes: np.ndarray, iou_thres: float):

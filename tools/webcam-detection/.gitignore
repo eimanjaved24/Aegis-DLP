@@ -5,5 +5,8 @@ downloads/
 .venv/
 __pycache__/
 *.pt
+parity/
+
 *.onnx
 benchmark.json
+bench-cs.json

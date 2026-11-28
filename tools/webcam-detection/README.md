@@ -9,10 +9,12 @@ Class order (fixed, matches `docs/webcam-privacy-contract.md`): `0 = phone`, `1 
 | Item | State |
 |---|---|
 | Dataset pipeline (organize/remap/validate/split/stats) | implemented, unit-tested |
-| NumPy reference pre/post-processing | implemented, unit-tested |
-| `train.py`, `export_onnx.py` | written, **not yet run** (need ultralytics + data) |
-| `benchmark.py` | smoke-tested on a dummy model only; **no real benchmark numbers exist yet** |
-| Model | **none yet.** Phase 1 uses official pretrained YOLOv8n (COCO `cell phone` only); `camera` needs fine-tuning. |
+| NumPy reference pre/post-processing | implemented, unit-tested; preprocessing cross-checked against the C# engine |
+| `export_onnx.py` | **run** on the official pretrained YOLOv8n (opset 12, 640) |
+| `benchmark.py` | **run** on the author's i5-8365U with random frames (latency only) |
+| `train.py`, `fetch_openimages.py` | written, **not run yet** (need FiftyOne/data; first training still to do) |
+| `dump_frame_reference.py` | written; tested only against a dummy model |
+| Model | **pretrained only** (COCO `cell phone`; no camera class). Not fine-tuned. |
 
 ## Setup (Windows, CPU only, Python 3.11)
 ```powershell
@@ -40,6 +42,14 @@ python export_onnx.py --weights yolov8n.pt --status pretrained --imgsz 640
 `model-manifest.json` records `status` and `output_class_map` (pretrained:
 `{"67":"phone"}`; fine-tuned: `{"0":"phone","1":"camera"}`) so the C# engine
 never has to guess what the model outputs.
+
+## Parity check against the C# engine (needs one real photo)
+```powershell
+python dump_frame_reference.py --image C:\path\phone.jpg --model export\webcam-detector-pretrained.onnx
+# prints the exact --raw/--width/--height/--expect arguments to use:
+dotnet run -c Release --project ..\..\webcam-privacy\Detection.Benchmark -- --model export\webcam-detector-pretrained.onnx --raw parity\phone.bgr --width W --height H --expect parity\phone.json --iterations 5 --warmup 1
+```
+`PARITY PASS` means the C# engine returns the same detections as this Python reference for that frame.
 
 ## Privacy
 No script uploads or transmits images. Real webcam test frames stay local and

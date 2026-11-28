@@ -12,7 +12,8 @@ capture module  ->  [adapter]  ->  WebcamDetectionEngine.Detect  ->  DetectionSt
 | Path | What |
 |---|---|
 | `Detection/` | library `EndpointDlp.WebcamPrivacy.Detection` (net8.0, ONNX Runtime CPU) |
-| `Detection.Tests/` | xUnit tests (no model file and no webcam needed) |
+| `Detection.Tests/` | xUnit tests (81; no model file and no webcam needed) |
+| `Detection.Benchmark/` | console that times the full `Detect()` call on this machine and can check parity with the Python reference |
 | `../tools/webcam-detection/` | Python: dataset prep, fine-tune, ONNX export, benchmark |
 
 The projects live **outside `agent/`** on purpose. `EndpointDlp.Agent.csproj` globs every `**/*.cs`
@@ -30,6 +31,13 @@ Optional end-to-end check of the real ONNX path:
 $env:WEBCAM_DETECTION_MODEL = "G:\Aegis-dlp\tools\webcam-detection\export\webcam-detector-pretrained.onnx"
 dotnet test Detection.Tests
 ```
+
+## Benchmark and parity
+```powershell
+dotnet run -c Release --project webcam-privacy\Detection.Benchmark -- --model <path.onnx> --iterations 100 --threads 2
+```
+Reports measured latency (mean/p50/p95/max), FPS, memory and hardware. Without `--raw` it uses a synthetic frame
+(latency only). For a parity check on a real photo see `tools/webcam-detection/README.md`.
 
 ## Usage
 ```csharp

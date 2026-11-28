@@ -78,3 +78,14 @@ def test_decode_class_filter_scores_only_wanted_classes():
     out[0, 4, 0], out[0, 5, 0] = 0.40, 0.60
     dets = ref.decode(out, 0.3, 0.45, 1.0, (0, 0), (640, 640), class_ids={0})
     assert [(d["class_id"], round(d["confidence"], 2)) for d in dets] == [(0, 0.4)]
+
+
+def test_preprocess_downscale_by_two_matches_csharp_expectation():
+    # blue channel = column index; a 2x bilinear downscale maps dst x to src 2x + 0.5
+    h, w = 144, 256
+    frame = np.zeros((h, w, 3), np.uint8)
+    frame[:, :, 0] = np.arange(w, dtype=np.uint8)[None, :]
+    x, r, (px, py) = ref.preprocess(frame, 128)
+    assert r == 0.5 and (px, py) == (0, 28)
+    for col in (0, 5, 64, 127):
+        assert np.isclose(x[0, 2, 28 + 10, col], (2 * col + 0.5) / 255, atol=1e-5)
