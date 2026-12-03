@@ -24,8 +24,9 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--patience", type=int, default=10)
     ap.add_argument("--fraction", type=float, default=1.0, help="use a fraction of train set (quick CPU trials)")
-    ap.add_argument("--project", default="runs")
+    ap.add_argument("--project", default="runs", help="output folder (made absolute; Ultralytics otherwise puts it under the git root)")
     ap.add_argument("--name", default="phone-camera")
+    ap.add_argument("--resume", metavar="LAST_PT", help="continue an interrupted run from its weights/last.pt (other options come from the saved run)")
     a = ap.parse_args()
 
     data = Path(a.data)
@@ -40,23 +41,31 @@ def main() -> int:
     from ultralytics import YOLO  # imported late so --help works without it
 
     t0 = time.time()
-    model = YOLO(a.model)
-    model.train(data=str(data), imgsz=a.imgsz, epochs=a.epochs, batch=a.batch, device="cpu",
-                workers=a.workers, patience=a.patience, fraction=a.fraction,
-                project=a.project, name=a.name, exist_ok=False)
+    if a.resume:
+        model = YOLO(a.resume)
+        model.train(resume=True)
+    else:
+        model = YOLO(a.model)
+        model.train(data=str(data), imgsz=a.imgsz, epochs=a.epochs, batch=a.batch, device="cpu",
+                    workers=a.workers, patience=a.patience, fraction=a.fraction,
+                    project=str(Path(a.project).resolve()), name=a.name, exist_ok=False)
+    save_dir = Path(model.trainer.save_dir)
+    imgsz = int(model.trainer.args.imgsz)        # correct even when resuming
+    epochs = int(model.trainer.args.epochs)
     best = Path(model.trainer.best)
     final = YOLO(str(best))
     split = "test" if "test" in cfg else "val"
-    m = final.val(data=str(data), split=split, imgsz=a.imgsz, device="cpu", batch=1)
+    m = final.val(data=str(data), split=split, imgsz=imgsz, device="cpu", batch=1,
+                  project=str(save_dir), name="test-eval", exist_ok=True)
     per_class = {CLASSES[int(c)]: {"precision": float(m.box.p[i]), "recall": float(m.box.r[i]),
                                    "map50": float(m.box.ap50[i]), "map50_95": float(m.box.ap[i])}
                  for i, c in enumerate(m.box.ap_class_index)}
-    report = {"status": "fine-tuned", "weights": str(best), "base_model": a.model,
-              "eval_split": split, "imgsz": a.imgsz, "epochs_requested": a.epochs,
+    report = {"status": "fine-tuned", "weights": str(best), "base_model": a.model, "save_dir": str(save_dir),
+              "eval_split": split, "imgsz": imgsz, "epochs_requested": epochs,
               "map50": float(m.box.map50), "map50_95": float(m.box.map),
               "per_class": per_class, "train_seconds": round(time.time() - t0),
               "args": vars(a)}
-    out = Path(a.project) / a.name / "training_report.json"
+    out = save_dir / "training_report.json"
     out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     return 0

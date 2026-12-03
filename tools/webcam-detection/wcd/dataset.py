@@ -192,7 +192,7 @@ def group_key(stem: str, group_regex: str | None = None) -> str:
 
 
 def split(src, dst, ratios=(0.8, 0.1, 0.1), seed: int = 42,
-          group_regex: str | None = None) -> dict:
+          group_regex: str | None = None, hold_out=()) -> dict:
     src, dst = Path(src), Path(dst)
     if abs(sum(ratios) - 1.0) > 1e-6 or any(r < 0 for r in ratios):
         raise ValueError("ratios must be non-negative and sum to 1")
@@ -204,13 +204,26 @@ def split(src, dst, ratios=(0.8, 0.1, 0.1), seed: int = 42,
     groups = defaultdict(list)
     for i, l in pairs:
         groups[group_key(i.stem, group_regex)].append((i, l))
-    keys = sorted(groups)
+    hold_out = set(hold_out)
+    unknown = hold_out - set(groups)
+    if unknown:
+        raise ValueError(f"--hold-out groups not found: {sorted(unknown)}; available: {sorted(groups)}")
+    keys = sorted(k for k in groups if k not in hold_out)
     random.Random(seed).shuffle(keys)
-    total = len(pairs)
-    targets = [r * total for r in ratios]
-    counts = [0, 0, 0]
     assign = {s: [] for s in SPLITS}
-    live = [j for j in range(3) if ratios[j] > 0]
+    for k in sorted(hold_out):                       # forced into the test split (whole groups)
+        assign["test"].extend(groups[k])
+    if hold_out:
+        # remaining groups share train/val in the ratio of their ratios; test is only the held-out groups
+        live = [j for j in (0, 1) if ratios[j] > 0]
+        rest = sum(len(groups[k]) for k in keys)
+        targets = [ratios[j] / (ratios[0] + ratios[1]) * rest if j in live else 0 for j in (0, 1)]
+        counts = [0, 0]
+    else:
+        live = [j for j in range(3) if ratios[j] > 0]
+        total = len(pairs)
+        targets = [r * total for r in ratios]
+        counts = [0, 0, 0]
     for k in keys:
         j = max(live, key=lambda j: targets[j] - counts[j])
         assign[SPLITS[j]].extend(groups[k])
@@ -230,7 +243,43 @@ def split(src, dst, ratios=(0.8, 0.1, 0.1), seed: int = 42,
     # no `path:` key -> Ultralytics resolves relative to this file's folder
     (dst / "data.yaml").write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return {"seed": seed, "groups": len(groups),
-            "images": {s: len(v) for s, v in assign.items()}}
+            "images": {s: len(v) for s, v in assign.items()},
+            "groups_per_split": {s: sorted({group_key(i.stem, group_regex) for i, _ in v})
+                                 for s, v in assign.items() if v},
+            "images_per_group": {g: len(v) for g, v in sorted(groups.items())}}
+
+
+# -------------------------------------------------------------------- merge
+def merge(src, dst, split_name: str = "train", repeat: int = 1) -> dict:
+    """Copy src/images/<split> + src/labels/<split> into dst's same split (e.g. own photos into the main train set).
+
+    Refuses to overwrite: a name collision raises, so nothing is silently replaced.
+    repeat > 1 adds each pair several times (names get -r1, -r2 ...) to up-weight a small in-domain set; training
+    augmentation (mosaic, flips, colour jitter) keeps the copies from being identical.
+    """
+    if repeat < 1:
+        raise ValueError("repeat must be >= 1")
+    src, dst = Path(src), Path(dst)
+    src_img, src_lab = src / "images" / split_name, src / "labels" / split_name
+    if not src_img.is_dir():
+        raise FileNotFoundError(f"{src_img} does not exist")
+    dst_img, dst_lab = dst / "images" / split_name, dst / "labels" / split_name
+    dst_img.mkdir(parents=True, exist_ok=True)
+    dst_lab.mkdir(parents=True, exist_ok=True)
+    rep = {"merged": 0, "skipped_no_label": 0}
+    for img in sorted(p for p in src_img.iterdir() if p.suffix.lower() in IMAGE_EXTS):
+        lab = src_lab / f"{img.stem}.txt"
+        if not lab.is_file():
+            rep["skipped_no_label"] += 1
+            continue
+        for r in range(repeat):
+            stem = img.stem if r == 0 else f"{img.stem}-r{r}"
+            if (dst_img / f"{stem}{img.suffix}").exists() or (dst_lab / f"{stem}.txt").exists():
+                raise FileExistsError(f"{stem}{img.suffix} already exists in {dst_img}")
+            shutil.copy2(img, dst_img / f"{stem}{img.suffix}")
+            shutil.copy2(lab, dst_lab / f"{stem}.txt")
+            rep["merged"] += 1
+    return rep
 
 
 # -------------------------------------------------------------------- stats
@@ -279,7 +328,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("split"); p.add_argument("src"); p.add_argument("dst")
     p.add_argument("--ratios", type=float, nargs=3, default=[0.8, 0.1, 0.1])
     p.add_argument("--seed", type=int, default=42); p.add_argument("--group-regex")
+    p.add_argument("--hold-out", nargs="+", default=[], metavar="GROUP", help="whole groups to force into the test split")
     p = sub.add_parser("stats"); p.add_argument("root")
+    p = sub.add_parser("merge"); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--split", default="train"); p.add_argument("--repeat", type=int, default=1)
     a = ap.parse_args(argv)
 
     if a.cmd == "organize":
@@ -289,7 +340,9 @@ def main(argv=None) -> int:
     elif a.cmd == "validate":
         res = validate(a.root)
     elif a.cmd == "split":
-        res = split(a.src, a.dst, tuple(a.ratios), a.seed, a.group_regex)
+        res = split(a.src, a.dst, tuple(a.ratios), a.seed, a.group_regex, a.hold_out)
+    elif a.cmd == "merge":
+        res = merge(a.src, a.dst, a.split, a.repeat)
     else:
         res = stats(a.root)
     print(json.dumps(res, indent=2))
