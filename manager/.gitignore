@@ -1,0 +1,25 @@
+# --- .NET ---
+bin/
+obj/
+
+# --- Python ---
+__pycache__/
+*.pyc
+
+# --- Node ---
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# --- Secrets ---
+.env
+phishing-service/.env
+manager/server/.env
+
+# --- Large/derived data (optional -- keep if you want reproducibility instead) ---
+tools/PiiClassifierTrainer/training_data.csv
+email-dlp/venv/
+
+.claude/

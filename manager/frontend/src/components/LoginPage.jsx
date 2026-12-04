@@ -1,23 +1,74 @@
-import { useState } from 'react';
-import { supabase } from '../supabaseClient';
+import { useRef, useState } from 'react';
+import { supabase, setKeepSignedIn } from '../supabaseClient';
 import { recordLogin } from '../lib/api';
 import { friendlyAuthError } from '../lib/authErrors';
-import MfaChallengeGate from './MfaChallengeGate';
+import MfaChallengeForm from './MfaChallengeForm';
+import AuthLayout from './AuthLayout';
+import useShake from './useShake';
+import PasswordChecklist from './PasswordChecklist';
+import { isStrongPassword } from '../lib/passwordRules';
 
-// Internal steps: 'credentials' (sign in or sign up) -> 'mfa-challenge'
-// (only if the account has a verified TOTP factor) -> done. 'forgot' is a
-// side-branch back to 'credentials'. Supabase issues a session at aal1
-// immediately on password sign-in even for MFA accounts -- the app (here)
-// is responsible for prompting the TOTP challenge before treating login as
-// complete, which is why this isn't just a single form.
-export default function LoginPage() {
+// Internal steps: 'credentials' (sign in / sign up / forgot) -> 'mfa-challenge'
+// (only if the account has a verified TOTP factor) -> done. Supabase issues a
+// session at aal1 immediately on password sign-in even for MFA accounts, so
+// this page is responsible for prompting the TOTP challenge before treating
+// login as complete.
+//
+// `onHold(true)` tells App.jsx to keep this page on screen even though a
+// session now exists. Without it the console would replace the page the moment
+// Supabase stores the session, and the shield-unlock animation would never
+// be seen. It is released (`onHold(false)`) after the animation, or on error.
+
+const EMAIL_RE = /^\S+@\S+\.\S+$/;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ---------- page ---------- */
+
+const COPY = {
+  signin: { title: 'Sign in', sub: 'Access the Aegis-DLP admin console.', cta: 'Sign in', busy: 'Verifying…' },
+  signup: { title: 'Create an account', sub: 'Set up your Aegis-DLP console account.', cta: 'Sign up', busy: 'Creating account…' },
+  forgot: { title: 'Reset your password', sub: "Enter your work email and we'll send you a reset link.", cta: 'Send reset link', busy: 'Sending…' },
+};
+
+export default function LoginPage({ onHold }) {
+  const hold = (v) => onHold?.(v);
+
   const [mode, setMode] = useState('signin'); // 'signin' | 'signup' | 'forgot'
   const [step, setStep] = useState('credentials');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState(null);
-  const [notice, setNotice] = useState(null);
+  const [showPw, setShowPw] = useState(false);
+  const [keep, setKeep] = useState(true);
+  const [status, setStatus] = useState('idle'); // 'idle' | 'loading' | 'done'
+  const [ssoBusy, setSsoBusy] = useState(false);
+  const [msg, setMsg] = useState({ text: '', ok: false });
+  const [invalid, setInvalid] = useState(null); // 'email' | 'pw' | null
+  const [unlocked, setUnlocked] = useState(false);
+
+  const [cardRef, shake] = useShake();
+  const emailRef = useRef(null);
+  const pwRef = useRef(null);
+
+  // Shows an error, optionally flagging + focusing a field, and shakes the card.
+  function fail(text, field) {
+    setMsg({ text, ok: false });
+    setInvalid(field || null);
+    if (field === 'email') emailRef.current?.focus();
+    if (field === 'pw') pwRef.current?.focus();
+    shake();
+    return false;
+  }
+
+  function clearFeedback() {
+    setInvalid(null);
+    setMsg({ text: '', ok: false });
+  }
+
+  function switchMode(next) {
+    setMode(next);
+    clearFeedback();
+    setShowPw(false);
+  }
 
   async function completeLogin() {
     try {
@@ -27,29 +78,66 @@ export default function LoginPage() {
     }
   }
 
-  async function handleCredentialsSubmit(e) {
-    e.preventDefault();
-    setSubmitting(true);
-    setError(null);
-    setNotice(null);
+  // Success: unlock the shield, show "Signed in", then let App.jsx move on.
+  async function playSuccess() {
+    setStatus('done');
+    setUnlocked(true);
+    setMsg({ text: 'Welcome back. Opening the console…', ok: true });
+    completeLogin();
+    await sleep(1500);
+    hold(false);
+  }
 
+  function validate() {
+    if (!EMAIL_RE.test(email.trim())) return fail('Enter a valid work email.', 'email');
+    if (mode !== 'forgot' && password.length < 8) return fail('Password must be at least 8 characters.', 'pw');
+    if (mode === 'signup' && !isStrongPassword(password)) return fail('Password must meet all the requirements below.', 'pw');
+    return true;
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (status !== 'idle' || !validate()) return;
+    const cleanEmail = email.trim();
+
+    setStatus('loading');
+    setMsg({ text: '', ok: false });
+
+    if (mode === 'forgot') {
+      try {
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+          redirectTo: window.location.origin,
+        });
+        if (error) throw error;
+        setMode('signin');
+        setMsg({ text: 'If that email has an account, a password reset link has been sent.', ok: true });
+      } catch (err) {
+        fail(friendlyAuthError(err));
+      } finally {
+        setStatus('idle');
+      }
+      return;
+    }
+
+    hold(true);
+    setKeepSignedIn(keep);
     try {
       if (mode === 'signup') {
-        const { data, error: signUpError } = await supabase.auth.signUp({ email, password });
-        if (signUpError) throw signUpError;
+        const { data, error } = await supabase.auth.signUp({ email: cleanEmail, password });
+        if (error) throw error;
         if (!data.session) {
-          setNotice('Account created. Check your email to confirm it, then sign in.');
           setMode('signin');
-          setSubmitting(false);
+          setStatus('idle');
+          setMsg({ text: 'Account created. Check your email to confirm it, then sign in.', ok: true });
+          hold(false);
           return;
         }
         // Email confirmations disabled -- signUp already returned a session.
-        await completeLogin();
-        setSubmitting(false);
+        await playSuccess();
         return;
       }
 
-      const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+      const { error: signInError } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
       if (signInError) throw signInError;
 
       const { data: aal, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -57,131 +145,181 @@ export default function LoginPage() {
 
       if (aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') {
         setStep('mfa-challenge');
-        setSubmitting(false);
         return;
       }
 
-      await completeLogin();
-      setSubmitting(false);
+      await playSuccess();
     } catch (err) {
-      setError(friendlyAuthError(err));
-      setSubmitting(false);
+      setStatus('idle');
+      fail(friendlyAuthError(err));
+      hold(false);
     }
   }
 
-  async function handleForgotSubmit(e) {
-    e.preventDefault();
-    setSubmitting(true);
-    setError(null);
-    setNotice(null);
-
+  async function handleSso() {
+    if (!EMAIL_RE.test(email.trim())) {
+      fail('Enter your work email first so we can find your SSO provider.', 'email');
+      return;
+    }
+    setSsoBusy(true);
+    setMsg({ text: '', ok: false });
+    setKeepSignedIn(keep);
     try {
-      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin,
-      });
-      if (resetError) throw resetError;
-      setNotice('If that email has an account, a password reset link has been sent.');
-      setMode('signin');
+      const domain = email.trim().split('@')[1];
+      const { data, error } = await supabase.auth.signInWithSSO({ domain });
+      if (error) throw error;
+      if (data?.url) window.location.assign(data.url);
     } catch (err) {
-      setError(friendlyAuthError(err));
+      fail(friendlyAuthError(err));
     } finally {
-      setSubmitting(false);
+      setSsoBusy(false);
+    }
+  }
+
+  async function cancelMfa() {
+    // Back out of the code step: drop the aal1 session and return to the form.
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      setStep('credentials');
+      setStatus('idle');
+      setPassword('');
+      setUnlocked(false);
+      hold(false);
     }
   }
 
   if (step === 'mfa-challenge') {
-    return <MfaChallengeGate onVerified={completeLogin} />;
-  }
-
-  if (mode === 'forgot') {
     return (
-      <AuthShell title="Reset your password">
-        <form onSubmit={handleForgotSubmit} className="space-y-4">
-          <input
-            autoFocus
-            required
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="you@example.com"
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          />
-          {error && <p className="text-sm text-red-600">{error}</p>}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {submitting ? 'Sending...' : 'Send reset link'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('signin')}
-            className="w-full text-center text-sm text-slate-500 hover:underline"
-          >
-            Back to sign in
-          </button>
-        </form>
-      </AuthShell>
+      <AuthLayout unlocked={unlocked} cardRef={cardRef}>
+        <MfaChallengeForm
+          setUnlocked={setUnlocked}
+          shake={shake}
+          onCancel={cancelMfa}
+          cancelLabel="Use a different account"
+          onVerified={async () => {
+            await completeLogin();
+            hold(false);
+          }}
+        />
+      </AuthLayout>
     );
   }
 
-  return (
-    <AuthShell title={mode === 'signup' ? 'Create an account' : 'Sign in'}>
-      <form onSubmit={handleCredentialsSubmit} className="space-y-4">
-        <input
-          autoFocus
-          required
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@example.com"
-          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-        />
-        <input
-          required
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Password"
-          minLength={8}
-          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-        />
-        {notice && <p className="text-sm text-slate-600">{notice}</p>}
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          {submitting ? 'Please wait...' : mode === 'signup' ? 'Sign up' : 'Sign in'}
-        </button>
-        <div className="flex items-center justify-between text-sm">
-          <button
-            type="button"
-            onClick={() => setMode(mode === 'signup' ? 'signin' : 'signup')}
-            className="text-slate-500 hover:underline"
-          >
-            {mode === 'signup' ? 'Have an account? Sign in' : "Don't have an account? Sign up"}
-          </button>
-          {mode === 'signin' && (
-            <button type="button" onClick={() => setMode('forgot')} className="text-slate-500 hover:underline">
-              Forgot password?
-            </button>
-          )}
-        </div>
-      </form>
-    </AuthShell>
-  );
-}
+  const copy = COPY[mode];
+  const loading = status === 'loading';
+  const done = status === 'done';
 
-function AuthShell({ title, children }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-      <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="mb-6 text-xl font-semibold text-slate-900">{title}</h1>
-        {children}
+    <AuthLayout unlocked={unlocked} cardRef={cardRef}>
+      <div>
+        <h2>{copy.title}</h2>
+        <p className="sub">{copy.sub}</p>
       </div>
-    </div>
+      <form onSubmit={handleSubmit} noValidate>
+        <label htmlFor="al-email">Work email</label>
+        <input
+          id="al-email"
+          ref={emailRef}
+          type="email"
+          autoComplete="username"
+          placeholder="analyst@company.com"
+          value={email}
+          aria-invalid={invalid === 'email' ? 'true' : undefined}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            clearFeedback();
+          }}
+        />
+
+        {mode !== 'forgot' && (
+          <>
+            <label htmlFor="al-pw">Password</label>
+            <div className="field">
+              <input
+                id="al-pw"
+                ref={pwRef}
+                type={showPw ? 'text' : 'password'}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                placeholder={mode === 'signup' ? 'Create a strong password' : 'At least 8 characters'}
+                value={password}
+                aria-invalid={invalid === 'pw' ? 'true' : undefined}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  clearFeedback();
+                }}
+              />
+              <button
+                className="toggle"
+                type="button"
+                aria-pressed={showPw}
+                aria-label={showPw ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPw((s) => !s)}
+              >
+                {showPw ? 'Hide' : 'Show'}
+              </button>
+            </div>
+            {mode === 'signup' && <PasswordChecklist password={password} />}
+            <div className="row">
+              <label className="check" style={{ margin: 0 }}>
+                <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep me signed in
+              </label>
+              {mode === 'signin' && (
+                <button type="button" className="lnk" onClick={() => switchMode('forgot')}>
+                  Forgot password?
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        {mode === 'forgot' && <div style={{ height: 20 }} />}
+
+        <button
+          className="btn"
+          type="submit"
+          data-state={status}
+          disabled={loading || done}
+        >
+          <span className="spin" />
+          <span>{done ? 'Signed in' : loading ? copy.busy : copy.cta}</span>
+        </button>
+        <p className={`msg${msg.ok ? ' ok' : ''}`} role="alert" aria-live="polite">
+          {msg.text}
+        </p>
+
+        {mode === 'signin' && (
+          <>
+            <div className="or">or</div>
+            <button className="sso" type="button" onClick={handleSso} disabled={ssoBusy || loading || done}>
+              {ssoBusy ? 'Redirecting…' : 'Continue with SSO'}
+            </button>
+          </>
+        )}
+      </form>
+      <p className="note">Authorized personnel only. Sessions are logged.</p>
+      <p className="swap">
+        {mode === 'signin' && (
+          <>
+            Don&apos;t have an account?{' '}
+            <button type="button" className="lnk" onClick={() => switchMode('signup')}>
+              Sign up
+            </button>
+          </>
+        )}
+        {mode === 'signup' && (
+          <>
+            Have an account?{' '}
+            <button type="button" className="lnk" onClick={() => switchMode('signin')}>
+              Sign in
+            </button>
+          </>
+        )}
+        {mode === 'forgot' && (
+          <button type="button" className="lnk" onClick={() => switchMode('signin')}>
+            Back to sign in
+          </button>
+        )}
+      </p>
+    </AuthLayout>
   );
 }

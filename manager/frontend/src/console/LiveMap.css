@@ -1,0 +1,324 @@
+/* Live Map. Scoped with lm- so it cannot touch the rest of the console. Colors
+   come from the console theme variables, so every theme and light/dark works. */
+.lm-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: var(--gap, 12px);
+    align-items: start
+}
+
+.lm-card {
+    padding-bottom: 10px
+}
+
+.lm-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    margin-bottom: 6px
+}
+
+.lm-ctl {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap
+}
+
+.lm-b {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px
+}
+
+.lm-b svg {
+    width: 13px;
+    height: 13px
+}
+
+.lm-b:disabled {
+    opacity: .5;
+    cursor: default
+}
+
+.lm-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+    letter-spacing: .14em;
+    font-weight: 700;
+    color: var(--ok)
+}
+
+.lm-live i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 0 currentColor;
+    animation: lm-beat 1.8s ease-out infinite
+}
+
+.lm-live.off {
+    color: var(--mute)
+}
+
+.lm-live.off i {
+    animation: none
+}
+
+@keyframes lm-beat {
+    0% {
+        box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 60%, transparent)
+    }
+
+    100% {
+        box-shadow: 0 0 0 8px transparent
+    }
+}
+
+.lm-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    font: 13px var(--mono);
+    overflow: visible
+}
+
+.lm-svg text {
+    fill: var(--ink)
+}
+
+.lm-col {
+    fill: var(--mute) !important;
+    font-size: 10.5px;
+    letter-spacing: .16em
+}
+
+.lm-lbl {
+    fill: var(--mute) !important;
+    font-size: 12px
+}
+
+.lm-empty {
+    fill: var(--mute) !important;
+    font-size: 12px
+}
+
+/* links */
+.lm-links path {
+    fill: none
+}
+
+.lm-mesh {
+    stroke: var(--ink);
+    stroke-width: .6;
+    opacity: .05
+}
+
+.lm-seen {
+    stroke: var(--a1);
+    stroke-width: 1;
+    opacity: .22
+}
+
+.lm-flow {
+    stroke: var(--a1);
+    stroke-width: 1.2;
+    opacity: .34;
+    stroke-dasharray: 3 8;
+    animation: lm-dash 1.8s linear infinite
+}
+
+.lm-flow.o {
+    opacity: .5
+}
+
+@keyframes lm-dash {
+    to {
+        stroke-dashoffset: -22
+    }
+}
+
+/* nodes */
+.lm-box {
+    fill: color-mix(in srgb, var(--panel) 88%, var(--bg));
+    stroke: var(--line);
+    stroke-width: 1;
+    transition: stroke .25s
+}
+
+.lm-box.dashed {
+    stroke-dasharray: 4 4
+}
+
+.lm-box.oc {
+    stroke: var(--oc);
+    fill: color-mix(in srgb, var(--oc) 10%, var(--panel))
+}
+
+.lm-node:hover .lm-box {
+    stroke: var(--a1)
+}
+
+.lm-node.idle text {
+    fill: var(--mute)
+}
+
+.lm-cnt {
+    fill: var(--a1) !important;
+    font-weight: 700;
+    font-size: 12px
+}
+
+.lm-cnt.big {
+    fill: var(--oc) !important;
+    font-size: 15px
+}
+
+.lm-node.out text:first-of-type {
+    font-weight: 600
+}
+
+.lm-ring {
+    fill: none;
+    stroke: var(--a1);
+    stroke-width: 2;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: lm-ring .9s ease-out forwards;
+    pointer-events: none
+}
+
+.lm-node.out .lm-ring {
+    stroke: var(--oc)
+}
+
+@keyframes lm-ring {
+    from {
+        opacity: .9;
+        transform: scale(1)
+    }
+
+    to {
+        opacity: 0;
+        transform: scale(1.35)
+    }
+}
+
+.lm-core {
+    fill: color-mix(in srgb, var(--a1) 12%, var(--panel));
+    stroke: var(--a1);
+    stroke-width: 1.6;
+    filter: drop-shadow(0 0 10px color-mix(in srgb, var(--a1) 55%, transparent))
+}
+
+.lm-orbit {
+    fill: none;
+    stroke: var(--a1);
+    stroke-width: 1;
+    stroke-dasharray: 2 7;
+    opacity: .5;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: lm-spin 28s linear infinite
+}
+
+@keyframes lm-spin {
+    to {
+        transform: rotate(360deg)
+    }
+}
+
+/* feed */
+.lm-feed ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px
+}
+
+.lm-item {
+    display: flex;
+    gap: 9px;
+    padding: 9px 2px;
+    border-top: 1px solid var(--line);
+    animation: lm-in .45s ease-out
+}
+
+.lm-item:first-child {
+    border-top: 0
+}
+
+.lm-item>i {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-top: 6px
+}
+
+.lm-item b {
+    font-size: 12px
+}
+
+.lm-item p {
+    margin: 2px 0 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    overflow-wrap: anywhere
+}
+
+.lm-item small {
+    color: var(--mute);
+    font-size: 10.5px
+}
+
+.lm-tag {
+    margin-inline-start: 7px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase
+}
+
+.lm-tag.blocked {
+    color: var(--crit)
+}
+
+.lm-tag.logged {
+    color: var(--warn)
+}
+
+.lm-tag.allowed {
+    color: var(--ok)
+}
+
+@keyframes lm-in {
+    from {
+        opacity: 0;
+        transform: translateY(-8px)
+    }
+}
+
+@media(max-width:1100px) {
+    .lm-grid {
+        grid-template-columns: 1fr
+    }
+}
+
+@media(prefers-reduced-motion:reduce) {
+
+    .lm-flow,
+    .lm-orbit,
+    .lm-live i,
+    .lm-ring,
+    .lm-item {
+        animation: none !important
+    }
+}

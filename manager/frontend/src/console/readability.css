@@ -1,0 +1,100 @@
+/* Readability pass for the console: bigger text, stronger contrast, clearer
+   sidebar. Loaded after console.css and legacy.css, so it only has to override.
+
+   To change the text size, edit ONLY the --u number just below
+   (1.0 small, 1.1 clear, 1.2 large, 1.3 extra large). */
+
+.ac {
+  /* >>> ONE KNOB: change --u to make ALL console text bigger or smaller <<<
+     1.0 = small    1.1 = clear (default)    1.2 = large    1.3 = extra large */
+  --u: 1.1;
+  --fs: calc(15.5px * var(--u));
+  --nav-fs: calc(15.5px * var(--u));
+  --side-w: calc(256px * var(--u));
+}
+
+/* ---- contrast: lift the "muted" grey toward the main text colour.
+   (0,3,0) specificity so it beats every theme/mode block in console.css ---- */
+.ac[data-theme][data-mode] {
+  --mute: color-mix(in srgb, var(--ink) 72%, var(--bg));
+}
+.ac {
+  font-size: var(--fs);
+  line-height: 1.5;
+}
+
+/* ---- sidebar ---- */
+.ac .ac-brand small { font-size: calc(11.5px * var(--u)); }
+
+.ac .ac-grp {
+  font-size: calc(12.5px * var(--u));
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  margin: 20px 8px 6px;
+  color: var(--mute);
+}
+
+.ac .ac-nav {
+  font-size: var(--nav-fs);
+  font-weight: 500;
+  padding: 9px 11px;
+  gap: 10px;
+  color: color-mix(in srgb, var(--ink) 82%, var(--bg));
+}
+.ac .ac-nav:before { width: 7px; height: 7px; opacity: 0.85; }
+.ac .ac-nav:hover { color: var(--ink); background: color-mix(in srgb, var(--a1) 9%, var(--panel)); }
+.ac .ac-nav.act {
+  color: var(--a1);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--a1) 12%, var(--panel));
+  box-shadow: inset 0 0 0 1px var(--line), inset 3px 0 0 var(--a1);
+}
+.ac[dir="rtl"] .ac-nav.act { box-shadow: inset 0 0 0 1px var(--line), inset -3px 0 0 var(--a1); }
+.ac .ac-nav b { font-size: calc(12.5px * var(--u)); padding: 1px 8px; font-weight: 700; }
+
+@media (min-width: 901px) {
+  .ac .ac-side { width: var(--side-w); }
+}
+
+/* ---- top bar ---- */
+.ac .ac-search { font-size: calc(14.5px * var(--u)); padding: 8px 12px; }
+.ac .ac-btn { font-size: calc(14.5px * var(--u)); padding: 8px 13px; }
+
+/* ---- page headings and text ---- */
+.ac .ac-h1 { font-size: calc(24px * var(--u)); }
+.ac .ac-sub { font-size: calc(15px * var(--u)); }
+.ac .ac-h2 { font-size: calc(17px * var(--u)); margin-bottom: 3px; }
+.ac .ac-d { font-size: calc(14px * var(--u)); }
+.ac .ac-note { font-size: calc(14px * var(--u)); }
+.ac .ac-drawer h3 { font-size: calc(12.5px * var(--u)); }
+.ac .ac-opt { font-size: calc(14px * var(--u)); }
+
+/* ---- cards ---- */
+.ac .ac-card { border-color: color-mix(in srgb, var(--mute) 22%, var(--line)); }
+.ac .ac-k { gap: 13px; }
+.ac .ac-k svg { width: 46px; height: 46px; padding: 11px; }
+.ac .ac-k p { font-size: calc(14.5px * var(--u)); }
+.ac .ac-k strong { font-size: calc(32px * var(--u)); line-height: 1.15; }
+.ac .ac-k small { font-size: calc(13.5px * var(--u)); }
+
+/* ---- charts and bars ---- */
+.ac .ac-ax { font-size: calc(13px * var(--u)); }
+.ac .ac-row span:first-child { width: calc(96px * var(--u)); }
+.ac .ac-row span:last-child { width: calc(40px * var(--u)); }
+.ac .ac-lg { font-size: calc(14.5px * var(--u)); margin: 6px 0; }
+.ac .ac-lg i { width: 9px; height: 9px; }
+.ac .ac-tm { font-size: calc(14.5px * var(--u)); }
+
+/* ---- tables and badges ---- */
+.ac .ac-table th { font-size: calc(13px * var(--u)); font-weight: 600; letter-spacing: 0.04em; color: var(--mute); padding: 9px 10px; }
+.ac .ac-table td { padding: 11px 10px; }
+.ac .ac-bd, .ac .ac-st { font-size: calc(12.5px * var(--u)); padding: 3px 9px; }
+.ac .ac-empty { font-size: calc(15px * var(--u)); }
+
+/* ---- non-console pages (see legacy.css) follow the same scale ---- */
+.ac .ac-legacy { font-size: calc(15px * var(--u)); }
+.ac .ac-legacy .text-sm { font-size: calc(14.5px * var(--u)); }
+.ac .ac-legacy .text-xs { font-size: calc(13px * var(--u)); }
+.ac .ac-legacy .text-lg { font-size: calc(18px * var(--u)); }
+.ac .ac-legacy .text-\[10px\] { font-size: calc(12px * var(--u)); }
+.ac .ac-legacy .text-\[11px\] { font-size: calc(12.5px * var(--u)); }

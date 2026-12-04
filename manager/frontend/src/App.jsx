@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
-import Dashboard from './components/Dashboard';
+import ConsoleShell from './console/ConsoleShell';
 import EndpointsTable from './components/EndpointsTable';
 import LoginPage from './components/LoginPage';
 import ResetPasswordPage from './components/ResetPasswordPage';
@@ -47,6 +47,9 @@ function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
     useAuth();
   const [tab, setTab] = useState('dashboard');
+  // The login page holds itself on screen while it plays its unlock animation
+  // (a session already exists by then), and for its own MFA step.
+  const [loginHold, setLoginHold] = useState(false);
 
   if (loading) {
     return <FullScreenMessage>Loading...</FullScreenMessage>;
@@ -58,8 +61,8 @@ function AppShell() {
     return <ResetPasswordPage />;
   }
 
-  if (!session) {
-    return <LoginPage />;
+  if (!session || loginHold) {
+    return <LoginPage onHold={setLoginHold} />;
   }
 
   // admin/super_admin can't use any part of the console without MFA.
@@ -69,11 +72,13 @@ function AppShell() {
   // Enrolled but this session never completed the challenge (e.g. the tab
   // was closed mid-challenge and reopened with the persisted aal1 session).
   if (mfaRequired && !isFullyAuthenticated) {
-    return <MfaChallengeGate onVerified={refresh} title="Verify your authentication code to continue" />;
+    return <MfaChallengeGate onVerified={refresh} onCancel={signOut} cancelLabel="Sign out" title="Verify your authentication code to continue" />;
   }
 
   const tabs = [
     { id: 'dashboard', label: 'Dashboard' },
+    { id: 'charts', label: 'Charts' },
+    { id: 'live-map', label: 'Live Map' },
     { id: 'endpoints', label: 'Endpoints' },
     { id: 'policies', label: 'Policies' },
     { id: 'file-activity', label: 'File Activity' },
@@ -91,53 +96,38 @@ function AppShell() {
     { id: 'security', label: 'Security' },
   ];
 
+  // The console shell (sidebar, top bar, themes) renders the Dashboard and
+  // Charts pages itself; every other tab is passed in as children and shown
+  // on a light panel until it is restyled.
   return (
-    <div className="min-h-screen bg-slate-100 p-8">
-      <div className="mx-auto max-w-6xl">
-        <div className="mb-6 flex items-center justify-between">
-          <h1 className="text-2xl font-semibold text-slate-900">Aegis DLP Manager</h1>
-          <nav className="flex items-center gap-2">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`rounded-md px-3 py-1.5 text-sm font-medium ${
-                  tab === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-            <AlertCenter />
-            {NOTIFICATIONS_ROLES.has(role) && <DesktopNotifier />}
-            <button
-              type="button"
-              onClick={signOut}
-              className="rounded-md px-3 py-1.5 text-sm font-medium text-slate-500 hover:bg-slate-200"
-            >
-              Sign out
-            </button>
-          </nav>
-        </div>
-        {tab === 'dashboard' && <Dashboard />}
-        {tab === 'endpoints' && <EndpointsTable />}
-        {tab === 'policies' && <PoliciesPage />}
-        {tab === 'file-activity' && <FileActivityPage />}
-        {tab === 'browser-activity' && <BrowserActivityPage />}
-        {tab === 'print-activity' && <PrintActivityPage />}
-        {tab === 'usb-devices' && <UsbDevicesPage />}
-        {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
-        {tab === 'network' && <NetworkMonitoringPage />}
-        {tab === 'incidents' && <IncidentsPage />}
-        {tab === 'reports' && <ReportsPage />}
-        {tab === 'notifications' && <NotificationsPage />}
-        {tab === 'login-history' && <LoginHistoryPage />}
-        {tab === 'audit-log' && <AuditLogsPage />}
-        {tab === 'users' && <UsersPage />}
-        {tab === 'security' && <MfaSettingsPage />}
-      </div>
-    </div>
+    <ConsoleShell
+      tabs={tabs}
+      tab={tab}
+      onTab={setTab}
+      onSignOut={signOut}
+      extras={
+        <>
+          <AlertCenter />
+          {NOTIFICATIONS_ROLES.has(role) && <DesktopNotifier />}
+        </>
+      }
+    >
+      {tab === 'endpoints' && <EndpointsTable />}
+      {tab === 'policies' && <PoliciesPage />}
+      {tab === 'file-activity' && <FileActivityPage />}
+      {tab === 'browser-activity' && <BrowserActivityPage />}
+      {tab === 'print-activity' && <PrintActivityPage />}
+      {tab === 'usb-devices' && <UsbDevicesPage />}
+      {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
+      {tab === 'network' && <NetworkMonitoringPage />}
+      {tab === 'incidents' && <IncidentsPage />}
+      {tab === 'reports' && <ReportsPage />}
+      {tab === 'notifications' && <NotificationsPage />}
+      {tab === 'login-history' && <LoginHistoryPage />}
+      {tab === 'audit-log' && <AuditLogsPage />}
+      {tab === 'users' && <UsersPage />}
+      {tab === 'security' && <MfaSettingsPage />}
+    </ConsoleShell>
   );
 }
 
