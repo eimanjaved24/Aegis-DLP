@@ -96,3 +96,53 @@ def test_merge_repeat_adds_renamed_copies(tmp_path):
     assert (tmp_path / "main/labels/train/a-r2.txt").is_file()
     with pytest.raises(ValueError):
         ds.merge(tmp_path / "own", tmp_path / "main2", repeat=0)
+
+
+def test_coco80_names_and_indices():
+    from wcd.common import COCO80
+    assert len(COCO80) == 80
+    assert (COCO80[67], COCO80[65], COCO80[73], COCO80[66], COCO80[64], COCO80[63]) == \
+           ("cell phone", "remote", "book", "keyboard", "mouse", "laptop")
+
+
+def test_class_map_with_coco_targets(tmp_path):
+    import yaml
+    cm = tmp_path / "cm.yaml"
+    cm.write_text(yaml.safe_dump({"targets": "coco80", "mapping": {0: "cell phone", 1: None, 2: "remote", 3: 73}}))
+    m = ds.load_class_map(cm)
+    assert m.mapping == {0: 67, 1: None, 2: 65, 3: 73}
+    cm.write_text(yaml.safe_dump({"targets": "coco80", "mapping": {0: "phone"}}))     # "phone" is not a COCO name
+    with pytest.raises(ValueError):
+        ds.load_class_map(cm)
+    cm.write_text(yaml.safe_dump({"targets": "coco80", "mapping": {0: 80}}))          # id out of range
+    with pytest.raises(ValueError):
+        ds.load_class_map(cm)
+
+
+def test_shipped_class_maps_load():
+    for name in ("own_to_coco", "openimages_to_coco", "oi_lookalikes_to_coco", "own_lookalikes_to_coco", "openimages", "coco"):
+        ds.load_class_map(Path(__file__).resolve().parent.parent / "class_maps" / f"{name}.yaml")
+
+
+def test_coco_pipeline_remap_validate_split_stats(tmp_path):
+    import yaml
+    src = tmp_path / "src"
+    (src / "images").mkdir(parents=True); (src / "labels").mkdir(parents=True)
+    for i in range(6):
+        Image.new("RGB", (32, 32)).save(src / "images" / f"x{i}.jpg")
+        (src / "labels" / f"x{i}.txt").write_text("0 0.5 0.5 0.3 0.3\n1 0.2 0.2 0.1 0.1\n" if i % 2 == 0 else "0 0.5 0.5 0.3 0.3\n")
+    cm = tmp_path / "cm.yaml"
+    cm.write_text(yaml.safe_dump({"targets": "coco80", "mapping": {0: "cell phone", 1: "remote"}}))
+    rep = ds.remap(src, tmp_path / "coco", ds.load_class_map(cm))
+    assert rep["written"] == 6
+    assert ds.validate(tmp_path / "coco")["ok"] is False            # class 67 is out of range for the 2-class default
+    assert ds.validate(tmp_path / "coco", n_classes=80)["ok"] is True
+    ds.split(tmp_path / "coco", tmp_path / "ds", ratios=(0.5, 0.25, 0.25), seed=1, names=ds.NAME_SETS["coco80"])
+    data = yaml.safe_load((tmp_path / "ds" / "data.yaml").read_text())
+    assert len(data["names"]) == 80 and data["names"][67] == "cell phone"
+    st = ds.stats(tmp_path / "ds", names=ds.NAME_SETS["coco80"])
+    boxes = {}
+    for split_stats in st.values():
+        for k, v in split_stats["boxes"].items():
+            boxes[k] = boxes.get(k, 0) + v
+    assert boxes == {"cell phone": 6, "remote": 3}

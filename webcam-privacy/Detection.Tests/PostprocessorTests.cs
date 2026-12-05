@@ -46,7 +46,7 @@ public class PostprocessorTests
 
     [Fact]
     public void Matches_python_reference_for_both_classes() =>
-        Expect(YoloPostprocessor.Decode(ParityTensor(), Both, 0.25, 0.45, Lb, 1280, 720),
+        Expect(YoloPostprocessor.Decode(ParityTensor(), Both, 0.25, 0.45, Lb, 1280, 720, compete: false),
             ("phone", 0.90, 300, 170, 500, 470),
             ("camera", 0.85, 1040, 520, 1200, 600),
             ("camera", 0.62, 960, 680, 1040, 720),
@@ -55,18 +55,45 @@ public class PostprocessorTests
 
     [Fact]
     public void Matches_python_reference_phone_only() =>
-        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [0] = "phone" }, 0.25, 0.45, Lb, 1280, 720),
+        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [0] = "phone" }, 0.25, 0.45, Lb, 1280, 720, compete: false),
             ("phone", 0.90, 300, 170, 500, 470),
             ("phone", 0.45, 960, 680, 1040, 720),
             ("phone", 0.40, 590, 270, 690, 370));
 
     [Fact]
     public void Matches_python_reference_camera_only() =>
-        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [1] = "camera" }, 0.25, 0.45, Lb, 1280, 720),
+        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [1] = "camera" }, 0.25, 0.45, Lb, 1280, 720, compete: false),
             ("camera", 0.85, 1040, 520, 1200, 600),
             ("camera", 0.62, 960, 680, 1040, 720),
             ("camera", 0.60, 740, 60, 860, 180),
             ("camera", 0.30, 590, 270, 690, 370));
+
+    [Fact]
+    public void Compete_mode_matches_python_reference_when_a_class_is_not_wanted()
+    {
+        // expected values from wcd/reference.py decode(..., class_ids={0}, compete=True) / ({1}) on the same tensor
+        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [0] = "phone" }, 0.25, 0.45, Lb, 1280, 720, compete: true),
+            ("phone", 0.90, 300, 170, 500, 470),
+            ("phone", 0.40, 590, 270, 690, 370));   // anchor 8 is dropped: the camera class (0.62) beats phone (0.45)
+        Expect(YoloPostprocessor.Decode(ParityTensor(), new Dictionary<int, string> { [1] = "camera" }, 0.25, 0.45, Lb, 1280, 720, compete: true),
+            ("camera", 0.85, 1040, 520, 1200, 600),
+            ("camera", 0.62, 960, 680, 1040, 720),
+            ("camera", 0.60, 740, 60, 860, 180));
+    }
+
+    [Fact]
+    public void A_lookalike_class_wins_the_same_anchor_only_in_compete_mode()
+    {
+        // COCO-like 80 classes: anchor 0 scores "remote" (65) 0.60 and "cell phone" (67) 0.40
+        var o = Fx.Output(80, 100, (320, 320, 100, 100, 65, 0.60f));
+        o.Data[(4 + 67) * 100 + 0] = 0.40f;
+        var phone = new Dictionary<int, string> { [67] = "phone" };
+        var lb = new LetterboxInfo(1, 0, 0, 640, 640);
+        Assert.Single(YoloPostprocessor.Decode(o, phone, 0.3, 0.45, lb, 640, 640, compete: false));
+        Assert.Empty(YoloPostprocessor.Decode(o, phone, 0.3, 0.45, lb, 640, 640, compete: true));
+        o.Data[(4 + 67) * 100 + 0] = 0.70f;   // now the phone wins
+        Assert.Single(YoloPostprocessor.Decode(o, phone, 0.3, 0.45, lb, 640, 640, compete: true));
+    }
 
     [Fact]
     public void Coco_style_model_maps_only_cell_phone_index()

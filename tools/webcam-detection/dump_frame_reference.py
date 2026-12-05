@@ -30,6 +30,7 @@ def main() -> int:
     ap.add_argument("--out-dir", default="parity")
     ap.add_argument("--conf", type=float, default=0.30)
     ap.add_argument("--iou", type=float, default=0.45)
+    ap.add_argument("--no-compete", action="store_true", help="score only the wanted classes (the C# engine default is to let all classes compete)")
     ap.add_argument("--max-side", type=int, default=1280, help="downscale so the long side is at most this (0 = keep)")
     a = ap.parse_args()
 
@@ -50,7 +51,7 @@ def main() -> int:
     sess = ort.InferenceSession(str(mpath), providers=["CPUExecutionProvider"])
     x, r, pad = ref.preprocess(bgr, size)
     out = sess.run(None, {sess.get_inputs()[0].name: x})[0]
-    dets = ref.decode(out, a.conf, a.iou, r, pad, (h, w), class_ids=set(class_map))
+    dets = ref.decode(out, a.conf, a.iou, r, pad, (h, w), class_ids=set(class_map), compete=not a.no_compete)
     kept = []
     for d in dets:
         x1, y1, x2, y2 = d["box"]

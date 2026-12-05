@@ -8,6 +8,19 @@ from dataclasses import dataclass
 # Must match docs/webcam-privacy-contract.md (`phone`, `camera`).
 CLASSES = ["phone", "camera"]
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+# The official YOLOv8 / COCO 80-class names, in model output order. Used when fine-tuning keeps the full COCO head
+# so look-alike classes (remote, book, keyboard...) still compete with "cell phone".
+COCO80 = ("person bicycle car motorcycle airplane bus train truck boat traffic_light fire_hydrant stop_sign "
+          "parking_meter bench bird cat dog horse sheep cow elephant bear zebra giraffe backpack umbrella handbag tie "
+          "suitcase frisbee skis snowboard sports_ball kite baseball_bat baseball_glove skateboard surfboard "
+          "tennis_racket bottle wine_glass cup fork knife spoon bowl banana apple sandwich orange broccoli carrot "
+          "hot_dog pizza donut cake chair couch potted_plant bed dining_table toilet tv laptop mouse remote keyboard "
+          "cell_phone microwave oven toaster sink refrigerator book clock vase scissors teddy_bear hair_drier "
+          "toothbrush")
+COCO80 = [n.replace("_", " ") for n in COCO80.split()]
+assert len(COCO80) == 80 and COCO80[63:68] == ["laptop", "mouse", "remote", "keyboard", "cell phone"] and COCO80[73] == "book"
+
 TOL = 1e-3  # tolerance for rounding in exported labels
 
 

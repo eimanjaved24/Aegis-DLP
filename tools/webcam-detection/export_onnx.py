@@ -4,6 +4,7 @@ The manifest carries the SHA-256 the agent pins (same pattern as
 EmailModelManifest) and the output-index -> class mapping the C# engine uses:
   pretrained (COCO)  : {"67": "phone"}              (no camera class)
   fine-tuned         : {"0": "phone", "1": "camera"}
+  fine-tuned --coco80: {"67": "phone"}              (full COCO head kept, look-alike classes still compete)
 """
 import argparse
 import hashlib
@@ -13,7 +14,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from wcd.common import CLASSES
+from wcd.common import CLASSES, COCO80
 
 OUTPUT_MAPS = {"pretrained": {"67": "phone"},
                "fine-tuned": {str(i): n for i, n in enumerate(CLASSES)}}
@@ -24,6 +25,7 @@ def main() -> int:
     ap.add_argument("--weights", required=True)
     ap.add_argument("--status", choices=sorted(OUTPUT_MAPS), required=True,
                     help="say honestly what these weights are")
+    ap.add_argument("--coco80", action="store_true", help="weights keep the 80-class COCO head (fine-tuned with --names coco80)")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--opset", type=int, default=12)
     ap.add_argument("--out-dir", default="export")
@@ -34,8 +36,12 @@ def main() -> int:
     import ultralytics
 
     model = YOLO(a.weights)
-    if a.status == "fine-tuned" and [model.names[i] for i in sorted(model.names)] != CLASSES:
-        sys.exit(f"weights classes {model.names} != {CLASSES}; not a fine-tuned phone/camera model")
+    weight_names = [model.names[i] for i in sorted(model.names)]
+    if a.status == "fine-tuned" and a.coco80 and weight_names != COCO80:
+        sys.exit("weights do not have the 80 COCO class names; drop --coco80 for a 2-class phone/camera model")
+    if a.status == "fine-tuned" and not a.coco80 and weight_names != CLASSES:
+        sys.exit(f"weights classes {weight_names[:5]}... != {CLASSES}; use --coco80 for a model that kept the COCO head")
+    class_map = OUTPUT_MAPS["pretrained"] if (a.coco80 and a.status == "fine-tuned") else OUTPUT_MAPS[a.status]
     exported = Path(model.export(format="onnx", imgsz=a.imgsz, opset=a.opset,
                                  simplify=True, dynamic=False, half=False, batch=1))
     out_dir = Path(a.out_dir)
@@ -52,7 +58,7 @@ def main() -> int:
         "imgsz": a.imgsz, "opset": a.opset,
         "input": {"name": inp.name, "shape": inp.shape, "layout": "NCHW, RGB, float32 0..1, letterbox pad 114"},
         "output": {"name": outp.name, "shape": outp.shape, "layout": "(1, 4+num_classes, N) cx,cy,w,h,scores"},
-        "output_class_map": OUTPUT_MAPS[a.status],
+        "output_class_map": class_map,
         "ultralytics_version": ultralytics.__version__, "onnxruntime_version": ort.__version__,
         "license_note": "Ultralytics YOLOv8 weights/code are AGPL-3.0 unless an Enterprise license is held.",
         "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

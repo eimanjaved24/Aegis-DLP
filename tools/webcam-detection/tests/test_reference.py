@@ -89,3 +89,15 @@ def test_preprocess_downscale_by_two_matches_csharp_expectation():
     assert r == 0.5 and (px, py) == (0, 28)
     for col in (0, 5, 64, 127):
         assert np.isclose(x[0, 2, 28 + 10, col], (2 * col + 0.5) / 255, atol=1e-5)
+
+
+def test_decode_compete_lets_a_lookalike_class_win():
+    # same anchor: class 1 ("remote") 0.60 beats class 0 ("phone") 0.40
+    out = np.zeros((1, 7, 100), np.float32)
+    out[0, :4, 0] = (320, 320, 100, 100)
+    out[0, 4, 0], out[0, 5, 0] = 0.40, 0.60
+    kw = dict(conf_thres=0.3, iou_thres=0.45, ratio=1.0, pad=(0, 0), orig_hw=(640, 640), class_ids={0})
+    assert len(ref.decode(out, **kw)) == 1                       # default: only wanted classes are scored
+    assert ref.decode(out, compete=True, **kw) == []             # competing: the look-alike wins, no phone
+    out[0, 4, 0], out[0, 5, 0] = 0.70, 0.60
+    assert len(ref.decode(out, compete=True, **kw)) == 1         # phone wins -> kept

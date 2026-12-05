@@ -98,7 +98,7 @@ public sealed class WebcamDetectionEngine : IDisposable
 
             var candidates = YoloPostprocessor.Decode(
                 output, _activeClassMap, _options.ConfidenceThreshold, _options.IouThreshold,
-                letterbox, frame.Width, frame.Height);
+                letterbox, frame.Width, frame.Height, _options.CompeteWithOtherClasses);
 
             double frameArea = (double)frame.Width * frame.Height;
             var results = new List<DetectionResult>(candidates.Count);

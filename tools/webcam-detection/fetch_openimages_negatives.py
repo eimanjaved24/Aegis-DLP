@@ -16,16 +16,25 @@ from pathlib import Path
 
 POSITIVE = ["Mobile phone", "Camera"]
 LOOKALIKES = ["Remote control", "Book", "Tablet computer", "Computer mouse", "Calculator", "Computer keyboard"]
+# With --keep-lookalike-labels the boxes are KEPT (not exported as empty), for models that keep COCO's look-alike
+# classes. Order = ids 0..4 = class_maps/oi_lookalikes_to_coco.yaml.
+KEEP_LABELS = ["Remote control", "Book", "Computer keyboard", "Computer mouse", "Laptop"]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="downloads/oi-negatives")
     ap.add_argument("--count", type=int, default=300, help="negative images to export")
-    ap.add_argument("--classes", nargs="+", default=LOOKALIKES)
+    ap.add_argument("--classes", nargs="+", default=None, help="look-alike classes to load")
+    ap.add_argument("--keep-lookalike-labels", action="store_true",
+                    help="export the look-alike boxes as labels (ids per class_maps/oi_lookalikes_to_coco.yaml) instead of empty files")
     ap.add_argument("--split", default="test", help="Open Images split to draw from. 'test' avoids FiftyOne preferring "
                     "the phone/camera images already cached from the positives download.")
     a = ap.parse_args()
+    if a.classes is None:
+        a.classes = KEEP_LABELS if a.keep_lookalike_labels else LOOKALIKES
+    elif a.keep_lookalike_labels and a.classes != KEEP_LABELS:
+        sys.exit(f"--keep-lookalike-labels needs exactly these classes, in this order: {KEEP_LABELS}")
 
     import fiftyone as fo
     import fiftyone.zoo as foz
@@ -48,13 +57,15 @@ def main() -> int:
     view = ds.select(keep_ids).take(min(a.count, len(keep_ids)), seed=51)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    # Exporting with classes=POSITIVE drops the look-alike boxes, leaving an empty label file per image.
+    export_classes = KEEP_LABELS if a.keep_lookalike_labels else POSITIVE
+    # Without the flag, exporting with classes=POSITIVE drops the look-alike boxes, leaving an empty label file per image.
     view.export(export_dir=str(out), dataset_type=fo.types.YOLOv5Dataset, label_field="ground_truth",
-                classes=POSITIVE, split="train")
+                classes=export_classes, split="train")
 
-    bad = [p for p in (out / "labels").rglob("*.txt") if p.read_text().strip()]
-    if bad:
-        sys.exit(f"ABORT: {len(bad)} exported label files are not empty (e.g. {bad[0]}); do not use this export.")
+    if not a.keep_lookalike_labels:
+        bad = [p for p in (out / "labels").rglob("*.txt") if p.read_text().strip()]
+        if bad:
+            sys.exit(f"ABORT: {len(bad)} exported label files are not empty (e.g. {bad[0]}); do not use this export.")
     n = len(list((out / "images").rglob("*.jpg")))
     (out / "SOURCE.txt").write_text(
         f"Open Images V7 hard negatives, downloaded {dt.date.today()} via FiftyOne. Look-alike classes: {a.classes}.\n"

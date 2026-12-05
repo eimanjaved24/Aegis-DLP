@@ -30,6 +30,9 @@ def main() -> int:
     ap.add_argument("--iou", type=float, default=0.45)
     ap.add_argument("--max-side", type=int, default=1280)
     ap.add_argument("--out", default="annotated")
+    ap.add_argument("--compete", action="store_true",
+                    help="score ALL model classes and keep a detection only if a wanted class wins (e.g. the COCO model's "
+                         "'remote' beats 'cell phone'); default scores only the wanted classes")
     a = ap.parse_args()
 
     import onnxruntime as ort
@@ -60,7 +63,9 @@ def main() -> int:
         x, r, pad = ref.preprocess(bgr, size)
         out = sess.run(None, {in_name: x})[0]
         dets = []
-        for d in ref.decode(out, a.conf, a.iou, r, pad, (h, w), class_ids=set(class_map)):
+        for d in ref.decode(out, a.conf, a.iou, r, pad, (h, w), class_ids=None if a.compete else set(class_map)):
+            if d["class_id"] not in class_map:
+                continue                    # a look-alike class won (only possible with --compete)
             x1, y1, x2, y2 = d["box"]
             if MIN_AREA <= (x2 - x1) * (y2 - y1) / (w * h) <= MAX_AREA:
                 dets.append((class_map[d["class_id"]], d["confidence"], (x1, y1, x2, y2)))

@@ -19,7 +19,9 @@ from pathlib import Path
 import yaml
 from PIL import Image
 
-from .common import CLASSES, IMAGE_EXTS, Box, format_box, parse_label_text
+from .common import CLASSES, COCO80, IMAGE_EXTS, Box, format_box, parse_label_text
+
+NAME_SETS = {"project": CLASSES, "coco80": COCO80}
 
 SPLITS = ("train", "val", "test")
 
@@ -93,15 +95,25 @@ class ClassMap:
 
 
 def load_class_map(path) -> ClassMap:
+    """YAML: `mapping: {source_id: target_name_or_id_or_null}`, optional `unmapped: error|drop` and
+    `targets: project|coco80` (which class list target names refer to; default project = phone/camera)."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    targets = data.get("targets", "project")
+    if targets not in NAME_SETS:
+        raise ValueError(f"`targets` must be one of {sorted(NAME_SETS)}")
+    names = NAME_SETS[targets]
     out = {}
     for k, v in (data.get("mapping") or {}).items():
         if v is None:
             out[int(k)] = None
-        elif v in CLASSES:
-            out[int(k)] = CLASSES.index(v)
+        elif isinstance(v, int):
+            if not 0 <= v < len(names):
+                raise ValueError(f"target id {v} out of range for `{targets}`")
+            out[int(k)] = v
+        elif v in names:
+            out[int(k)] = names.index(v)
         else:
-            raise ValueError(f"target class {v!r} must be one of {CLASSES} or null")
+            raise ValueError(f"target class {v!r} must be one of the `{targets}` names or null")
     unmapped = data.get("unmapped", "error")
     if unmapped not in ("error", "drop"):
         raise ValueError("`unmapped` must be 'error' or 'drop'")
@@ -192,7 +204,7 @@ def group_key(stem: str, group_regex: str | None = None) -> str:
 
 
 def split(src, dst, ratios=(0.8, 0.1, 0.1), seed: int = 42,
-          group_regex: str | None = None, hold_out=()) -> dict:
+          group_regex: str | None = None, hold_out=(), names=None) -> dict:
     src, dst = Path(src), Path(dst)
     if abs(sum(ratios) - 1.0) > 1e-6 or any(r < 0 for r in ratios):
         raise ValueError("ratios must be non-negative and sum to 1")
@@ -237,7 +249,7 @@ def split(src, dst, ratios=(0.8, 0.1, 0.1), seed: int = 42,
             shutil.copy2(img, dst / "images" / name / img.name)
             shutil.copy2(lab, dst / "labels" / name / f"{img.stem}.txt")
     data = {"train": "images/train", "val": "images/val",
-            "names": {i: n for i, n in enumerate(CLASSES)}}
+            "names": {i: n for i, n in enumerate(names or CLASSES)}}
     if assign["test"]:
         data["test"] = "images/test"
     # no `path:` key -> Ultralytics resolves relative to this file's folder
@@ -290,7 +302,8 @@ def _split_of(img: Path) -> str:
     return "all"
 
 
-def stats(root) -> dict:
+def stats(root, names=None) -> dict:
+    names = list(names or CLASSES)
     out = defaultdict(lambda: {"images": 0, "empty_images": 0, "boxes": Counter(),
                                "area_buckets": Counter(), "sizes": Counter()})
     for img, lab in find_pairs(Path(root)):
@@ -307,7 +320,7 @@ def stats(root) -> dict:
         if not boxes:
             s["empty_images"] += 1
         for b in boxes:
-            s["boxes"][CLASSES[b.cls] if b.cls < len(CLASSES) else f"id{b.cls}"] += 1
+            s["boxes"][names[b.cls] if b.cls < len(names) else f"id{b.cls}"] += 1
             a = b.w * b.h
             s["area_buckets"]["<0.1% (tiny)" if a < 0.001 else
                               "0.1-1% (small)" if a < 0.01 else
@@ -324,12 +337,13 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("organize"); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--prefix")
     p = sub.add_parser("remap"); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--class-map", required=True)
-    p = sub.add_parser("validate"); p.add_argument("root")
+    p = sub.add_parser("validate"); p.add_argument("root"); p.add_argument("--n-classes", type=int, default=len(CLASSES), help="80 for COCO-style datasets")
     p = sub.add_parser("split"); p.add_argument("src"); p.add_argument("dst")
     p.add_argument("--ratios", type=float, nargs=3, default=[0.8, 0.1, 0.1])
     p.add_argument("--seed", type=int, default=42); p.add_argument("--group-regex")
     p.add_argument("--hold-out", nargs="+", default=[], metavar="GROUP", help="whole groups to force into the test split")
-    p = sub.add_parser("stats"); p.add_argument("root")
+    p.add_argument("--names", choices=sorted(NAME_SETS), default="project", help="class names written to data.yaml")
+    p = sub.add_parser("stats"); p.add_argument("root"); p.add_argument("--names", choices=sorted(NAME_SETS), default="project")
     p = sub.add_parser("merge"); p.add_argument("src"); p.add_argument("dst"); p.add_argument("--split", default="train"); p.add_argument("--repeat", type=int, default=1)
     a = ap.parse_args(argv)
 
@@ -338,13 +352,13 @@ def main(argv=None) -> int:
     elif a.cmd == "remap":
         res = remap(a.src, a.dst, load_class_map(a.class_map))
     elif a.cmd == "validate":
-        res = validate(a.root)
+        res = validate(a.root, a.n_classes)
     elif a.cmd == "split":
-        res = split(a.src, a.dst, tuple(a.ratios), a.seed, a.group_regex, a.hold_out)
+        res = split(a.src, a.dst, tuple(a.ratios), a.seed, a.group_regex, a.hold_out, NAME_SETS[a.names])
     elif a.cmd == "merge":
         res = merge(a.src, a.dst, a.split, a.repeat)
     else:
-        res = stats(a.root)
+        res = stats(a.root, NAME_SETS[a.names])
     print(json.dumps(res, indent=2))
     return 0 if res.get("ok", True) else 1
 

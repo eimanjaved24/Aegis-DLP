@@ -29,6 +29,14 @@ public sealed class DetectionOptions
     /// <summary>Boxes larger than this fraction of the frame are treated as noise.</summary>
     public double MaxBoxAreaFraction { get; init; } = 0.95;
 
+    /// <summary>
+    /// true (default): every model class is scored and a detection counts only if a wanted class wins, so look-alike
+    /// classes the model knows (COCO's remote, book, laptop...) suppress false alarms. false: only the wanted classes
+    /// are scored (more recall on a 2-class model, but a remote that scores 0.4 as a phone is reported).
+    /// Measured on the author's webcam photos, competing cut false alarms from about 90% to 7% on a COCO model.
+    /// </summary>
+    public bool CompeteWithOtherClasses { get; init; } = true;
+
     /// <summary>ONNX Runtime threads. Keep low so the agent does not hog the CPU.</summary>
     public int IntraOpThreads { get; init; } = 2;
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from wcd.common import CLASSES
+from wcd.common import CLASSES, COCO80
 
 
 def main() -> int:
@@ -26,14 +26,20 @@ def main() -> int:
     ap.add_argument("--fraction", type=float, default=1.0, help="use a fraction of train set (quick CPU trials)")
     ap.add_argument("--project", default="runs", help="output folder (made absolute; Ultralytics otherwise puts it under the git root)")
     ap.add_argument("--name", default="phone-camera")
+    ap.add_argument("--names", choices=("project", "coco80"), default="project",
+                    help="class set in data.yaml: project = phone/camera (2 classes); coco80 = keep the full COCO head so "
+                         "look-alikes (remote, book...) still compete with 'cell phone'")
+    ap.add_argument("--freeze", type=int, default=None, help="freeze the first N layers (e.g. 10 = the backbone) to protect "
+                    "pretrained features when fine-tuning on little data")
     ap.add_argument("--resume", metavar="LAST_PT", help="continue an interrupted run from its weights/last.pt (other options come from the saved run)")
     a = ap.parse_args()
 
     data = Path(a.data)
     cfg = yaml.safe_load(data.read_text(encoding="utf-8"))
     names = [cfg["names"][k] for k in sorted(cfg["names"])] if isinstance(cfg["names"], dict) else cfg["names"]
-    if names != CLASSES:
-        sys.exit(f"data.yaml names {names} != expected {CLASSES}")
+    expected = CLASSES if a.names == "project" else COCO80
+    if names != expected:
+        sys.exit(f"data.yaml names do not match --names {a.names} ({len(names)} names in the file, expected {len(expected)})")
     train_dir = data.parent / cfg["train"]
     if not train_dir.is_dir() or not any(train_dir.iterdir()):
         sys.exit(f"no training images at {train_dir}")
@@ -47,7 +53,7 @@ def main() -> int:
     else:
         model = YOLO(a.model)
         model.train(data=str(data), imgsz=a.imgsz, epochs=a.epochs, batch=a.batch, device="cpu",
-                    workers=a.workers, patience=a.patience, fraction=a.fraction,
+                    workers=a.workers, patience=a.patience, fraction=a.fraction, freeze=a.freeze,
                     project=str(Path(a.project).resolve()), name=a.name, exist_ok=False)
     save_dir = Path(model.trainer.save_dir)
     imgsz = int(model.trainer.args.imgsz)        # correct even when resuming
@@ -57,7 +63,7 @@ def main() -> int:
     split = "test" if "test" in cfg else "val"
     m = final.val(data=str(data), split=split, imgsz=imgsz, device="cpu", batch=1,
                   project=str(save_dir), name="test-eval", exist_ok=True)
-    per_class = {CLASSES[int(c)]: {"precision": float(m.box.p[i]), "recall": float(m.box.r[i]),
+    per_class = {expected[int(c)]: {"precision": float(m.box.p[i]), "recall": float(m.box.r[i]),
                                    "map50": float(m.box.ap50[i]), "map50_95": float(m.box.ap[i])}
                  for i, c in enumerate(m.box.ap_class_index)}
     report = {"status": "fine-tuned", "weights": str(best), "base_model": a.model, "save_dir": str(save_dir),

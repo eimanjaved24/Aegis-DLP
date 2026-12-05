@@ -80,7 +80,7 @@ def main() -> int:
         x, r, pad = ref.preprocess(f, imgsz)
         t1 = time.perf_counter()
         out = sess.run(None, {in_name: x})[0]
-        dets = ref.decode(out, a.conf, a.iou, r, pad, f.shape[:2], class_ids=class_map or None)
+        dets = ref.decode(out, a.conf, a.iou, r, pad, f.shape[:2], class_ids=set(class_map) or None, compete=True)
         t2 = time.perf_counter()
         peak_rss = max(peak_rss, proc.memory_info().rss)
         if i >= a.warmup:

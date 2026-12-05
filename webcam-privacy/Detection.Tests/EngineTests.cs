@@ -67,6 +67,19 @@ public class EngineTests
     }
 
     [Fact]
+    public void Lookalike_class_suppresses_a_phone_by_default_and_not_when_competition_is_off()
+    {
+        // 80-class output: "remote" (65) 0.60 beats "cell phone" (67) 0.40 on the same anchor
+        var o = Fx.Output(80, 100, (320, 320, 100, 150, 65, 0.60f));
+        o.Data[(4 + 67) * 100 + 0] = 0.40f;
+        var model = Fx.Model(640, (67, "phone"));
+        using (var competing = new WebcamDetectionEngine(new FakeBackend(640, o), model, new DetectionOptions()))
+            Assert.Empty(competing.Detect(Frame720()));
+        using (var phoneOnly = new WebcamDetectionEngine(new FakeBackend(640, o), model, new DetectionOptions { CompeteWithOtherClasses = false }))
+            Assert.Equal("phone", Assert.Single(phoneOnly.Detect(Frame720())).ClassName);
+    }
+
+    [Fact]
     public void Requesting_a_class_the_model_lacks_fails_at_startup()
     {
         var phoneOnly = Fx.Model(640, (67, "phone"));

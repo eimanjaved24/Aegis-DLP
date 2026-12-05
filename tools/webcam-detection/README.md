@@ -49,6 +49,43 @@ dotnet run -c Release --project ..\..\webcam-privacy\Detection.Benchmark -- --mo
 ```
 `PARITY PASS` means the C# engine returns the same detections as this Python reference for that frame.
 
+## COCO-80 fine-tune (keeps look-alike classes competing with "cell phone")
+Why: on real webcam photos the plain COCO model with `--compete` had far fewer false alarms than our 2-class fine-tunes,
+because remote/book/keyboard stay real classes. This flow keeps the full 80-class head, teaches it phone backs from your
+photos, and keeps look-alikes labelled. Only `phone` is reported (manifest class map `{"67":"phone"}`); there is no camera class.
+```powershell
+# 1. phones -> COCO id 67 (your photos + Open Images phones; camera boxes are dropped)
+python -m wcd.dataset remap work\own-labeled work\own-coco --class-map class_maps\own_to_coco.yaml
+python -m wcd.dataset remap work\oiv7-remapped work\oi-pos-coco --class-map class_maps\openimages_to_coco.yaml
+# 2. look-alikes WITH labels (remote, book, keyboard, mouse, laptop) from Open Images
+python fetch_openimages_negatives.py --out downloads\oi-lookalikes --count 400 --keep-lookalike-labels
+python -m wcd.dataset organize downloads\oi-lookalikes work\oi-look-raw --prefix look
+python -m wcd.dataset remap work\oi-look-raw work\oi-look-coco --class-map class_maps\oi_lookalikes_to_coco.yaml
+# 3. combine the Open Images parts, split, add your photos (hold out whole phones/objects for an honest test)
+python -m wcd.dataset organize work\oi-pos-coco work\oi-all-coco --prefix pos
+python -m wcd.dataset organize work\oi-look-coco work\oi-all-coco --prefix look
+python -m wcd.dataset split work\oi-all-coco work\dataset3 --seed 42 --names coco80
+python -m wcd.dataset split work\own-coco work\own-coco-split --ratios 0.7 0 0.3 --group-regex "^(?:phone|empty)_([A-Za-z0-9]+)_" --hold-out teal iphone remote powerstrip
+python -m wcd.dataset merge work\own-coco-split work\dataset3 --split train --repeat 3
+python -m wcd.dataset validate work\dataset3 --n-classes 80
+python -m wcd.dataset stats work\dataset3 --names coco80
+# 4. train from the official COCO weights, backbone frozen
+python train.py --data work\dataset3\data.yaml --names coco80 --model yolov8n.pt --imgsz 480 --epochs 15 --freeze 10 --batch 8 --workers 2 --patience 6 --name coco-ft
+# 5. export and compare with the COCO baseline on the SAME held-out photos
+python export_onnx.py --weights runs\coco-ft\weights\best.pt --status fine-tuned --coco80 --imgsz 480 --out-dir export-coco-ft
+python sweep_threshold.py --folder work\own-coco-split\images\test --model export-coco-ft\webcam-detector-fine-tuned.onnx --compete
+```
+Baseline to beat on the 36 held-out photos (COCO pretrained, compete, conf 0.30): 12/22 phones found, 1/14 false alarms.
+Optional: label your remote/book photos too (`python label_boxes.py --folder <those photos> --out work\own-lookalikes --classes remote book`,
+keys 1/2) and map them with `class_maps\own_lookalikes_to_coco.yaml`, so your own look-alikes keep their classes.
+
+## Threshold sweep (recall vs false alarms)
+```powershell
+python sweep_threshold.py --folder work\own-split\images\test --model export-ft2\webcam-detector-fine-tuned.onnx
+python sweep_threshold.py --folder work\own-labeled\images --model export\webcam-detector-pretrained.onnx --compete
+```
+Prints, per confidence threshold, how many phone photos are detected and how many empty photos raise a false alarm.
+
 ## Try your own webcam photos
 Put photos in a local folder and name them by what they should contain (`phone_1.jpg`, `camera_2.jpg`,
 `both_3.jpg`, `empty_4.jpg` for desks with books/remotes/tablets and no phone or camera):

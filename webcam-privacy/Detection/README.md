@@ -70,9 +70,15 @@ origin), `Timestamp` (copied from the frame), `ModelName` (e.g. `webcam-detector
 ## Configuration
 `DetectionOptions`: `ModelPath`, `ManifestPath`, `PinnedSha256`, `ConfidenceThreshold` (0.30),
 `IouThreshold` (0.45), `TargetClasses`, `MinBoxAreaFraction` (0.0005), `MaxBoxAreaFraction` (0.95),
-`IntraOpThreads` (2). `StabilizerOptions`: `ConfirmationHits` (2), `WindowFrames` (3),
+`CompeteWithOtherClasses` (true), `IntraOpThreads` (2). `StabilizerOptions`: `ConfirmationHits` (2), `WindowFrames` (3),
 `MaxObservationAge` (3 s), `Cooldown` (5 s), `MinHitConfidence` (0). Invalid values throw
 `ArgumentException` at construction; nothing is silently clamped.
+
+## Competing with look-alike classes
+With `CompeteWithOtherClasses = true` (default) every model class is scored and a phone/camera is reported only if a wanted
+class wins, so a model that knows `remote`, `book`, `laptop` (e.g. COCO) does not report a TV remote as a phone. On the author's
+webcam photos this cut false alarms on empty-desk shots from about 90% to 7% with the COCO model. A 2-class model has no
+look-alike classes, so it gains nothing; set it to `false` there to keep the old "score only wanted classes" behaviour.
 
 ## Stability layer
 A class is **confirmed** when seen in >= `ConfirmationHits` of the last `WindowFrames` processed frames

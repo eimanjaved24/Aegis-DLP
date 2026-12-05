@@ -4,9 +4,11 @@ namespace EndpointDlp.WebcamPrivacy.Detection;
 internal readonly record struct Candidate(string ClassName, double Confidence, double X1, double Y1, double X2, double Y2);
 
 /// <summary>
-/// Decodes a YOLOv8 head output of shape [1, 4+nc, N] (cx, cy, w, h, class scores).
-/// Only the wanted classes are scored, so an object the model calls "remote" 0.40 /
-/// "cell phone" 0.35 still counts as a phone. Mirrors reference.py:decode.
+/// Decodes a YOLOv8 head output of shape [1, 4+nc, N] (cx, cy, w, h, class scores). Mirrors reference.py:decode.
+/// compete = false: only the wanted classes are scored, so an object the model calls "remote" 0.40 /
+///   "cell phone" 0.35 still counts as a phone (higher recall, more look-alike false alarms).
+/// compete = true: every class is scored and a detection counts only if a WANTED class wins, so a "remote" that
+///   scores higher than "cell phone" is not reported (needs a model that has look-alike classes, e.g. COCO).
 /// </summary>
 internal static class YoloPostprocessor
 {
@@ -17,7 +19,8 @@ internal static class YoloPostprocessor
         double iouThreshold,
         LetterboxInfo lb,
         int frameWidth,
-        int frameHeight)
+        int frameHeight,
+        bool compete = false)
     {
         var shape = output.Shape;
         var data = output.Data;
@@ -33,17 +36,19 @@ internal static class YoloPostprocessor
             throw new DetectionInferenceException(
                 $"Model has {numClasses} classes but the class map references index {(classIdx.Length == 0 ? -1 : classIdx[^1])}.");
 
+        var scoreClasses = compete ? Enumerable.Range(0, numClasses).ToArray() : classIdx;
         var found = new List<Candidate>();
         for (int a = 0; a < n; a++)
         {
             int best = -1;
             float bestScore = float.NegativeInfinity;
-            foreach (int c in classIdx)
+            foreach (int c in scoreClasses)
             {
                 float s = data[(4 + c) * n + a];
                 if (s > bestScore) { bestScore = s; best = c; }
             }
             if (!(bestScore >= confThreshold)) continue; // also drops NaN
+            if (!classMap.TryGetValue(best, out var className)) continue; // a look-alike class won (compete mode)
 
             float cx = data[a], cy = data[n + a], bw = data[2 * n + a], bh = data[3 * n + a];
             if (!float.IsFinite(cx) || !float.IsFinite(cy) || !float.IsFinite(bw) || !float.IsFinite(bh)) continue;
@@ -52,7 +57,7 @@ internal static class YoloPostprocessor
             double y1 = Clip((cy - bh / 2.0 - lb.PadY) / lb.Ratio, 0, frameHeight);
             double x2 = Clip((cx + bw / 2.0 - lb.PadX) / lb.Ratio, 0, frameWidth);
             double y2 = Clip((cy + bh / 2.0 - lb.PadY) / lb.Ratio, 0, frameHeight);
-            found.Add(new Candidate(classMap[best], bestScore, x1, y1, x2, y2));
+            found.Add(new Candidate(className, bestScore, x1, y1, x2, y2));
         }
 
         var kept = Nms(found, iouThreshold);
