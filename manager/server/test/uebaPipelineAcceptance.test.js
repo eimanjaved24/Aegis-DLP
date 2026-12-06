@@ -300,8 +300,8 @@ describe('acceptance: time boundaries (New York, the 25-hour day of the DST chan
     await usualHistory('2026-10-01', '2026-10-20');
     // Nov 1 2026 is local EDT until 02:00, then EST: the day is 04:00Z -> 05:00Z next day (25 h).
     await sourceFile(at('2026-11-01T03:59:59Z'), { syncedAt: at('2026-10-30T00:00:00Z') }); // Oct 31 23:59:59 EDT: yesterday
+    await enableSync(); // before the first sync, so enabled_at is the fixture date, not the real clock
     await sync(at('2026-11-01T12:00:00Z'));
-    await enableSync();
     const b = await svc.createBaseline(ALICE, { client: rpcClient, now: at('2026-11-01T12:00:00Z'), config: { ...loadConfig(), ...NY, minRecalcSeconds: 0 } });
     assert.equal(b.status, 'ready');
     assert.equal(iso((await q('select observation_end from public.ueba_user_baselines'))[0].observation_end), '2026-11-01T04:00:00.000Z');

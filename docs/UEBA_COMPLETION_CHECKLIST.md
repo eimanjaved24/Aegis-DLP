@@ -13,27 +13,35 @@ Legend: `- [ ]` not started · `- [x]` completed.
 
 ## Phase 2: User Risk Scoring
 
-- [ ] Pre-req: fix `uebaPipelineAcceptance.test.js` time bomb (`enableSync()` before `sync()` in the New York DST test); full UEBA suite green
-- [ ] `lib/ueba/risk/riskConfig.js`: defaults, `resolveRiskConfig`, `loadRiskConfigFromEnv` (throws on invalid), `levelFor(score)`, `configHash`
-- [ ] Validate `UEBA_RISK_LEVELS` (contiguous, 0..100, ascending, four named levels)
-- [ ] `lib/ueba/risk/riskScore.js`: pure `computeUserRisk(inputs, config, asOf)`
-  - [ ] severity (level weight × magnitude vs `threshold_anomalous`)
-  - [ ] confidence from `sample_count`
-  - [ ] recency decay (half-life)
-  - [ ] per-family cap; aggregate families (`overall_activity`, `daily_activity`) down-weighted and excluded from diversity
-  - [ ] persistence component (episodes PERSISTENT at `asOf`)
-  - [ ] diversity multiplier
-  - [ ] saturating 0–100 normalisation
-  - [ ] `insufficient_data` when no ready baseline (score null, never 0)
-  - [ ] explainable `components` (per family, top-10 contributors, thresholds, config hash)
-- [ ] `lib/ueba/risk/riskInputs.js`: bounded reads of flagged anomalies in window and episodes overlapping window; baseline status
-- [ ] Migration `0052_ueba_user_risk_scores.sql`: `ueba_user_risk_scores`, `ueba_user_risk_state`, RPC `ueba_risk_store` (advisory lock, ON CONFLICT DO NOTHING, never moves `as_of` back), RLS as 0050, revokes, service_role grants
-- [ ] `lib/ueba/risk/riskStore.js`: `storeRiskSnapshot`, `getRiskState`, `listRiskHistory`, `listRiskLeaderboard`
-- [ ] `lib/ueba/risk/index.js` + additive exports in `lib/ueba/index.js`
-- [ ] Tests: config validation, each factor, bounds, monotonicity, determinism/permutation property tests
-- [ ] Tests (PGlite): constraints, RPC idempotency, concurrent store, RLS read/deny, no authenticated write/truncate
-- [ ] Calibration on synthetic scenarios (via `scripts/ueba-eval/`), defaults recorded in docs
-- [ ] `docs/ueba-risk-scoring.md`
+- [x] Pre-req: fix `uebaPipelineAcceptance.test.js` time bomb (`enableSync()` before `sync()` in the New York DST test); full UEBA suite green (714/714)
+- [x] `lib/ueba/risk/riskConfig.js`: defaults, `resolveRiskConfig`, `loadRiskConfigFromEnv` (throws on invalid), `levelFor(score)`, `configHash`
+- [x] Validate `UEBA_RISK_LEVELS` (integers, 1 <= medium < high < critical <= 100)
+- [x] `lib/ueba/risk/riskScore.js`: pure `computeUserRisk(inputs, config, { now })`
+  - [x] severity (level weight × magnitude vs `threshold_anomalous`)
+  - [x] confidence from `sample_count`
+  - [x] recency decay (half-life)
+  - [x] per-family cap; aggregate families (`overall_activity`, `daily_activity`) down-weighted and excluded from diversity
+  - [x] persistence component (episodes PERSISTENT at `as_of`, by evidence time)
+  - [x] diversity multiplier
+  - [x] saturating 0–100 normalisation
+  - [x] `insufficient_data` when nothing classifiable in the window (score null, never 0); no record at all for never-observed users
+  - [x] explainable `components` (per family, top-10 contributors, persistent episodes, parameters); `config_hash` + `scoring_version` columns
+- [x] `lib/ueba/risk/riskInputs.js`: bounded evidence read via `ueba_risk_inputs` (flagged rows in window, episodes persistent at `as_of`, classified count, truncation)
+- [x] Migration `0052_ueba_user_risk_scores.sql`: `ueba_user_risk_scores`, `ueba_user_risk_state`, RPCs `ueba_risk_inputs` and `ueba_risk_store` (advisory lock, idempotent by evidence hash, revision on re-derivation, never moves `as_of` back), RLS as 0050, revokes, service_role grants
+- [x] `lib/ueba/risk/riskStore.js`: `storeRiskSnapshot`, `getRiskState`, `listRiskHistory`, `listRiskLeaderboard`
+- [x] `lib/ueba/risk/index.js` (`scoreUser`) + additive exports in `lib/ueba/index.js`
+- [x] Tests: config validation, each factor, bounds, monotonicity, determinism/permutation property tests
+- [x] Tests (PGlite): constraints, RPC idempotency, concurrent store, RLS read/deny as a signed-in session, no authenticated write/truncate
+- [x] Calibration on synthetic scenarios, defaults recorded in docs (hand-built scenarios; not yet run through `scripts/ueba-eval/`)
+- [x] `docs/ueba-risk-scoring.md`
+- [x] Pre-commit review corrections:
+  - [x] C1: an episode counts only while `last_detected_at > as_of − window_seconds` (its own window), identically in `ueba_risk_inputs` and `acceptEpisode`; tests for an activity no longer observed (with and without the sweeper), the EXPIRED path, and SQL/JS boundary agreement
+  - [x] N1: `scoreUser` / `computeUserRisk` resolve the config through `resolveRiskConfig` (partial completed with defaults, invalid throws TypeError)
+  - [x] N2: `diversityMinContribution` (default 0.25, `UEBA_RISK_DIVERSITY_MIN_CONTRIBUTION`)
+  - [x] Docs: persistence wording (N7), limitations (N4 config switching, N5 inactive users), master plan §9/§15 implementation notes (N9)
+  - [x] Test: scored → insufficient_data keeps history
+- [ ] Deferred: N3 composite FK `(latest_score_id, user_id)` (database-integrity review), N5 inactive-user decay (Phase 5), N6 episode-query optimisation (when data volume justifies it)
+- [x] Owner review of Phase 2 and commit (approved 2026-12-06)
 
 ## Phase 3: Behavioral Alerts
 

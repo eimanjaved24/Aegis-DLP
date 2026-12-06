@@ -1,6 +1,7 @@
 // Public surface of the UEBA-Lite layers built so far: the statistical
-// foundation (Round 1), anomaly detection + storage primitives (Round 2) and
-// persistent anomaly detection (Round 3).
+// foundation (Round 1), anomaly detection + storage primitives (Round 2),
+// persistent anomaly detection (Round 3) and the user risk score (completion
+// Phase 2, lib/ueba/risk/).
 // Later rounds import from here, not from the individual files.
 
 'use strict';
@@ -45,6 +46,24 @@ const {
   listActivePersistentAnomalies,
   getAnomalyActivity,
 } = require('./persistentAnomaly');
+const {
+  RISK_SCORING_VERSION,
+  RISK_LEVEL,
+  RISK_STATUS,
+  DEFAULT_RISK_CONFIG,
+  resolveRiskConfig,
+  loadRiskConfigFromEnv,
+  configHash: riskConfigHash,
+  levelFor: riskLevelFor,
+  computeUserRisk,
+  resolveLatestAsOf: resolveLatestRiskAsOf,
+  loadRiskInputs,
+  storeRiskSnapshot,
+  getRiskState,
+  listRiskHistory,
+  listRiskLeaderboard,
+  scoreUser,
+} = require('./risk');
 
 module.exports = {
   // Round 1: statistical foundation
@@ -84,4 +103,21 @@ module.exports = {
   getPersistenceState,
   listActivePersistentAnomalies,
   getAnomalyActivity,
+  // Completion Phase 2: user risk score
+  RISK_SCORING_VERSION,
+  RISK_LEVEL,
+  RISK_STATUS,
+  DEFAULT_RISK_CONFIG,
+  resolveRiskConfig,
+  loadRiskConfigFromEnv,
+  riskConfigHash,
+  riskLevelFor,
+  computeUserRisk,
+  resolveLatestRiskAsOf,
+  loadRiskInputs,
+  storeRiskSnapshot,
+  getRiskState,
+  listRiskHistory,
+  listRiskLeaderboard,
+  scoreUser,
 };

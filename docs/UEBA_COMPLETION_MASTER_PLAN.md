@@ -316,6 +316,31 @@ If `origin/dashboard` lands first, register the same page in its
 
 ## 9. Proposed: User Risk Scoring Engine (Phase 2)
 
+> **Implementation note (Phase 2, 2026-12-06).** §9 below is the original
+> proposal, kept unchanged as the planning record. The implemented engine
+> differs in the points listed here; **the authoritative description of the
+> implemented scoring is [`ueba-risk-scoring.md`](ueba-risk-scoring.md).** No
+> requirement was dropped. Each change keeps the principles of §9.1.
+>
+> | Proposal (§) | Implemented | Why |
+> |---|---|---|
+> | §9.1 `insufficient_data` when the user has **no ready baseline** | `insufficient_data` when the window holds **no classified observation (NORMAL/SUSPICIOUS/ANOMALOUS) and no persistent episode** | Baseline readiness is not stored per user and time; a classified observation exists only when a ready baseline scored the day, so this is the stored equivalent. A user with no observation at all is not scored or written |
+> | §9.2 `fullConfidenceSamples` default 28 | 21 | `sample_count` is at most the baseline window (30 days) and at least 10; 21 gives a three-week baseline full confidence |
+> | §9.2/§9.3 diversity `D = 1 + 0.15 × (specificFamilies − 1)` over families with any evidence | Same multiplier, but a family counts only if its own contribution is at least `diversityMinContribution` (default 0.25) | A negligible, old trace of another behaviour should not raise the whole score (review finding N2) |
+> | §9.3 `P = persistenceWeight × #episodes` | `P = persistenceWeight × Σ familyWeight` over **families** with a persistent episode | Several episodes of one burst (breakdown metrics) must not multiply persistence |
+> | §9.3 curve `k` default 4 | 5 | Calibration against the §9.3 targets. With 4, one persistent family plus a single anomaly in a second family scores 78 (critical), which the targets reserve for breadth plus persistence. With 5 it is 70 (high). One fresh anomaly is 22 → 18 and still low. See the calibration table in `ueba-risk-scoring.md` |
+> | §9.4 env `UEBA_RISK_LEVEL_WEIGHTS` | `UEBA_RISK_SUSPICIOUS_WEIGHT`, `UEBA_RISK_ANOMALOUS_WEIGHT`, plus `_MAGNITUDE_CAP`, `_AGGREGATE_FAMILY_WEIGHT`, `_DIVERSITY_STEP`, `_DIVERSITY_CAP`, `_DIVERSITY_MIN_CONTRIBUTION`, `_MAX_EVIDENCE_ROWS` | One scalar per variable, same validation style as `anomalyConfig.js`; every formula constant is configurable and part of `config_hash` |
+> | §9.5 "PERSISTENT at t ⇔ `became_persistent_at ≤ t` and not closed" | Three rules: the **evidence** that made it persistent (newest member added by `became_persistent_at`) ≤ t; not closed by t; **`last_detected_at > t − window_seconds`** (its own window) | `became_persistent_at` is an evaluation time, not an evidence time. The expiry rule stops an episode that nothing re-evaluates from counting forever (review finding C1) |
+> | §9.6 UNIQUE `(user_id, as_of, scoring_version)`, insert ON CONFLICT DO NOTHING | UNIQUE `(user_id, as_of, config_hash)`; identical evidence (`evidence_hash`) is a no-op, changed evidence for the same instant re-derives the row in place (`revision` + 1) | Two configs of the same version must not collide; late evidence for a day must not be silently dropped |
+> | §9.6 level-band agreement "not a DB check" | It **is** a DB check: the bands in force are stored per row (`threshold_medium/high/critical`) and checked against score and level | Possible once the bands are stored on the row |
+> | §9.6 `window_end` column | Not added: `as_of` is the window end | Redundant |
+> | §9.6 state column `peak_score_7d` | **Not implemented** | Derivable from history; deferred to Phase 4/5, where escalation decides whether it needs it |
+> | §9.6 state `previous_level` only | `previous_status`, `previous_score`, `previous_level`, `previous_as_of`, plus `status`, `scoring_version`, `config_hash` | Escalation needs the full transition |
+> | §9.6 only RPC `ueba_risk_store` | Also `ueba_risk_inputs` (evidence read) | Keeps the window, the episode rules and the row cap in one bounded SQL query |
+> | §9.6 store returns `{snapshot_id, created, …}` | Returns `{snapshot, snapshot_changed, state_changed, previous, current}` | Distinguishes "re-derived" from "new" |
+> | §9.7 `computeUserRisk(inputs, config, asOf)` | `computeUserRisk(inputs, config, { now })`: `as_of` comes from the inputs, `now` only stamps `calculated_at`. A partial config is completed with defaults and an invalid one throws (N1). Plus `scoreUser()` orchestration in `risk/index.js` | Single source of `as_of`; no clock in the score |
+> | §9.3 calibration "uses `scripts/ueba-eval/`" | Calibrated on hand-built scenarios in `test/uebaRiskScore.test.js`; not yet run through `scripts/ueba-eval/` | Open item in the checklist |
+
 ### 9.1 Principles
 
 * Pure, deterministic function of **stored** rows + config + `asOf`; no clock
@@ -626,6 +651,17 @@ Operational dependency: risk is only meaningful when
 `UEBA_DETECTION_JOB_ENABLED=true` **and** `UEBA_PERSISTENCE_SWEEPER_ENABLED=true`
 (otherwise PERSISTENT episodes never close and inflate scores). The risk job
 should log a warning code at start if either is off.
+
+> **Implementation note (Phase 2, 2026-12-06).** The sweeper dependency above
+> no longer applies to the score. `ueba_risk_inputs` and the engine stop
+> counting an episode once its own window holds no qualifying anomaly
+> (`last_detected_at > as_of − window_seconds`), whether or not anything has
+> closed it, so an unclosed PERSISTENT episode cannot inflate scores. The
+> sweeper still matters for timely RECOVERED/EXPIRED status in the episode
+> table. The decay pass in the paragraph before ("users with a non-low level
+> (so decay is applied)") is **not** implemented in Phase 2. Until it is,
+> an inactive user keeps their last score as current; see "Inactive users"
+> in [`ueba-risk-scoring.md`](ueba-risk-scoring.md#limitations).
 
 Recommended (low-risk, separate) hardening: the persistence sweeper has no DB
 lease; with two manager instances both sweep. It is idempotent so not a
