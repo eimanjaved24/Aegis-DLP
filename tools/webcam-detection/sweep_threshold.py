@@ -2,14 +2,15 @@
 
 Name photos by content (phone_*, camera_*, both_* = something to find; empty_* = nothing there), as for try_images.py.
 For each image it takes the highest confidence of any wanted-class detection, then reports, per threshold, how many
-phone/camera photos would be detected and how many empty photos would raise a false alarm.
+phone/camera photos would be detected and how many empty photos would raise a false alarm. A folder may hold only
+phone photos or only empty photos (the other column then shows n/a). `--at` adds a per-phone / per-object breakdown.
 
-  python sweep_threshold.py --folder work\\own-split\\images\\test --model export-ft2\\webcam-detector-fine-tuned.onnx
-  python sweep_threshold.py --folder work\\own-labeled\\images --model export\\webcam-detector-pretrained.onnx --compete
+  python sweep_threshold.py --folder G:\\final-test-v2\\main --model export-coco-ft\\webcam-detector-fine-tuned.onnx --compete --at 0.25
 """
 import argparse
 import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,15 @@ from wcd.common import IMAGE_EXTS
 MIN_AREA, MAX_AREA = 0.0005, 0.95  # same area filter as the C# engine defaults
 
 
+def token_of(stem: str) -> str:
+    parts = stem.split("_")
+    return parts[1] if len(parts) > 1 else stem
+
+
+def pct(n: int, d: int) -> str:
+    return "  n/a" if d == 0 else f"{n / d:4.0%}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--folder", required=True)
@@ -29,6 +39,7 @@ def main() -> int:
     ap.add_argument("--iou", type=float, default=0.45)
     ap.add_argument("--max-side", type=int, default=1280)
     ap.add_argument("--max-false-alarm", type=float, default=0.10, help="false-alarm rate allowed when picking an operating point")
+    ap.add_argument("--at", type=float, default=None, help="also print a per-phone / per-object breakdown at this confidence")
     a = ap.parse_args()
 
     import onnxruntime as ort
@@ -40,7 +51,7 @@ def main() -> int:
     sess = ort.InferenceSession(str(mpath), providers=["CPUExecutionProvider"])
     in_name = sess.get_inputs()[0].name
 
-    pos, neg = [], []          # best confidence per image (0.0 = nothing detected)
+    pos, neg = [], []          # (token, best confidence); confidence 0.0 = nothing detected
     for p in sorted(Path(a.folder).iterdir()):
         if p.suffix.lower() not in IMAGE_EXTS:
             continue
@@ -63,24 +74,36 @@ def main() -> int:
             x1, y1, x2, y2 = d["box"]
             if MIN_AREA <= (x2 - x1) * (y2 - y1) / (w * h) <= MAX_AREA:
                 best = max(best, d["confidence"])
-        (pos if kind == "pos" else neg).append(best)
+        (pos if kind == "pos" else neg).append((token_of(p.stem), best))
 
-    if not pos or not neg:
-        sys.exit(f"need both phone_/camera_/both_ and empty_ photos (found {len(pos)} and {len(neg)})")
+    if not pos and not neg:
+        sys.exit("no phone_/camera_/both_/empty_ photos found in that folder")
+    pc, nc = [c for _, c in pos], [c for _, c in neg]
     print(f"{len(pos)} photos with a phone/camera, {len(neg)} empty photos   (compete={a.compete})\n")
     print(f"{'conf >=':8} {'devices found':16} {'false alarms':14}")
     best_row = None
     for t in [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80]:
-        found = sum(c >= t for c in pos)
-        fa = sum(c >= t for c in neg)
-        print(f"{t:<8.2f} {found:>3}/{len(pos):<3} ({found / len(pos):4.0%})  {fa:>3}/{len(neg):<3} ({fa / len(neg):4.0%})")
-        if fa / len(neg) <= a.max_false_alarm and (best_row is None or found > best_row[1]):
+        found, fa = sum(c >= t for c in pc), sum(c >= t for c in nc)
+        print(f"{t:<8.2f} {found:>3}/{len(pc):<3} ({pct(found, len(pc))})  {fa:>3}/{len(nc):<3} ({pct(fa, len(nc))})")
+        if pc and nc and fa / len(nc) <= a.max_false_alarm and (best_row is None or found > best_row[1]):
             best_row = (t, found, fa)
     if best_row:
         t, found, fa = best_row
-        print(f"\nbest threshold with <= {a.max_false_alarm:.0%} false alarms: {t:.2f} -> finds {found}/{len(pos)} ({found / len(pos):.0%}), {fa}/{len(neg)} false alarms")
-    else:
+        print(f"\nbest threshold with <= {a.max_false_alarm:.0%} false alarms: {t:.2f} -> finds {found}/{len(pc)} ({found / len(pc):.0%}), {fa}/{len(nc)} false alarms")
+    elif pc and nc:
         print(f"\nno threshold keeps false alarms <= {a.max_false_alarm:.0%}")
+
+    if a.at is not None:
+        for title, rows, hit in (("phones found per model", pos, True), ("false alarms per object", neg, False)):
+            if not rows:
+                continue
+            per = defaultdict(lambda: [0, 0])
+            for tok, c in rows:
+                per[tok][1] += 1
+                per[tok][0] += int(c >= a.at)
+            print(f"\n{title} at conf >= {a.at:.2f}:")
+            for tok, (n, d) in sorted(per.items(), key=lambda kv: kv[1][0] / kv[1][1] if hit else -kv[1][0] / kv[1][1]):
+                print(f"  {tok:20} {n}/{d}")
     return 0
 
 
