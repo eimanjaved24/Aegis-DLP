@@ -38,6 +38,7 @@ const UEBA_MIGRATIONS = [
   '0050_ueba_detection_access.sql',
   '0051_ueba_job_lock.sql',
   '0052_ueba_user_risk_scores.sql',
+  '0053_ueba_behavioural_alerts.sql',
 ];
 const readMigration = (f) => fs.readFileSync(path.join(MIGRATIONS_DIR, f), 'utf8');
 
@@ -80,7 +81,7 @@ describe('migrations after integration', () => {
     }
   });
 
-  test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0052, then all of them re-applied', async () => {
+  test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0053, then all of them re-applied', async () => {
     const { db, applied } = await createMigratedDb((f) => !UEBA_MIGRATIONS.slice(4).includes(f));
     try {
       assert.equal(applied.at(-1), '0047_ueba_anomaly_results.sql');

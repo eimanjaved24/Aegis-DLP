@@ -7,7 +7,10 @@ const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_CHANNEL_TYPES = new Set(['email', 'webhook', 'desktop']);
-const VALID_ALERT_TYPES = new Set(['incident_created', 'agent_offline', 'policy_changed']);
+// Must stay within notification_rules_alert_type_check (latest: migration
+// 0053). 'ueba_behavioral_alert' rows carry no identity (see 0053's
+// notification bridge), so routing them to email/webhook exposes no one.
+const VALID_ALERT_TYPES = new Set(['incident_created', 'agent_offline', 'policy_changed', 'ueba_behavioral_alert']);
 
 router.use(requireAuth);
 

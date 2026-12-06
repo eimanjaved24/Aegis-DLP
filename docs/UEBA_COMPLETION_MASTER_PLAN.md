@@ -455,6 +455,26 @@ lib/ueba/risk/index.js        barrel
 
 ## 10. Proposed: Behavioral Alert Generation (Phase 3)
 
+> **Implementation note (Phase 3, 2026-12-06).** §10 below is the original
+> proposal, kept unchanged. The implementation differs as listed here; **the
+> authoritative description is [`ueba-behavioral-alerts.md`](ueba-behavioral-alerts.md).**
+> The three owner decisions taken before coding are marked *(owner)*.
+>
+> | Proposal (§) | Implemented | Why |
+> |---|---|---|
+> | §10.2 trigger inputs "episode transitions to PERSISTENT", anomaly rows, "level enters high/critical" | All triggers read Phase 2's artefacts: the risk state and `ueba_risk_inputs` at its `as_of` (episodes that **count** at `as_of`, flagged rows in the risk window) | One evidence source with the score; no second scoring system. An episode that became persistent and expired between two evaluations raises no alert (documented limitation) |
+> | §10.2 `risk_escalation` trigger in the list | Not in 0053's CHECK; Phase 4's migration adds it | Only this phase's values |
+> | §10.2/§10.3 `correlation_key` text column, partial unique on it | Grouping columns `(user_id, trigger_type, activity_type)` with a partial unique index (`activity_type = ''` for user-level triggers) | No ambiguous concatenation of user ids |
+> | §10.3 one `dedupe_key UNIQUE` per alert | Kept, **plus** `ueba_behavioral_alert_occurrences` keyed by `dedupe_key`: every condition recorded once, ever | With one key per alert, a grouped condition re-evaluated twice would be counted twice; the occurrence table makes grouping idempotent |
+> | §10.3 `evidence jsonb (ids only)` on the alert | Evidence ids per occurrence row (`persistence_id`, `anomaly_result_id`, `risk_score_id` FKs + `details` numbers) | One row per piece of evidence, referentially checked |
+> | §10.3 risk context: `risk_score_id` only | Also copies `risk_status`, `risk_score`, `risk_level`, `risk_as_of`, `scoring_version`, `config_hash` at creation | Alerts stay interpretable after a config change or history clean-up |
+> | §10.3 lifecycle "open → acknowledged → resolved/dismissed" | Also open → resolved/dismissed directly *(owner)*; reopen refused while another alert of the group is open; a repeated change is a no-op | Acknowledging is optional in triage; one open alert per group |
+> | §10.3 `audit_logs` actions written by the routes (`logAuditAction`, §17) | Written inside `ueba_alert_transition`, same transaction *(owner)*; the function also refuses non-admin actors | The change and its audit row cannot diverge |
+> | §10.3 bridge row "per NEW behavioural alert" (`notificationBridge.js`) | Written inside `ueba_alert_upsert` (same transaction), per new alert **and** per severity rise of an open alert *(owner)* | No duplicate notification on retry; a high → critical rise is not silent |
+> | §14 "existing routes are not modified" | `routes/notificationSettings.js` `VALID_ALERT_TYPES` gains `ueba_behavioral_alert` *(owner)* | Otherwise no email/webhook rule could be created for the bridge rows |
+> | §10.5 `notificationBridge.js` | Not a separate file (SQL `ueba_alert_notify`) | See above |
+> | §10.3 file name | `0053_ueba_behavioural_alerts.sql` (owner brief); SQL identifiers keep the plan's `behavioral` spelling | |
+
 ### 10.1 Why not reuse `alerts` / `incidents` directly (verified constraints)
 
 * `incidents.endpoint_id` is NOT NULL; a behavioural alert concerns a person
@@ -759,6 +779,7 @@ with Phase 3. Phase 6 needs Phase 5's API.
 | R10 | Anomaly rows have no confidence/severity columns | Derived (§9.2), documented; no schema change to 0047 |
 | R11 | `alerts` readable by `read_only` | Bridge message carries no identity; UEBA detail only in restricted table |
 | R12 | Pre-existing: `notification_rules` never accepted `tamper_attempt` / `uninstall_token_generated` | Noted; 0053 restatement can include them if the owner wants (behaviour change — ask) |
+| | *Implementation note (Phase 3):* | 0053 does **not** add them (owner brief: add only this phase's values); tests pin that they are still rejected |
 
 ## 21. Answers to the specific gap questions
 

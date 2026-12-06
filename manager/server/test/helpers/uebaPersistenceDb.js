@@ -39,7 +39,8 @@ function supabaseOverDb(db, hooks = {}) {
         const res = await db.query(sql, keys.map((k) => args[k]));
         return { data: toPlain(res.rows[0].result), error: null };
       } catch (err) {
-        return { data: null, error: { message: err.message } };
+        // supabase-js (PostgrestError) carries the SQLSTATE as `code` too
+        return { data: null, error: { message: err.message, code: err.code } };
       }
     },
     from(table) {

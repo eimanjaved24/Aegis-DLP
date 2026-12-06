@@ -45,18 +45,21 @@ Legend: `- [ ]` not started · `- [x]` completed.
 
 ## Phase 3: Behavioral Alerts
 
-- [ ] `lib/ueba/alerts/alertConfig.js`: triggers, severity mapping, `extremeFactor`, env loader
-- [ ] `lib/ueba/alerts/alertRules.js`: pure `evaluateAlertCandidates` for `persistent_anomaly`, `extreme_anomaly`, `risk_threshold`
-- [ ] Deterministic `dedupe_key` per trigger; `correlation_key` aggregation while open/acknowledged
-- [ ] Migration `0053_ueba_behavioral_alerts.sql`: `ueba_behavioral_alerts`, RPCs `ueba_alert_upsert`, `ueba_alert_transition`
-- [ ] Same migration: restate `alerts_type_check` (+`ueba_behavioral_alert`) from 0019's full list
-- [ ] Same migration: restate `notification_rules` alert_type CHECK (+`ueba_behavioral_alert`; R12 decision for the two missing older types)
-- [ ] Same migration: restate `audit_logs_action_check` from 0046's full list (+`ueba.alert_acknowledge|resolve|dismiss|reopen`)
-- [ ] Status machine: open → acknowledged → resolved/dismissed; reopen; timestamps/actors consistent (DB CHECK)
-- [ ] `lib/ueba/alerts/alertStore.js`
-- [ ] `lib/ueba/alerts/notificationBridge.js`: one `alerts` row per NEW behavioural alert, no user id in message, severity map
-- [ ] Tests: rules, dedupe across reruns, aggregation, transitions, CHECK restatements keep every previous value, RLS
-- [ ] `docs/ueba-behavioral-alerts.md`
+- [x] `lib/ueba/alerts/alertConfig.js`: triggers, severity mapping, `extremeFactor`, `riskMinLevel`, env loader (throws on invalid)
+- [x] `lib/ueba/alerts/alertRules.js`: pure `evaluateAlertCandidates` for `persistent_anomaly`, `extreme_anomaly`, `risk_threshold` (inputs: Phase 2 state + `ueba_risk_inputs`)
+- [x] Deterministic `dedupe_key` per trigger (derived in SQL from stored evidence); grouping by user + trigger + activity while open/acknowledged (columns + partial unique index instead of a text `correlation_key`)
+- [x] Migration `0053_ueba_behavioural_alerts.sql`: `ueba_behavioral_alerts`, `ueba_behavioral_alert_occurrences` (one row per dedupe key, ever), RPCs `ueba_alert_upsert`, `ueba_alert_transition`
+- [x] Same migration: restate `alerts_type_check` (+`ueba_behavioral_alert`) from the live 0019 list
+- [x] Same migration: restate `notification_rules` alert_type CHECK (+`ueba_behavioral_alert`); R12 types NOT added (owner brief: only this phase's values)
+- [x] Same migration: restate `audit_logs_action_check` from the live 0046 list (+`ueba.alert_acknowledge|resolve|dismiss|reopen`)
+- [x] Status machine: open → acknowledged → resolved/dismissed; open → resolved/dismissed directly (owner decision); reopen (refused while the group is open); DB CHECK on status/timestamps/actors/resolution
+- [x] Audit written inside `ueba_alert_transition`, same transaction (owner decision); actor must be admin/super_admin
+- [x] `lib/ueba/alerts/alertStore.js` + `evaluateUserAlerts` orchestration (`lib/ueba/alerts/index.js`), additive exports in `lib/ueba/index.js`
+- [x] Notification bridge: inside `ueba_alert_upsert` (same transaction, not a separate `notificationBridge.js`); one non-identifying `alerts` row per new alert and per severity rise of an open alert (owner decision); severity map
+- [x] `routes/notificationSettings.js`: `ueba_behavioral_alert` added to `VALID_ALERT_TYPES` (owner decision); `NotificationsPage.jsx` picker left to Phase 6
+- [x] Tests: config, rules, schema/allowed values/RLS/MFA, end-to-end store (dedupe across reruns, concurrency, grouping, severity rise, transitions + audit), notification-rules route
+- [x] `docs/ueba-behavioral-alerts.md`
+- [ ] Owner review of Phase 3 and commit
 
 ## Phase 4: Risk Escalation
 

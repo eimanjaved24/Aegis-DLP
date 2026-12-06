@@ -1,7 +1,8 @@
 // Public surface of the UEBA-Lite layers built so far: the statistical
 // foundation (Round 1), anomaly detection + storage primitives (Round 2),
-// persistent anomaly detection (Round 3) and the user risk score (completion
-// Phase 2, lib/ueba/risk/).
+// persistent anomaly detection (Round 3), the user risk score (completion
+// Phase 2, lib/ueba/risk/) and behavioural alerts (completion Phase 3,
+// lib/ueba/alerts/).
 // Later rounds import from here, not from the individual files.
 
 'use strict';
@@ -64,6 +65,23 @@ const {
   listRiskLeaderboard,
   scoreUser,
 } = require('./risk');
+const {
+  ALERT_TRIGGER,
+  ALERT_SEVERITIES,
+  ALERT_STATUSES,
+  ALERT_RESOLUTIONS,
+  ALERT_ACTIONS,
+  DEFAULT_ALERT_CONFIG,
+  resolveAlertConfig,
+  loadAlertConfigFromEnv,
+  evaluateAlertCandidates,
+  upsertBehavioralAlert,
+  transitionBehavioralAlert,
+  getBehavioralAlert,
+  listBehavioralAlerts,
+  listAlertOccurrences,
+  evaluateUserAlerts,
+} = require('./alerts');
 
 module.exports = {
   // Round 1: statistical foundation
@@ -120,4 +138,20 @@ module.exports = {
   listRiskHistory,
   listRiskLeaderboard,
   scoreUser,
+  // Completion Phase 3: behavioural alerts
+  ALERT_TRIGGER,
+  ALERT_SEVERITIES,
+  ALERT_STATUSES,
+  ALERT_RESOLUTIONS,
+  ALERT_ACTIONS,
+  DEFAULT_ALERT_CONFIG,
+  resolveAlertConfig,
+  loadAlertConfigFromEnv,
+  evaluateAlertCandidates,
+  upsertBehavioralAlert,
+  transitionBehavioralAlert,
+  getBehavioralAlert,
+  listBehavioralAlerts,
+  listAlertOccurrences,
+  evaluateUserAlerts,
 };
