@@ -57,8 +57,8 @@ All rules use Phase 2's own artefacts; there is no second scoring system:
 | `extreme_anomaly` | an ANOMALOUS row with `absolute_score ≥ extremeFactor × threshold_anomalous` (inclusive) | medium | `extreme:<anomaly result id>` (once per row, ever) |
 | `risk_threshold` | the state is `scored` and its level is ≥ `riskMinLevel` (high or critical) | the level itself | `risk:<level>:<level_since>:<user>` (once per entry into the level) |
 
-`risk_escalation` (master plan §10.2) is Phase 4 and is not accepted by the
-schema yet; Phase 4's migration adds it.
+`risk_escalation` (master plan §10.2) is added by Phase 4 (migration 0054);
+see [`ueba-risk-escalation.md`](ueba-risk-escalation.md).
 
 | Setting | Env variable | Default |
 |---|---|---|

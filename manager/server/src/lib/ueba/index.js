@@ -1,8 +1,9 @@
 // Public surface of the UEBA-Lite layers built so far: the statistical
 // foundation (Round 1), anomaly detection + storage primitives (Round 2),
 // persistent anomaly detection (Round 3), the user risk score (completion
-// Phase 2, lib/ueba/risk/) and behavioural alerts (completion Phase 3,
-// lib/ueba/alerts/).
+// Phase 2, lib/ueba/risk/), behavioural alerts (completion Phase 3,
+// lib/ueba/alerts/) and behavioural risk escalation (completion Phase 4,
+// lib/ueba/escalation/).
 // Later rounds import from here, not from the individual files.
 
 'use strict';
@@ -82,6 +83,20 @@ const {
   listAlertOccurrences,
   evaluateUserAlerts,
 } = require('./alerts');
+const {
+  ESCALATION_TRIGGER,
+  ESCALATION_ALERT_EFFECT,
+  ESCALATION_POLICY_VERSION,
+  DEFAULT_ESCALATION_POLICY,
+  resolveEscalationPolicy,
+  loadEscalationPolicyFromEnv,
+  policyHash: escalationPolicyHash,
+  evaluateEscalationCandidates,
+  recordEscalation,
+  getEscalation,
+  listEscalations,
+  evaluateUserEscalations,
+} = require('./escalation');
 
 module.exports = {
   // Round 1: statistical foundation
@@ -154,4 +169,17 @@ module.exports = {
   listBehavioralAlerts,
   listAlertOccurrences,
   evaluateUserAlerts,
+  // Completion Phase 4: behavioural risk escalation
+  ESCALATION_TRIGGER,
+  ESCALATION_ALERT_EFFECT,
+  ESCALATION_POLICY_VERSION,
+  DEFAULT_ESCALATION_POLICY,
+  resolveEscalationPolicy,
+  loadEscalationPolicyFromEnv,
+  escalationPolicyHash,
+  evaluateEscalationCandidates,
+  recordEscalation,
+  getEscalation,
+  listEscalations,
+  evaluateUserEscalations,
 };

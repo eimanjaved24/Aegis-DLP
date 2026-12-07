@@ -59,17 +59,19 @@ Legend: `- [ ]` not started · `- [x]` completed.
 - [x] `routes/notificationSettings.js`: `ueba_behavioral_alert` added to `VALID_ALERT_TYPES` (owner decision); `NotificationsPage.jsx` picker left to Phase 6
 - [x] Tests: config, rules, schema/allowed values/RLS/MFA, end-to-end store (dedupe across reruns, concurrency, grouping, severity rise, transitions + audit), notification-rules route
 - [x] `docs/ueba-behavioral-alerts.md`
-- [ ] Owner review of Phase 3 and commit
+- [x] Owner review of Phase 3 and commit (approved 2026-12-07, `afbb572`)
 
 ## Phase 4: Risk Escalation
 
-- [ ] `lib/ueba/escalation/escalationPolicy.js`: defaults, `UEBA_RISK_ESCALATION_POLICY` JSON loader (throws on invalid)
-- [ ] Pure `evaluateEscalation(previous, current, history, policy)`: `level_increase`, `score_jump`, `sustained_critical`, `de_escalation`
-- [ ] Cooldown per user per trigger
-- [ ] Migration `0054_ueba_risk_escalations.sql`: `ueba_risk_escalations` (append-only, `escalation_key` UNIQUE), RPC `ueba_escalation_record`
-- [ ] Escalation → `risk_escalation` behavioural alert (Phase 3 store)
-- [ ] Tests: each trigger, no repeat on rerun, cooldown, de-escalation recorded without alert
-- [ ] `docs/ueba-risk-escalation.md`
+- [x] `lib/ueba/escalation/escalationPolicy.js`: §11 defaults, `UEBA_RISK_ESCALATION_POLICY` JSON loader (throws on invalid), policy version + hash
+- [x] Pure `evaluateEscalationCandidates({ userId, to, from, state, policy })`: `level_increase`, `score_jump`, `sustained_critical`, `de_escalation` (inputs: two stored snapshots of the same config + the state, not the transient `{previous, current}` pair)
+- [x] Cooldown per user per trigger, in evidence time; suppresses only the alert, the escalation is recorded `suppressed` (owner decision)
+- [x] Migration `0054_ueba_risk_escalation.sql` (owner brief's file name): `ueba_risk_escalations` (append-only guard, `escalation_key` UNIQUE, no committed `pending`), RPC `ueba_escalation_record` (derives the predecessor, verifies every condition, per-user lock)
+- [x] Escalation → `risk_escalation` behavioural alert through `ueba_alert_upsert` (one new branch; Phase 3 trigger lists restated + `risk_escalation`); level entries Phase 3 already alerts on are `covered`, history only (owner decision)
+- [x] `lib/ueba/escalation/escalationStore.js` + `evaluateUserEscalations` (`lib/ueba/escalation/index.js`), additive exports in `lib/ueba/index.js`
+- [x] Tests: policy, rules (each trigger, boundaries, stale state, simultaneous), schema (allowed values, append-only, RLS/MFA, grants), end to end (no repeat on rerun, concurrency, cooldown, covered, de-escalation recorded without alert, lifecycle + audit, rollback)
+- [x] `docs/ueba-risk-escalation.md`
+- [ ] Owner review of Phase 4 and commit
 
 ## Phase 5: Backend Integration
 

@@ -552,6 +552,30 @@ lib/ueba/alerts/notificationBridge.js  one alerts row per NEW behavioural alert
 
 ## 11. Proposed: Behavioral Risk Escalation (Phase 4)
 
+> **Implementation note (Phase 4, 2026-12-07).** §11 below is the original
+> proposal, kept unchanged. The implementation differs as listed here; **the
+> authoritative description is [`ueba-risk-escalation.md`](ueba-risk-escalation.md).**
+> Triggers and every default (`minEscalationLevel` medium, `jumpPoints` 20,
+> `jumpDays` 3, `sustainedDays` 3, `cooldownHours` 24) are the plan's. The
+> owner decisions taken before coding are marked *(owner)*.
+>
+> | Proposal (§) | Implemented | Why |
+> |---|---|---|
+> | §11 input "the `{previous, current}` pair returned by `ueba_risk_store`" | Two **stored** snapshots: `to` (current, or `scoreId` for a back-fill) and its predecessor under the same `config_hash`, which `ueba_escalation_record` derives itself | The pair exists only during the call; a run that stops between storing and escalating would lose the transition. Stored history makes the result independent of when and how often it runs |
+> | §11 `level_increase` from a previous level | A first score, or a predecessor with insufficient data, counts as rank 0 *(owner)* | A user first scored at high or critical would otherwise never escalate |
+> | §11 `score_jump` "within `jumpDays`" | Against the previous snapshot only, at most `jumpDays` older (inclusive) *(owner)* | Matches the plan's key `jump:<from_as_of>:<to_as_of>`; a slow climb is `level_increase`'s job |
+> | §11 `sustained_critical` "≥ `sustainedDays`" | Measured in evidence time (`as_of − level_since`), current snapshot only | A stale (inactive) state never accumulates days |
+> | §11 "each escalation (except `de_escalation`) creates/updates a `risk_escalation` alert" | Except also a `level_increase`/`score_jump` that **enters** a level Phase 3's `risk_threshold` already alerts on (≥ `riskMinLevel`): recorded `covered`, linked to that alert, no second notification *(owner)* | One notification per event |
+> | §11 severity "high → high, critical → critical" | Severity = `to_level` for every alerting trigger (so medium, and low for a jump that ends low); `sustained_critical` = critical *(owner)* | The plan named only two levels |
+> | §11 `cooldownHours` per user per trigger | Measured between snapshots' `as_of` (evidence time); suppresses only the alert; the escalation is recorded `suppressed` *(owner)* | Reruns give the same result; the history stays complete |
+> | §11 keys `level:<user>:<to_level>:<level_since>`, `jump:<user>:<from_as_of>:<to_as_of>` | `level:<to_level>:<to snapshot id>`, `jump:<from id>:<to id>`, `deesc:<to_level>:<to id>`; `sustained:<level_since>:<user>` as planned | Snapshot ids are unique per user and per configuration; two configurations scoring the same instant do not collide |
+> | §11 table columns | Plus `from/to_status`, `from/to_as_of`, `level_since`, `severity`, `scoring_version`, `config_hash`, `policy_hash`, `policy`, `risk_alert_min_level`, `summary`, `details`, `alert_effect`, `source` | The decision must be interpretable on its own after a policy or configuration change |
+> | §11 "append-only" | Enforced: a trigger refuses DELETE and any UPDATE but the same-transaction alert link and FK clearing; a deferred constraint trigger refuses a committed `pending` row | Not a convention only |
+> | §13 file `0054_ueba_risk_escalations.sql` | `0054_ueba_risk_escalation.sql` (owner brief) | |
+> | §10.2 `risk_escalation` alert trigger | Added by 0054 to both Phase 3 trigger lists (live lists restated + one value) and the activity rule; `ueba_alert_upsert` gains one branch that only accepts an escalation being recorded in the same transaction | No direct way to fabricate an escalation alert |
+> | §17 "all state changes go through the server with `logAuditAction`" | Automated escalations are audited by the append-only table itself (`source = 'system'`); operator triage of the resulting alert is audited by `ueba_alert_transition` (Phase 3). No new `audit_logs` action | There is no manual escalation control in this phase |
+> | §15 job order | Phase 5 job should run `scoreUser` → `evaluateUserAlerts` → `evaluateUserEscalations` | So a `covered` escalation can link the `risk_threshold` alert |
+
 * Input: the `{previous, current}` pair returned by `ueba_risk_store`.
 * Triggers: `level_increase` (to a level ≥ `minEscalationLevel`, default
   medium), `score_jump` (Δ ≥ `jumpPoints`, default 20, within `jumpDays`,

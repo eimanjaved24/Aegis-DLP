@@ -51,7 +51,8 @@ describe('migration 0053: files and idempotency', () => {
     const files = migrationFiles();
     assert.equal(files.filter((f) => f.startsWith('0053_')).length, 1);
     assert.ok(files.indexOf('0052_ueba_user_risk_scores.sql') < files.indexOf(FILE));
-    assert.equal(files.at(-1), FILE);
+    // directly after 0052 (later phases add 0054+)
+    assert.equal(files[files.indexOf(FILE) - 1], '0052_ueba_user_risk_scores.sql');
   });
 
   test('re-applying it changes nothing and does not fail, with rows present', async () => {
@@ -175,7 +176,9 @@ describe('migration 0053: alert constraints', () => {
   test('enumerations, lengths, ordering and the activity rule', async () => {
     await rejects({ status: 'closed' }, /check/);
     await rejects({ severity: 'urgent' }, /check/);
-    await rejects({ trigger_type: 'risk_escalation' }, /check/); // Phase 4 adds it
+    // an unknown trigger is refused ('risk_escalation' is added by 0054 and
+    // tested in uebaEscalationSchema.test.js)
+    await rejects({ trigger_type: 'risk_unknown' }, /check/);
     await rejects({ title: '' }, /check/);
     await rejects({ summary: 'x'.repeat(1001) }, /check/);
     await rejects({ first_seen_at: '2026-10-21T00:00:00Z' }, /seen_order_check/);
