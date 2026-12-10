@@ -31,6 +31,24 @@ file/print/browser-upload/pii/phishing/clipboard/screen-text events
 `lib/ueba/index.js`: that module is the dependency-free surface of the detection rounds, while the adapter
 needs the baseline layer, which loads the service-role client.
 
+### Later stages (UEBA completion Phases 2-5, added 2026-12-09)
+
+The pipeline above now continues past the persistence episodes. Each stage is documented on its own page:
+
+```
+ueba_anomaly_results + ueba_persistent_anomalies
+  └─ risk job (lib/ueba/risk/scheduler.js, UEBA_RISK_JOB_ENABLED), per user, in this order:
+       1. scoreUser                 ─▶ ueba_user_risk_scores + ueba_user_risk_state          0052  (ueba-risk-scoring.md)
+       2. evaluateUserAlerts        ─▶ ueba_behavioral_alerts (+ occurrences, bridge row)     0053  (ueba-behavioral-alerts.md)
+       3. evaluateUserEscalations   ─▶ ueba_risk_escalations                                  0054  (ueba-risk-escalation.md)
+       progress / watermark         ─▶ ueba_risk_pipeline_progress                            0055  (ueba-risk-pipeline.md)
+  └─ API: /api/ueba/risk/*, /api/ueba/anomalies, /api/ueba/persistent-anomalies, /api/ueba/escalations,
+          /api/ueba/users/:userId/summary, /api/ueba/alerts*                                 (ueba-risk-pipeline.md)
+```
+
+Observations are now produced by the daily detection job (`UEBA_DETECTION_JOB_ENABLED`,
+[`ueba-detection-job.md`](ueba-detection-job.md)); the "no observation producer" gap below is closed.
+
 ## The contract, field by field
 
 | Baseline output (`getStatisticalInputs`) | Detection input | Rule |
@@ -84,6 +102,8 @@ stand. Deciding the production values is open.
 | baseline refresh (+ liveness pruning) | `UEBA_BASELINE_REFRESH_ENABLED=true` | 0045, 0046 | yes |
 | persistence sweep | `UEBA_PERSISTENCE_SWEEPER_ENABLED=true` | 0047, 0048 | yes (added) |
 | heartbeat liveness write | always (heartbeat route) | 0046 | per-hour cache + failure back-off |
+| daily detection (added later) | `UEBA_DETECTION_JOB_ENABLED=true` | 0047–0051 | DB lease `ueba_daily_detection` |
+| risk pipeline: score → alerts → escalation (completion Phase 5) | `UEBA_RISK_JOB_ENABLED=true` (+ `UEBA_RISK_INTERVAL_SECONDS`, `UEBA_RISK_USER_BATCH`, `UEBA_RISK_MAX_BATCHES`, `UEBA_RISK_LOCK_TTL_SECONDS`, `UEBA_RISK_INITIAL_DELAY_SECONDS`, `UEBA_RISK_STOP_TIMEOUT_SECONDS`; engine settings `UEBA_RISK_*`, `UEBA_ALERT_*`, `UEBA_RISK_ESCALATION_POLICY`) | 0052–0055 | DB lease `ueba_risk_scoring` |
 
 There is **no** job that produces observations (see limitations). The server has no graceful-shutdown hook
 today; every timer is `unref()`'d.
@@ -138,3 +158,6 @@ UEBA objects were evidently created outside the numbered history (their old numb
   **any** authenticated role (`session_meets_role_requirements()`), although they name people and describe
   their behaviour. Left unchanged here; aligning them is a one-policy forward migration.
 - No API routes for anomaly results or episodes; no risk score, behavioural alerts or escalation.
+  *(Update 2026-12-09: the risk score, behavioural alerts, escalation, their job and the API routes for
+  anomalies, episodes, scores, alerts and escalations now exist (completion Phases 2-5); see
+  [`ueba-risk-pipeline.md`](ueba-risk-pipeline.md). The access-policy mismatch above was resolved by 0050.)*

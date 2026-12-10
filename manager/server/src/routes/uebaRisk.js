@@ -1,0 +1,98 @@
+// UEBA completion, Phase 5: risk, anomaly, episode and escalation read API.
+// See docs/ueba-risk-pipeline.md ("API") and master plan section 14.
+//
+//   GET /api/ueba/risk/overview                 counts per level, open alerts, active episodes, trend
+//   GET /api/ueba/risk/users                    leaderboard (?level=&min_score=&limit=&cursor=)
+//   GET /api/ueba/risk/users/:userId            current state + latest snapshot (explanation)
+//   GET /api/ueba/risk/users/:userId/history    snapshots (?from=&to=&limit=&cursor=)
+//   GET /api/ueba/risk/config                   effective scoring / alert / escalation configuration
+//   GET /api/ueba/anomalies                     flagged anomaly rows (?user_id=&level=&family=&from=&to=&limit=&cursor=)
+//   GET /api/ueba/persistent-anomalies          episodes (?status=&user_id=&limit=&cursor=)
+//   GET /api/ueba/escalations                   escalation history (?user_id=&trigger=&from=&to=&limit=&cursor=)
+//   GET /api/ueba/users/:userId/summary         investigation bundle
+//
+// Auth: Supabase bearer token (requireAuth) + admin / auditor / super_admin
+// (requireRole, which also enforces the MFA mandate for admin roles), the
+// same read rule as every other UEBA route and the RLS policies of 0047-0054.
+// `read_only` gets 403. Read-only: nothing here writes.
+//
+// Lists: { data, limit, next_cursor }; keyset pagination (pass next_cursor
+// back as `cursor`), limit 1..500 (default 100). Invalid input -> 400.
+
+const express = require('express');
+const { requireAuth, requireRole } = require('../middleware/auth');
+const { supabase } = require('../lib/supabaseClient');
+const readModel = require('../lib/ueba/api/readModel');
+const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
+const baselineService = require('../lib/ueba/baseline/service');
+
+const router = express.Router();
+
+const UEBA_READ_ROLES = ['admin', 'auditor', 'super_admin'];
+const guard = [requireAuth, requireRole(UEBA_READ_ROLES)];
+
+class ConfigurationError extends Error {}
+
+// The configuration the job runs with; read per request so it always matches
+// the environment, and an invalid environment is reported, not guessed.
+function activeConfig() {
+  try {
+    return loadPipelineConfigFromEnv(process.env);
+  } catch (err) {
+    throw new ConfigurationError('the UEBA risk configuration is invalid');
+  }
+}
+
+function fail(res, err, tag) {
+  if (err instanceof readModel.UebaInputError) return res.status(400).json({ error: err.message });
+  if (err instanceof ConfigurationError) {
+    console.error(`[ueba-risk] ${tag} failed: invalid_configuration`);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  console.error(`[ueba-risk] ${tag} failed:`, err.message);
+  return res.status(500).json({ error: 'internal error' });
+}
+
+function handle(tag, fn) {
+  return async (req, res) => {
+    try {
+      const body = await fn(req);
+      if (body === null) return res.status(404).json({ error: 'not found' });
+      return res.json(body);
+    } catch (err) {
+      return fail(res, err, tag);
+    }
+  };
+}
+
+router.get('/ueba/risk/overview', ...guard, handle('overview', (req) =>
+  readModel.riskOverview(supabase, { query: req.query, now: new Date(), config: activeConfig() })));
+
+router.get('/ueba/risk/users', ...guard, handle('users', (req) =>
+  readModel.listRiskUsers(supabase, req.query)));
+
+router.get('/ueba/risk/users/:userId', ...guard, handle('users/:userId', (req) =>
+  readModel.getRiskUser(supabase, req.params.userId)));
+
+router.get('/ueba/risk/users/:userId/history', ...guard, handle('users/:userId/history', (req) =>
+  readModel.listRiskHistory(supabase, req.params.userId, req.query, new Date())));
+
+router.get('/ueba/risk/config', ...guard, handle('config', async () =>
+  readModel.describeConfig(activeConfig())));
+
+router.get('/ueba/anomalies', ...guard, handle('anomalies', (req) =>
+  readModel.listAnomalies(supabase, req.query, new Date())));
+
+router.get('/ueba/persistent-anomalies', ...guard, handle('persistent-anomalies', (req) =>
+  readModel.listPersistentAnomalies(supabase, req.query)));
+
+router.get('/ueba/escalations', ...guard, handle('escalations', (req) =>
+  readModel.listEscalations(supabase, req.query, new Date())));
+
+router.get('/ueba/users/:userId/summary', ...guard, handle('users/:userId/summary', (req) =>
+  readModel.userSummary(supabase, req.params.userId, {
+    getBaseline: (userId) => baselineService.getBaseline(userId, { client: supabase }),
+  })));
+
+module.exports = router;
+module.exports.UEBA_READ_ROLES = UEBA_READ_ROLES;

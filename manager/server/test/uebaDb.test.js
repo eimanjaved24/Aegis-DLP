@@ -124,7 +124,20 @@ describe('sync: persistence and event mapping', () => {
   });
 
   test('no paths, file names, document names, URLs or masked values are stored anywhere in the row', async () => {
-    const all = JSON.stringify((await db.query(`select * from public.ueba_events`)).rows);
+    const rows = (await db.query(`select * from public.ueba_events`)).rows;
+    // The identifier columns are random UUIDs, which by chance contain '4111'
+    // (e.g. 'd74e6aa1-bf14-4111-...'), so a raw substring scan failed about
+    // once in 150 runs. A value that IS a whole UUID can only hold hex digits
+    // and hyphens: it cannot carry a path, name, URL or masked value. So
+    // assert the identifiers really are UUIDs, blank exactly-UUID values, and
+    // scan everything else in the row as before.
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (const r of rows) {
+      for (const col of ['event_id', 'device_id', 'source_event_id']) {
+        assert.match(String(r[col]), UUID, `${col} is not a UUID`);
+      }
+    }
+    const all = JSON.stringify(rows, (k, v) => (typeof v === 'string' && UUID.test(v) ? '<uuid>' : v));
     for (const leaked of ['secret-plan', 'Users', 'Payroll', 'a.xlsx', 'cards.txt', 'evil.example', 'token=abc', '4111', '********']) {
       assert.ok(!all.includes(leaked), `stored ${leaked}`);
     }

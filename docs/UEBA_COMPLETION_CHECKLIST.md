@@ -71,20 +71,25 @@ Legend: `- [ ]` not started · `- [x]` completed.
 - [x] `lib/ueba/escalation/escalationStore.js` + `evaluateUserEscalations` (`lib/ueba/escalation/index.js`), additive exports in `lib/ueba/index.js`
 - [x] Tests: policy, rules (each trigger, boundaries, stale state, simultaneous), schema (allowed values, append-only, RLS/MFA, grants), end to end (no repeat on rerun, concurrency, cooldown, covered, de-escalation recorded without alert, lifecycle + audit, rollback)
 - [x] `docs/ueba-risk-escalation.md`
-- [ ] Owner review of Phase 4 and commit
+- [x] Owner review of Phase 4 and commit (`8b6abe8`)
 
 ## Phase 5: Backend Integration
 
-- [ ] `lib/ueba/risk/scheduler.js` `startUebaRiskJob`: opt-in env, lease `ueba_risk_scoring`, bounded batches, changed-user selection, decay pass, codes-only logs, graceful stop
-- [ ] Startup warning when detection job or persistence sweeper is disabled
-- [ ] Wire in `src/index.js` (start + SIGTERM/SIGINT stop), existing jobs untouched
-- [ ] `routes/uebaRisk.js`: overview, leaderboard, user state, history, config, anomalies, persistent anomalies, escalations, user summary
-- [ ] `routes/uebaAlerts.js`: list, detail, acknowledge/resolve/dismiss/reopen with `logAuditAction`
-- [ ] Optional `POST /ueba/risk/users/:userId/rescore` (admin, rate-limited, audited)
-- [ ] Register routers in `src/index.js`
-- [ ] History back-fill command (`scripts/ueba-risk-backfill.js`): recompute snapshots for past days, idempotent
-- [ ] Route tests: 401/403 per role, MFA, validation, keyset pagination, audit rows
-- [ ] `docs/ueba-integration.md` updated with the new stages and env variables
+- [x] `lib/ueba/pipeline/`: `runUserRiskPipeline` (score → alerts → escalation, fixed order, recovery stage, per-user queue), `backfillUserRisk`, progress wrappers
+- [x] `lib/ueba/risk/scheduler.js` `startUebaRiskJob`: opt-in env, lease `ueba_risk_scoring`, bounded batches, changed-user selection (watermark + unfinished snapshots + configuration), codes-only logs, graceful stop
+- [x] Decay pass: **not implemented** (owner brief: no new decay policy; inactive users keep their last score, tested)
+- [x] Startup warning when detection job or persistence sweeper is disabled
+- [x] Wire in `src/index.js` (start + SIGTERM/SIGINT stop), existing jobs untouched
+- [x] Migration `0055_ueba_risk_pipeline.sql`: progress table (service-only), candidate/mark/users/instants functions, keyset read functions, overview, three indexes; nothing existing changed (tested)
+- [x] `routes/uebaRisk.js`: overview, leaderboard, user state, history, config, anomalies, persistent anomalies, escalations, user summary
+- [x] `routes/uebaAlerts.js`: list, detail, acknowledge/resolve/dismiss/reopen; audit by `ueba_alert_transition` in the same transaction (not `logAuditAction`, which would log twice)
+- [ ] Optional `POST /ueba/risk/users/:userId/rescore` — **deferred**: needs a new `audit_logs` action (restating `audit_logs_action_check`, R3); owner decision
+- [x] Register routers in `src/index.js`
+- [x] History back-fill command (`scripts/ueba-risk-backfill.js`): one instant at a time, oldest first, full pipeline per instant, under the job lease, idempotent, resumable
+- [x] Route tests: 401/403 per role, MFA, validation, keyset pagination, audit rows
+- [x] Pipeline, job, schema tests (`uebaRiskPipeline`, `uebaRiskJob`, `uebaPipelineSchema`, `uebaRiskRoutes`)
+- [x] `docs/ueba-risk-pipeline.md`; `docs/ueba-integration.md` updated with the new stages and env variables; `.env.example`
+- [ ] Owner review of Phase 5 and commit
 
 ## Phase 6: SOC Dashboard
 

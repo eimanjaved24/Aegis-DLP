@@ -19,6 +19,11 @@ per-event DLP `risk_score` of the source tables and never reads it.
 Phase 2 provides the engine and storage only. Nothing calls `scoreUser` on a
 schedule yet; the job, API and dashboard are Phases 5 and 6.
 
+> **Phase 5 update (2026-12-09).** This engine is now run by the opt-in risk job
+> (`UEBA_RISK_JOB_ENABLED`, off by default) in the order score → alerts → escalation, and
+> read through the `/api/ueba/...` routes; see [`ueba-risk-pipeline.md`](ueba-risk-pipeline.md).
+> Nothing in this engine was changed.
+
 ## Evidence
 
 | Source | Used as |

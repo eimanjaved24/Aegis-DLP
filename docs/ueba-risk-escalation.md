@@ -27,6 +27,11 @@ Phase 5, and it runs `scoreUser`, then `evaluateUserAlerts`, then
 has **not** been applied to the hosted Supabase project. Nothing here is
 operational in production.
 
+> **Phase 5 update (2026-12-09).** This engine is now run by the opt-in risk job
+> (`UEBA_RISK_JOB_ENABLED`, off by default) in the order score → alerts → escalation, and
+> read through the `/api/ueba/...` routes; see [`ueba-risk-pipeline.md`](ueba-risk-pipeline.md).
+> Nothing in this engine was changed.
+
 ## What escalation is
 
 Escalation is attached to the **person** and records a **transition**

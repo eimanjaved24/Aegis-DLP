@@ -649,6 +649,25 @@ Supabase had 0044–0047 objects and **0048–0051 not applied**. 0052+ depend o
 
 ## 14. Required API endpoints (proposed; all under `/api`, read = admin/auditor/super_admin, write = admin/super_admin)
 
+> **Implementation note (Phase 5, 2026-12-09).** §14 and §15 below are the
+> original proposal, kept unchanged. The implementation differs as listed
+> here; **the authoritative description is [`ueba-risk-pipeline.md`](ueba-risk-pipeline.md).**
+>
+> | Proposal (§) | Implemented | Why |
+> |---|---|---|
+> | §14 endpoint list | All read routes and the four alert transitions, at the paths listed; `GET /ueba/alerts` also filters by `trigger`, `GET /ueba/escalations` by `trigger`, `GET /ueba/risk/overview` takes `trend_days` | — |
+> | §14 optional `POST /ueba/risk/users/:userId/rescore` | **Not implemented** | Auditing it needs a new `audit_logs` action, i.e. restating `audit_logs_action_check` (R3); owner decision. The job and the back-fill re-score |
+> | §14 "state transitions, audited" / §17 "`logAuditAction`" | Audited by `ueba_alert_transition` in the same transaction (Phase 3); the route passes the verified caller and does not call `logAuditAction` too | One audit row per change, never two |
+> | §14 keyset pagination (leaderboard only named) | Every list: `{ data, limit, next_cursor }`, stable `(time desc, id desc)` / `(score desc, user_id)`, through new read functions in **migration 0055** (jsonb arrays) | PostgREST can neither group (overview) nor express a two-column keyset safely; cursor keeps microseconds |
+> | §13 "no further migrations" (0052–0054 only) | **0055** `ueba_risk_pipeline.sql`: progress table (service-only), job and read functions, three indexes; nothing existing changed (tested) | The current schema cannot detect a run interrupted between storing a score and escalating it; see the pipeline doc |
+> | §15 job, env, lease | As proposed: `lib/ueba/risk/scheduler.js` `startUebaRiskJob`, `UEBA_RISK_JOB_ENABLED` (false), `UEBA_RISK_INTERVAL_SECONDS` (3600), `UEBA_RISK_USER_BATCH`, lease `ueba_risk_scoring`; other settings mirror the detection job | — |
+> | §15 changed-user selection ("since `ueba_user_risk_state.updated_at`") | Per-user evidence watermark in the progress table (anomaly `created_at` / episode `updated_at`, 300 s overlap), plus unfinished snapshots and states under another configuration | `state.updated_at` does not move when evidence is unchanged and does not reveal an interrupted run |
+> | §15 "plus users with a non-low level (so decay is applied)" | **No decay pass** | Owner brief for Phase 5: do not invent a decay policy; inactive users keep their last score (Phase 2) |
+> | §15 order "`computeUserRisk` → store → alert rules → escalation policy" | `scoreUser` → `evaluateUserAlerts` (current snapshot only) → `evaluateUserEscalations({ scoreId })`, plus a recovery stage first | Phase 4 `covered` link; Phase 3 evaluates only the current state |
+> | §15 startup warning when detection or sweeper is off | Both warnings; the sweeper one states that scores are unaffected (Phase 2 note above) | — |
+> | §21.10 back-fill command | `scripts/ueba-risk-backfill.js` (`--user`/`--all`, `--from`, `--to`): one instant at a time, oldest first, full pipeline per instant, under the job lease | Chronological escalation history; alerts before escalation |
+> | R4 incident bridge | Not implemented | Deferred by the owner |
+
 | Method & path | Purpose | Guard |
 |---|---|---|
 | `GET /ueba/risk/overview` | counts per level, open alerts by severity, active persistent episodes, trend (≤ 90 d) | read |

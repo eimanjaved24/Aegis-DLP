@@ -2,8 +2,9 @@
 // foundation (Round 1), anomaly detection + storage primitives (Round 2),
 // persistent anomaly detection (Round 3), the user risk score (completion
 // Phase 2, lib/ueba/risk/), behavioural alerts (completion Phase 3,
-// lib/ueba/alerts/) and behavioural risk escalation (completion Phase 4,
-// lib/ueba/escalation/).
+// lib/ueba/alerts/), behavioural risk escalation (completion Phase 4,
+// lib/ueba/escalation/) and their orchestration (completion Phase 5,
+// lib/ueba/pipeline/).
 // Later rounds import from here, not from the individual files.
 
 'use strict';
@@ -97,6 +98,10 @@ const {
   listEscalations,
   evaluateUserEscalations,
 } = require('./escalation');
+const {
+  runUserRiskPipeline,
+  backfillUserRisk,
+} = require('./pipeline');
 
 module.exports = {
   // Round 1: statistical foundation
@@ -182,4 +187,7 @@ module.exports = {
   getEscalation,
   listEscalations,
   evaluateUserEscalations,
+  // Completion Phase 5: orchestration (score -> alerts -> escalation)
+  runUserRiskPipeline,
+  backfillUserRisk,
 };
