@@ -8,10 +8,23 @@
   Get an enrollment code from the manager console's "Add computer" button
   first -- it's single-use and expires after 24h, so generate it right
   before you run this.
+
+  Upgrade in place (service already installed): run it again with no
+  arguments:
+    .\install.ps1
+  The service keeps its definition (manager URL and flags), device identity,
+  policy cache and queues in %ProgramData%\EndpointDLP; only the binaries
+  are replaced. Pass -ManagerUrl / -EnrollmentCode / -AllowInsecureHttp only
+  to change them.
+
+  Tamper protection: the old service is stopped as an AUTHORIZED stop and
+  the new one started as a SANCTIONED restart (tools\AgentServiceLifecycle.ps1),
+  so an install or upgrade raises no tamper_attempt alert, and Service
+  Recovery cannot restart the old binary while it is being replaced.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
+    # Required for a first install; not needed to upgrade an installed agent.
     [string]$EnrollmentCode,
     [string]$ManagerUrl = "http://localhost:4000",
     [string]$InstallDir = "$env:ProgramFiles\EndpointDLP\Agent",
@@ -27,6 +40,12 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $publishDir = Join-Path $scriptDir "publish"
+. (Join-Path $scriptDir "tools\AgentServiceLifecycle.ps1")
+
+$existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if (-not $existing -and -not $EnrollmentCode) {
+    throw "-EnrollmentCode is required for a first install (service '$ServiceName' is not installed)."
+}
 
 Write-Host "Publishing agent (framework-dependent; target machine needs the .NET 8 runtime)..."
 dotnet publish "$scriptDir" -c Release -o $publishDir
@@ -34,27 +53,60 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed."
 }
 
-Write-Host "Installing to $InstallDir ..."
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-Copy-Item "$publishDir\*" $InstallDir -Recurse -Force
-
 $exePath = Join-Path $InstallDir "EndpointDlp.Agent.exe"
-$binPath = "`"$exePath`" --Agent:ManagerBaseUrl=$ManagerUrl --Agent:EnrollmentCode=$EnrollmentCode"
-if ($AllowInsecureHttp) {
-    $binPath += " --Agent:AllowInsecureHttp=true"
-    Write-Warning "AllowInsecureHttp is set -- the agent's bearer token will travel in cleartext to $ManagerUrl. Lab/testing use only."
+$reconfigure = -not $existing -or $PSBoundParameters.ContainsKey('ManagerUrl') -or $PSBoundParameters.ContainsKey('EnrollmentCode') -or $AllowInsecureHttp
+if ($reconfigure) {
+    $binPath = "`"$exePath`" --Agent:ManagerBaseUrl=$ManagerUrl"
+    if ($EnrollmentCode) { $binPath += " --Agent:EnrollmentCode=$EnrollmentCode" }
+    if ($AllowInsecureHttp) {
+        $binPath += " --Agent:AllowInsecureHttp=true"
+        Write-Warning "AllowInsecureHttp is set -- the agent's bearer token will travel in cleartext to $ManagerUrl. Lab/testing use only."
+    }
+}
+else {
+    # Upgrade: keep the installed arguments, point them at this install directory.
+    $current = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").PathName
+    $arguments = Get-ServiceArguments $current
+    $binPath = "`"$exePath`"$arguments"
 }
 
-$existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
-    Write-Host "Service '$ServiceName' already exists; stopping and removing it first..."
-    Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-    sc.exe delete $ServiceName | Out-Null
-    Start-Sleep -Seconds 1
+    # Authorized stop BEFORE the copy: the running agent holds its binaries
+    # open, and a plain Stop-Service would be refused by the tamper guard
+    # and reported as a tamper_attempt.
+    Write-Host "Upgrading service '$ServiceName': authorized stop of the installed agent..."
+    Stop-AgentAuthorized -ServiceName $ServiceName
 }
 
-Write-Host "Creating service '$ServiceName' -> $ManagerUrl ..."
-New-Service -Name $ServiceName -BinaryPathName $binPath -StartupType Automatic -DisplayName "Endpoint DLP Agent" -Description "Endpoint DLP Agent - registers with the Manager and sends periodic heartbeats." | Out-Null
+try {
+    Write-Host "Installing to $InstallDir ..."
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Copy-Item "$publishDir\*" $InstallDir -Recurse -Force
+
+    if ($existing) {
+        # Win32_Service.Change, not "sc.exe config binPath= ...": Windows
+        # PowerShell 5.1 mangles the embedded quotes of the exe path on a
+        # native command line (sc.exe then fails with 1639).
+        $svcObject = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
+        $change = Invoke-CimMethod -InputObject $svcObject -MethodName Change -Arguments @{ PathName = $binPath; StartMode = 'Automatic' }
+        if ($change.ReturnValue -ne 0) { throw "Win32_Service.Change($ServiceName) failed ($($change.ReturnValue))." }
+        Write-Host "Service '$ServiceName' updated in place$(if ($reconfigure) { " -> $ManagerUrl" } else { ' (manager URL and flags kept)' })."
+    }
+    else {
+        Write-Host "Creating service '$ServiceName' -> $ManagerUrl ..."
+        New-Service -Name $ServiceName -BinaryPathName $binPath -StartupType Automatic -DisplayName "Endpoint DLP Agent" -Description "Endpoint DLP Agent - registers with the Manager and sends periodic heartbeats." | Out-Null
+    }
+}
+catch {
+    # Keep the install error: it is the one reported, even if the restart
+    # below fails too (Resume-AgentAfterFailedUpgrade only warns).
+    $installError = $_
+    if ($existing) {
+        Write-Warning "Install failed; starting the agent again with its previous service definition (Service Recovery restored). Binaries already copied stay in place."
+        Resume-AgentAfterFailedUpgrade -ServiceName $ServiceName | Out-Null
+    }
+    throw $installError
+}
 
 # --- Self-protection: service failure-action config (spec M) ---------
 #
@@ -70,22 +122,20 @@ New-Service -Name $ServiceName -BinaryPathName $binPath -StartupType Automatic -
 # threat here (someone running "sc stop EndpointDLPAgent" to disable
 # the DLP agent), not just accidental crashes.
 #
-# This is a deliberate trade-off, not something to apply blindly: it
-# means the two paths that need to stop this service on purpose --
-# ExecuteRestartAgent's own detached-helper restart, and an
-# admin-authorized uninstall -- have to account for it. restart_agent
-# needs no special handling (SCM racing to restart the service right
-# after our own helper does the same thing just means one of the two
-# is briefly redundant, not broken). uninstall.ps1 explicitly disables
-# recovery (see below) before it stops the service, so an authorized
-# removal isn't fought by the very protection it's meant to bypass.
-Write-Host "Configuring service failure-action recovery (auto-restart, including on intentional stop)..."
-sc.exe failure $ServiceName reset= 86400 actions= restart/5000
-Write-Host "sc.exe failure exit code: $LASTEXITCODE"
-sc.exe failureflag $ServiceName 1
-Write-Host "sc.exe failureflag exit code: $LASTEXITCODE"
-
-Start-Service -Name $ServiceName
+# This is a deliberate trade-off, not something to apply blindly: every
+# path that stops this service on purpose has to account for it --
+# ExecuteRestartAgent's own detached-helper restart, an admin-authorized
+# uninstall (uninstall.ps1), and this script's upgrade / tools\Restart-Agent.ps1
+# (tools\AgentServiceLifecycle.ps1: authorized-stop + expected-restart
+# markers, recovery off only while the service is meant to be down).
+#
+# Start-AgentAuthorized turns recovery on (the settings above) and starts
+# the service with expected-restart.marker in place, so a first install or
+# an upgrade more than 3 minutes after boot is not reported as tampering.
+Write-Host "Configuring service failure-action recovery (auto-restart, including on intentional stop) and starting..."
+if (-not (Start-AgentAuthorized -ServiceName $ServiceName)) {
+    Write-Warning "The agent has not confirmed a sanctioned start yet; check $env:ProgramData\EndpointDLP\logs\agent.log."
+}
 
 # --- Self-protection: lock down %ProgramData%\EndpointDLP ACLs -------
 #

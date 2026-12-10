@@ -50,6 +50,14 @@ public interface INetworkEtwSource : IDisposable
     long EventsLost { get; }
 }
 
+// One real-time session as the source uses it (a seam for tests).
+internal interface IEtwSession : IDisposable
+{
+    void Process();   // blocks until the session stops; throws on a processing error
+    void Stop();
+    long EventsLost { get; }
+}
+
 [SupportedOSPlatform("windows")]
 public sealed class WindowsNetworkEtwSource : INetworkEtwSource
 {
@@ -62,40 +70,36 @@ public sealed class WindowsNetworkEtwSource : INetworkEtwSource
     private static readonly int[] DnsEventIds = { 3008 };
 
     private readonly object _lock = new();
-    private TraceEventSession? _session;
+    private readonly Func<bool, bool, Action<EtwNetworkRecord>, IEtwSession> _openSession;
+    private IEtwSession? _session;
     private Thread? _thread;
     private (bool Connections, bool Dns) _running;
+    private int _generation;
+    // Status and detail of one session generation, replaced as a whole. The
+    // processing thread only ever moves ITS generation from running to
+    // failed (compare-and-swap), so an early failure is never overwritten by
+    // a later "running", and a thread of a replaced session cannot touch
+    // the current one.
+    private EtwState _state = new(0, "disabled", null);
+    // Lost-event counts of replaced sessions, so the reported total never
+    // goes back down when a session is restarted.
+    private long _lostBefore;
+    private long _lastLost;
 
-    public string Status { get; private set; } = "disabled";
-    public string? Detail { get; private set; }
-    public long EventsLost => _session is { } s ? SafeLost(s) : 0;
+    private sealed record EtwState(int Generation, string Status, string? Detail);
 
-    public string Start(bool connections, bool dns, Action<EtwNetworkRecord> onRecord)
+    // The real session: only the TCP / DNS event ids above.
+    private sealed class TraceEventEtwSession : IEtwSession
     {
-        lock (_lock)
+        private readonly TraceEventSession _session;
+
+        private TraceEventEtwSession(TraceEventSession session) => _session = session;
+
+        public static IEtwSession Open(bool connections, bool dns, Action<EtwNetworkRecord> onRecord)
         {
-            if (!connections && !dns)
-            {
-                StopLocked();
-                Status = "disabled";
-                Detail = null;
-                return Status;
-            }
-            if (_session is not null && _running == (connections, dns) && Status == "running")
-            {
-                return Status;
-            }
-            StopLocked();
-            if (TraceEventSession.IsElevated() != true)
-            {
-                // Real-time sessions need Administrator / LocalSystem (or
-                // Performance Log Users, which IsElevated doesn't know about):
-                // try anyway and report what Windows says.
-            }
+            var session = new TraceEventSession(SessionName, TraceEventSessionOptions.Create) { StopOnDispose = true };
             try
             {
-                // Create replaces a stale session of the same name (a crashed agent).
-                var session = new TraceEventSession(SessionName, TraceEventSessionOptions.Create) { StopOnDispose = true };
                 if (connections)
                 {
                     session.EnableProvider(KernelNetwork, TraceEventLevel.Informational, 0x30 /* IPv4 | IPv6 */,
@@ -107,44 +111,106 @@ public sealed class WindowsNetworkEtwSource : INetworkEtwSource
                         new TraceEventProviderOptions { EventIDsToEnable = DnsEventIds.ToList() });
                 }
                 session.Source.Dynamic.All += e => Handle(e, onRecord);
+                return new TraceEventEtwSession(session);
+            }
+            catch
+            {
+                session.Dispose(); // never leave a half-configured session behind
+                throw;
+            }
+        }
+
+        public void Process() => _session.Source.Process();
+        public void Stop() => _session.Stop();
+        public long EventsLost => _session.EventsLost;
+        public void Dispose() => _session.Dispose();
+    }
+
+    public WindowsNetworkEtwSource() : this(TraceEventEtwSession.Open) { }
+
+    // Tests pass a fake session; the agent uses the real TraceEvent session.
+    internal WindowsNetworkEtwSource(Func<bool, bool, Action<EtwNetworkRecord>, IEtwSession> openSession) => _openSession = openSession;
+
+    public string Status => Volatile.Read(ref _state).Status;
+    public string? Detail => Volatile.Read(ref _state).Detail;
+
+    public long EventsLost
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_session is { } s) _lastLost = SafeLost(s, _lastLost);
+                return _lostBefore + _lastLost;
+            }
+        }
+    }
+
+    public string Start(bool connections, bool dns, Action<EtwNetworkRecord> onRecord)
+    {
+        lock (_lock)
+        {
+            if (!connections && !dns)
+            {
+                StopLocked();
+                return SetState("disabled", null);
+            }
+            if (_session is not null && _running == (connections, dns) && Status == "running")
+            {
+                return Status;
+            }
+            StopLocked();
+            try
+            {
+                // Create replaces a stale session of the same name (a crashed agent).
+                var session = _openSession(connections, dns, onRecord);
+                var generation = _generation;
                 _session = session;
                 _running = (connections, dns);
-                _thread = new Thread(() =>
-                {
-                    try
-                    {
-                        session.Source.Process(); // returns when the session stops
-                    }
-                    catch (Exception ex)
-                    {
-                        Status = "failed";
-                        Detail = $"event processing stopped ({ex.GetType().Name})";
-                    }
-                })
-                { IsBackground = true, Name = "AegisDlp network ETW" };
+                // "running" is published BEFORE the processing thread exists:
+                // nothing can write it after the thread has reported a failure.
+                SetState("running", null);
+                _thread = new Thread(() => Process(session, generation)) { IsBackground = true, Name = "AegisDlp network ETW" };
                 _thread.Start();
-                Status = "running";
-                Detail = null;
             }
             catch (UnauthorizedAccessException)
             {
                 StopLocked();
-                Status = "access_denied";
-                Detail = "a real-time ETW session needs Administrator / LocalSystem or Performance Log Users";
+                SetState("access_denied", "a real-time ETW session needs Administrator / LocalSystem or Performance Log Users");
             }
             catch (Exception ex) when (ex is NotSupportedException or PlatformNotSupportedException)
             {
                 StopLocked();
-                Status = "unsupported";
-                Detail = ex.Message.Length > 200 ? ex.Message[..200] : ex.Message;
+                SetState("unsupported", ex.Message.Length > 200 ? ex.Message[..200] : ex.Message);
             }
             catch (Exception ex)
             {
                 StopLocked();
-                Status = ex.HResult == unchecked((int)0x80070005) ? "access_denied" : "failed";
-                Detail = $"{ex.GetType().Name}: {(ex.Message.Length > 160 ? ex.Message[..160] : ex.Message)}";
+                SetState(ex.HResult == unchecked((int)0x80070005) ? "access_denied" : "failed",
+                    $"{ex.GetType().Name}: {(ex.Message.Length > 160 ? ex.Message[..160] : ex.Message)}");
             }
             return Status;
+        }
+    }
+
+    private void Process(IEtwSession session, int generation)
+    {
+        string detail;
+        try
+        {
+            session.Process(); // returns when the session stops
+            // Not stopped by this agent: stopped from outside (e.g. logman
+            // stop) -- never keep reporting "running".
+            detail = "the ETW session stopped unexpectedly";
+        }
+        catch (Exception ex)
+        {
+            detail = $"event processing stopped ({ex.GetType().Name})";
+        }
+        var current = Volatile.Read(ref _state);
+        if (current.Generation == generation && current.Status == "running")
+        {
+            Interlocked.CompareExchange(ref _state, new EtwState(generation, "failed", detail), current);
         }
     }
 
@@ -153,21 +219,33 @@ public sealed class WindowsNetworkEtwSource : INetworkEtwSource
         lock (_lock)
         {
             StopLocked();
-            Status = "disabled";
-            Detail = null;
+            SetState("disabled", null);
         }
+    }
+
+    private string SetState(string status, string? detail)
+    {
+        Volatile.Write(ref _state, new EtwState(_generation, status, detail));
+        return status;
     }
 
     private void StopLocked()
     {
-        try
+        // A new generation: the session being stopped can no longer report.
+        Interlocked.Increment(ref _generation);
+        if (_session is { } s)
         {
-            _session?.Stop();
-            _session?.Dispose();
-        }
-        catch (Exception)
-        {
-            // Already gone.
+            _lostBefore += SafeLost(s, _lastLost);
+            _lastLost = 0;
+            try
+            {
+                s.Stop();
+                s.Dispose();
+            }
+            catch (Exception)
+            {
+                // Already gone.
+            }
         }
         _session = null;
         _thread?.Join(TimeSpan.FromSeconds(5));
@@ -177,9 +255,14 @@ public sealed class WindowsNetworkEtwSource : INetworkEtwSource
 
     public void Dispose() => Stop();
 
-    private static long SafeLost(TraceEventSession s)
+    // Tests: waits for the processing thread of the current session to end.
+    internal bool WaitForProcessingEnd(TimeSpan timeout) => _thread?.Join(timeout) ?? true;
+
+    // A session already stopped from outside may refuse the query: keep the
+    // last value read.
+    private static long SafeLost(IEtwSession s, long fallback)
     {
-        try { return s.EventsLost; } catch (Exception) { return 0; }
+        try { return s.EventsLost; } catch (Exception) { return fallback; }
     }
 
     private static void Handle(TraceEvent e, Action<EtwNetworkRecord> onRecord)

@@ -317,7 +317,10 @@ public sealed class NetworkTracker
             return changes;
         }
         c.Sources.Add(NetworkSourceTypes.EtwKernelNetwork);
-        c.LastSeen = r.TimestampUtc;
+        // An ETW record is processed after the poll that may already have
+        // seen the connection, but carries the earlier event time: never
+        // move LastSeen backwards (or before FirstSeen).
+        if (r.TimestampUtc > c.LastSeen) c.LastSeen = r.TimestampUtc;
         c.Observations++;
         if (r.Kind == "tcp_established" && c.State != "established")
         {
@@ -345,8 +348,12 @@ public sealed class NetworkTracker
         if (Math.Abs(_portOrderVotes) >= CalibrationVotes) return _portOrderVotes < 0 ? (Swap(lp), Swap(rp)) : (lp, rp);
         var asIs = TupleKeyNoPid("tcp", r.LocalAddress!, lp, r.RemoteAddress, rp);
         var swapped = TupleKeyNoPid("tcp", r.LocalAddress!, Swap(lp), r.RemoteAddress, Swap(rp));
-        var hasAsIs = _active.Keys.Any(k => k.StartsWith(asIs, StringComparison.Ordinal));
-        var hasSwapped = _active.Keys.Any(k => k.StartsWith(swapped, StringComparison.Ordinal));
+        // Only rows the connection table reported count: an entry ETW opened
+        // itself would just confirm whatever order ETW delivered.
+        bool InTable(string prefix) => _active.Values.Any(c =>
+            c.Sources.Contains(NetworkSourceTypes.ConnectionTable) && c.Key.StartsWith(prefix, StringComparison.Ordinal));
+        var hasAsIs = InTable(asIs);
+        var hasSwapped = InTable(swapped);
         if (hasAsIs && !hasSwapped) _portOrderVotes++;
         if (hasSwapped && !hasAsIs) _portOrderVotes--;
         return _portOrderVotes < 0 ? (Swap(lp), Swap(rp)) : (lp, rp);
@@ -666,7 +673,8 @@ public static class NetworkEventBuilder
             ClosedBasis = change.ClosedBasis,
             Baseline = change.Baseline ? true : null,
             FirstSeenAt = c.FirstSeen.ToString("O"),
-            LastSeenAt = c.LastSeen.ToString("O"),
+            // The manager refuses last < first; never send it.
+            LastSeenAt = (c.LastSeen < c.FirstSeen ? c.FirstSeen : c.LastSeen).ToString("O"),
             ObservationCount = c.Observations,
             Sources = c.Sources.OrderBy(x => x, StringComparer.Ordinal).ToList(),
         };

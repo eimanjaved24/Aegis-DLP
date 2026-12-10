@@ -121,6 +121,35 @@ public class NetworkMonitoringTests
         Assert.Equal("outbound", o.Connection!.Direction);
     }
 
+    // Regression (found live, elevated run 2026-10-14): a poll saw the
+    // connection first, then an ETW record with an EARLIER event time was
+    // processed. LastSeen moved before FirstSeen, the manager refused the
+    // batch (last_seen_at before first_seen_at) and the queue stopped.
+    [Fact]
+    public void Tracker_LateEtwRecord_NeverMovesLastSeenBeforeFirstSeen()
+    {
+        var t = new NetworkTracker(new FakeProcesses().Add(100, "app.exe"));
+        var s = Settings();
+        t.ApplySnapshot(Snap(), T0, s); // baseline (empty)
+        var opened = Assert.Single(t.ApplySnapshot(Snap(Tcp("10.0.0.5", 50000, "8.8.8.8", 443, "syn_sent", 100)), T0.AddSeconds(15), s));
+        var c = opened.Connection!;
+        var late = new EtwNetworkRecord("tcp_established", T0.AddSeconds(13), 100, "ipv4", Ip("10.0.0.5"), 50000, Ip("8.8.8.8"), 443,
+            null, null, null, null);
+        var changes = t.ApplyEtw(late, T0.AddSeconds(16), s);
+        Assert.Equal(T0.AddSeconds(15), c.FirstSeen);
+        Assert.Equal(T0.AddSeconds(15), c.LastSeen);  // not moved back to 13 s
+        var changed = Assert.Single(changes);
+        Assert.Equal(NetworkEventTypes.ConnectionStateChanged, changed.EventType);
+        var ev = NetworkEventBuilder.Build(changed, new NetworkAnalyzer(null).Analyze(changed, s, T0), NetworkPolicySnapshot.None, T0);
+        Assert.True(DateTime.Parse(ev.LastSeenAt!, null, System.Globalization.DateTimeStyles.RoundtripKind)
+            >= DateTime.Parse(ev.FirstSeenAt!, null, System.Globalization.DateTimeStyles.RoundtripKind));
+
+        // The builder never sends last < first, whatever the tracker holds.
+        c.LastSeen = T0;
+        var guarded = NetworkEventBuilder.Build(opened, new NetworkAnalyzer(null).Analyze(opened, s, T0), NetworkPolicySnapshot.None, T0);
+        Assert.Equal(guarded.FirstSeenAt, guarded.LastSeenAt);
+    }
+
     [Fact]
     public void Tracker_StateChanges_AndCautiousInferredClose()
     {
@@ -223,6 +252,29 @@ public class NetworkMonitoringTests
         static int Swap(int p) => ((p & 0xff) << 8) | (p >> 8);
         Assert.Empty(t2.ApplyEtw(Rec("tcp_established", Swap(50000), Swap(443), T0), T0, s));
         Assert.Equal("network (swapped)", t2.EtwPortOrder);
+    }
+
+    // Regression: ETW records must only vote on the port byte order against
+    // connection-table rows, never against entries ETW itself created
+    // (which would confirm whatever order it arrived in).
+    [Fact]
+    public void Tracker_PortCalibration_IgnoresEtwOnlyEntries()
+    {
+        var t = new NetworkTracker(new FakeProcesses().Add(100, "app.exe"));
+        var s = Settings();
+        static int Swap(int p) => ((p & 0xff) << 8) | (p >> 8);
+        static EtwNetworkRecord Rec(string kind, int lp, int rp) =>
+            new(kind, T0, 100, "ipv4", IPAddress.Parse("10.0.0.5"), lp, IPAddress.Parse("1.2.3.4"), rp, null, null, null, null);
+        for (var i = 0; i < 30; i++)
+        {
+            t.ApplyEtw(Rec("tcp_attempt", Swap(50000 + i), Swap(443)), T0, s);
+            t.ApplyEtw(Rec("tcp_established", Swap(50000 + i), Swap(443)), T0, s);
+        }
+        Assert.Equal("not calibrated", t.EtwPortOrder);
+        // A table row then decides it, and later records follow it.
+        t.ApplySnapshot(Snap(Tcp("10.0.0.5", 51000, "1.2.3.4", 443, "established", 100)), T0, s);
+        t.ApplyEtw(Rec("tcp_established", Swap(51000), Swap(443)), T0, s);
+        Assert.Equal("network (swapped)", t.EtwPortOrder);
     }
 
     [Fact]
@@ -427,8 +479,10 @@ public class NetworkMonitoringTests
         public string Status { get; private set; } = "disabled";
         public string? Detail => Status == "access_denied" ? "needs admin" : null;
         public long EventsLost => 0;
-        public string Start(bool c, bool d, Action<EtwNetworkRecord> on) { Starts++; return Status = c || d ? startStatus : "disabled"; }
+        public string NextStart { get; set; } = startStatus;
+        public string Start(bool c, bool d, Action<EtwNetworkRecord> on) { Starts++; return Status = c || d ? NextStart : "disabled"; }
         public void Stop() => Status = "disabled";
+        public void Fail() => Status = "failed"; // the session died after starting
         public void Dispose() { }
     }
 
@@ -463,8 +517,7 @@ public class NetworkMonitoringTests
             using var cts = new CancellationTokenSource();
             table.Next = () => new NetworkSnapshot(new[] { Tcp("10.0.0.5", 50000, "93.184.216.34", 443, "established", 100) }, Array.Empty<string>());
             await monitor.StartAsync(cts.Token);
-            await WaitFor(() => monitor.Health(DateTime.UtcNow).ConnectionTable.Status == "healthy");
-            Assert.Equal(1, queue.Count());
+            await WaitFor(() => monitor.Health(DateTime.UtcNow).ConnectionTable.Status == "healthy" && queue.Count() == 1);
             // A failed read is never "everything closed".
             table.Next = () => new NetworkSnapshot(Array.Empty<NetworkEndpoint>(), new[] { "tcp4: error 87" });
             await WaitFor(() => monitor.Health(DateTime.UtcNow).ConnectionTable.Status == "failed", 15000);
@@ -472,6 +525,276 @@ public class NetworkMonitoringTests
             Assert.Contains("error 87", monitor.Health(DateTime.UtcNow).ConnectionTable.Detail);
             cts.Cancel();
             await monitor.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    // Regression: a failed ETW session used to stay failed until the policy
+    // changed. It is restarted with backoff; access_denied is not retried.
+    [Fact]
+    public void Monitor_RestartsAFailedEtwSession_WithBackoff()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "AegisNet_" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var policyStore = new PolicyStore(dir, new DpapiSecureFileStore(new DpapiEncryptionService()));
+            policyStore.Save(new PolicyResponse(new() { new("p1", NetworkPolicyTypes.MonitorNetwork, true, "v1") }, "h", 60));
+            var etw = new FakeEtw("running");
+            var monitor = new NetworkMonitor(Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkMonitor>.Instance, policyStore, new ConfigStore(dir),
+                new ManagerApiClient(new HttpClient(), new StaticOptions()), new NetworkEventQueue(dir, new MemoryStore()), new FakeTable(), etw,
+                new FakeProcesses());
+            monitor.ApplyPolicy();
+            Assert.Equal(1, etw.Starts);
+
+            etw.Fail();
+            etw.NextStart = "failed";
+            monitor.RecoverEtw(T0);                    // first retry right away
+            Assert.Equal(2, etw.Starts);
+            monitor.RecoverEtw(T0.AddSeconds(30));     // backoff 60 s: not yet
+            Assert.Equal(2, etw.Starts);
+            monitor.RecoverEtw(T0.AddSeconds(61));
+            Assert.Equal(3, etw.Starts);
+            monitor.RecoverEtw(T0.AddSeconds(61 + 90)); // backoff doubled to 120 s
+            Assert.Equal(3, etw.Starts);
+            etw.NextStart = "running";
+            monitor.RecoverEtw(T0.AddSeconds(61 + 121));
+            Assert.Equal(4, etw.Starts);
+            Assert.Equal("running", monitor.Health(T0).EtwKernelNetwork.Status);
+            Assert.True(monitor.Health(T0).CollectorRestarts >= 3);
+
+            var denied = new FakeEtw("access_denied");
+            var m2 = new NetworkMonitor(Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkMonitor>.Instance, policyStore, new ConfigStore(dir),
+                new ManagerApiClient(new HttpClient(), new StaticOptions()), new NetworkEventQueue(dir, new MemoryStore()), new FakeTable(), denied,
+                new FakeProcesses());
+            m2.ApplyPolicy();
+            m2.RecoverEtw(T0.AddHours(1));
+            Assert.Equal(1, denied.Starts); // a permission problem is not retried in a loop
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    // A fake real-time session for the REAL WindowsNetworkEtwSource: Process()
+    // returns at once (a session that dies as soon as it starts), throws, or
+    // blocks until Stop().
+    private sealed class FakeSession : IEtwSession
+    {
+        private readonly ManualResetEventSlim _stopped = new();
+        public Action? OnProcess;
+        public bool BlockUntilStopped;
+        public Exception? ThrowOnEnd;
+        public long Lost;
+        public void Process()
+        {
+            OnProcess?.Invoke();
+            if (BlockUntilStopped) Assert.True(_stopped.Wait(TimeSpan.FromSeconds(10)));
+            if (ThrowOnEnd is { } e) throw e;
+        }
+        public void Stop() => _stopped.Set();
+        public long EventsLost => Lost;
+        public void Dispose() { }
+    }
+
+    private static NetworkMonitor MonitorWith(string dir, INetworkEtwSource etw)
+    {
+        var policyStore = new PolicyStore(dir, new DpapiSecureFileStore(new DpapiEncryptionService()));
+        policyStore.Save(new PolicyResponse(new() { new("p1", NetworkPolicyTypes.MonitorNetwork, true, "v1") }, "h", 60));
+        return new NetworkMonitor(Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkMonitor>.Instance, policyStore, new ConfigStore(dir),
+            new ManagerApiClient(new HttpClient(), new StaticOptions()), new NetworkEventQueue(dir, new MemoryStore()), new FakeTable(), etw,
+            new FakeProcesses());
+    }
+
+    // B3. A session that fails while Start() is still running must end up
+    // "failed": "running" is published before the processing thread exists,
+    // and the thread only moves its own generation from running to failed.
+    [Theory]
+    [InlineData(false, "the ETW session stopped unexpectedly")]
+    [InlineData(true, "event processing stopped (InvalidOperationException)")]
+    public void EtwSource_EarlyFailure_IsNeverOverwrittenByRunning(bool throws, string detail)
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            string? seenByThread = null;
+            WindowsNetworkEtwSource? src = null;
+            src = new WindowsNetworkEtwSource((_, _, _) => new FakeSession
+            {
+                OnProcess = () => seenByThread = src!.Status,
+                ThrowOnEnd = throws ? new InvalidOperationException("boom") : null,
+            });
+            using (src)
+            {
+                var started = src.Start(true, true, _ => { });
+                Assert.Contains(started, new[] { "running", "failed" }); // "failed" if it died before Start returned
+                Assert.True(src.WaitForProcessingEnd(TimeSpan.FromSeconds(5)));
+                Assert.Equal("running", seenByThread);   // already published when processing began
+                Assert.Equal("failed", src.Status);       // and the failure is what remains
+                Assert.Equal(detail, src.Detail);
+            }
+        }
+    }
+
+    // B3. The thread of a REPLACED (or stopped) session can never overwrite
+    // the status of the current one.
+    [Fact]
+    public void EtwSource_StaleSessionThread_CannotOverwriteCurrentStatus()
+    {
+        var sessions = new List<FakeSession>();
+        using var src = new WindowsNetworkEtwSource((_, _, _) =>
+        {
+            var s = new FakeSession { BlockUntilStopped = true, ThrowOnEnd = new InvalidOperationException("ended") };
+            sessions.Add(s);
+            return s;
+        });
+        Assert.Equal("running", src.Start(true, false, _ => { }));
+        Assert.Equal("running", src.Start(true, true, _ => { })); // replaces session 1; its thread ends with an exception
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal(("running", (string?)null), (src.Status, src.Detail));
+        src.Stop();                                               // session 2's thread ends with an exception too
+        Assert.True(src.WaitForProcessingEnd(TimeSpan.FromSeconds(5)));
+        Assert.Equal(("disabled", (string?)null), (src.Status, src.Detail));
+
+        using var denied = new WindowsNetworkEtwSource((_, _, _) => throw new UnauthorizedAccessException());
+        Assert.Equal("access_denied", denied.Start(true, true, _ => { }));
+        Assert.Equal("access_denied", denied.Status);
+    }
+
+    // B4. Sessions that die right after every start: restarts follow the
+    // backoff measured from the previous attempt (never once per cycle), and
+    // restarts / events lost add up across all the sessions.
+    [Fact]
+    public void Monitor_ShortLivedEtwSessions_NoRestartLoop_AndAccurateMetrics()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "AegisNet_" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var opened = 0;
+            using var src = new WindowsNetworkEtwSource((_, _, _) => { opened++; return new FakeSession { Lost = 3 }; });
+            var monitor = MonitorWith(dir, src);
+            monitor.ApplyPolicy();
+            Assert.Equal(1, opened);
+
+            var attempts = new List<int>();
+            for (var t = 0; t <= 1800; t++) // 30 minutes of 1 s monitor cycles
+            {
+                Assert.True(src.WaitForProcessingEnd(TimeSpan.FromSeconds(5))); // the session has died
+                var before = opened;
+                monitor.RecoverEtw(T0.AddSeconds(t));
+                if (opened > before) attempts.Add(t);
+            }
+            // At once, then 60 s, 120 s, 240 s, 480 s, 600 s (cap) after the previous attempt.
+            Assert.Equal(new[] { 0, 60, 180, 420, 900, 1500 }, attempts);
+
+            Assert.True(src.WaitForProcessingEnd(TimeSpan.FromSeconds(5)));
+            var h = monitor.Health(T0.AddSeconds(1800));
+            Assert.Equal(7, opened);
+            Assert.Equal(opened, h.CollectorRestarts);                 // policy start + 6 restarts
+            Assert.Equal(7 * 3, h.EtwKernelNetwork.EventsLost);       // every session's lost events, not just the last one's
+            Assert.Equal(("failed", "the ETW session stopped unexpectedly"), (h.EtwKernelNetwork.Status, h.EtwKernelNetwork.Detail));
+            Assert.Equal("failed", h.EtwDnsClient.Status);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    // Fake manager: refuses (400) any batch that contains a refused event id.
+    private sealed class RefusingManager(HashSet<string> refused) : HttpMessageHandler
+    {
+        public readonly List<string> Delivered = new();
+        public int Requests;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests++;
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var ids = doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("event_id").GetString()!).ToList();
+            if (ids.Any(refused.Contains))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"error\":\"events[0].last_seen_at is before first_seen_at\"}") };
+            }
+            Delivered.AddRange(ids);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($"{{\"ok\":true,\"inserted\":{ids.Count}}}") };
+        }
+    }
+
+    // Regression (found live, elevated run 2026-10-14): one event the manager
+    // refused made every batch a 400 and the queue never moved again. Only
+    // the refused event is dropped (and counted); the rest is delivered in order.
+    [Fact]
+    public async Task Monitor_RefusedEvent_IsDropped_QueueKeepsMoving()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "AegisNet_" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var policyStore = new PolicyStore(dir, new DpapiSecureFileStore(new DpapiEncryptionService()));
+            var configStore = new ConfigStore(dir);
+            configStore.Save(new AgentIdentity("device", "token", "endpoint"));
+            var queue = new NetworkEventQueue(dir, new MemoryStore());
+            var ids = new List<string>();
+            for (var i = 0; i < 64; i++)
+            {
+                var ch = Opened("93.184.216." + (10 + i), 443);
+                var ev = NetworkEventBuilder.Build(ch, new NetworkAnalyzer(null).Analyze(ch, Settings(), T0), NetworkPolicySnapshot.None, T0);
+                Assert.True(queue.Enqueue(ev));
+                ids.Add(ev.EventId);
+            }
+            var manager = new RefusingManager(new() { ids[37], ids[50] });
+            var monitor = new NetworkMonitor(Microsoft.Extensions.Logging.Abstractions.NullLogger<NetworkMonitor>.Instance, policyStore, configStore,
+                new ManagerApiClient(new HttpClient(manager), new StaticOptions()), queue, new FakeTable(), new FakeEtw("disabled"), new FakeProcesses());
+
+            await monitor.FlushAsync(CancellationToken.None);
+
+            Assert.Equal(ids.Where((_, i) => i is not (37 or 50)), manager.Delivered); // everything else, in order
+            Assert.Equal(0, queue.Count());
+            Assert.True(manager.Requests <= 1 + 2 * 2 * 6, $"{manager.Requests} requests"); // halving, not one per event
+            Assert.Equal(2, monitor.Health(T0).EventsDropped);
+
+            var requests = manager.Requests;
+            await monitor.FlushAsync(CancellationToken.None);       // nothing left: no further requests
+            Assert.Equal(requests, manager.Requests);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    // B4. Only a session that stayed up EtwStableAfter resets the backoff.
+    [Fact]
+    public void Monitor_EtwBackoff_ResetsOnlyAfterAStableSession()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "AegisNet_" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var etw = new FakeEtw("running");
+            var monitor = MonitorWith(dir, etw);
+            monitor.ApplyPolicy();
+
+            etw.Fail();
+            monitor.RecoverEtw(T0);                          // first failure: at once
+            Assert.Equal(2, etw.Starts);
+            etw.Fail();                                      // died 10 s later: not stable
+            monitor.RecoverEtw(T0.AddSeconds(10));
+            monitor.RecoverEtw(T0.AddSeconds(59));
+            Assert.Equal(2, etw.Starts);
+            monitor.RecoverEtw(T0.AddSeconds(60));
+            Assert.Equal(3, etw.Starts);
+
+            monitor.RecoverEtw(T0.AddSeconds(60).Add(NetworkMonitor.EtwStableAfter)); // stayed up: recovered
+            etw.Fail();
+            monitor.RecoverEtw(T0.AddSeconds(61).Add(NetworkMonitor.EtwStableAfter)); // a new failure: at once again
+            Assert.Equal(4, etw.Starts);
+            Assert.Equal(4, monitor.Health(T0).CollectorRestarts);
+            Assert.Equal(TimeSpan.FromMinutes(10), NetworkMonitor.EtwRetryDelay(50)); // capped, no overflow
         }
         finally
         {
@@ -532,6 +855,31 @@ public class NetworkMonitoringWindowsTests
         Assert.Equal("outbound", Assert.Single(mine).Connection!.Direction);
         Assert.Contains(tracked, c => c.Connection!.Process.Pid == me && c.Connection.LocalPort == port && c.Connection.State == "established"
             && c.Connection.Direction == "inbound");
+    }
+
+    // A dual-mode IPv6 socket talking to an IPv4 peer: Windows lists it in
+    // the IPv4 table, and the event must pair ipv4 with IPv4 addresses (the
+    // manager refuses a family / address mismatch).
+    [Fact]
+    public void DualModeSocket_IsReportedConsistentlyAsIpv4()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var dual = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
+        dual.Connect(new IPEndPoint(IPAddress.Loopback, port));
+        using var accepted = listener.AcceptSocket();
+        var localPort = ((IPEndPoint)dual.LocalEndPoint!).Port;
+
+        var snap = new WindowsConnectionTable().Read(tcp: true, udp: false);
+        var raw = Assert.Single(snap.Endpoints, e => e.ProcessId == Environment.ProcessId && e.LocalPort == localPort && e.RemotePort == port);
+        Assert.Equal("ipv4", raw.AddressFamily); // observed on Windows 10 19045
+
+        var change = new NetworkTracker(new WindowsProcessInfoResolver())
+            .ApplySnapshot(snap, DateTime.UtcNow, NetworkSettings.From(new NetworkConfig(IncludeLoopback: true)))
+            .Single(c => c.Connection!.LocalPort == localPort && c.Connection.RemotePort == port);
+        var ev = NetworkEventBuilder.Build(change, new NetworkAnalyzer(null).Analyze(change, NetworkSettings.Default, DateTime.UtcNow), NetworkPolicySnapshot.None, DateTime.UtcNow);
+        Assert.Equal(("ipv4", "127.0.0.1", "127.0.0.1"), (ev.AddressFamily, ev.LocalIp, ev.RemoteIp));
     }
 
     [Fact]

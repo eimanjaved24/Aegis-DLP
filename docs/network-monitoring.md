@@ -20,9 +20,10 @@ no HTTP headers, no TLS / HTTPS inspection, no command lines.
 | Process attribution (name, PID, start time, optional path) | Done, live-verified | PID-reuse safe (start time checked). Non-elevated: other users' / service processes are `access_denied`. |
 | Connection lifecycle (observed / state change / closed) | Done, live-verified | Close is **inferred** after 2 consecutive snapshots without the connection unless ETW observed it. |
 | UDP endpoints | Done, live-verified | Local endpoint + owner only: Windows keeps no UDP peer, so none is ever reported. |
-| ETW TCP connect / establish / close (Kernel-Network) | Implemented, **not live-verified** | Needs Administrator / LocalSystem (the agent service). Reported `access_denied` when not allowed (verified). |
-| DNS lookups (DNS-Client ETW 3008) | Implemented, **not live-verified** | Same privilege requirement. Windows resolver only. |
-| Domain attribution of connections | Implemented, not live-verified | Only from a DNS answer this agent saw (needs DNS ETW). |
+| ETW TCP connect / establish / close (Kernel-Network) | Done, **live-verified** (installed LocalSystem service, 2026-10-14) | Needs Administrator / LocalSystem (the agent service). Reported `access_denied` when not allowed (verified). |
+| DNS lookups (DNS-Client ETW 3008) | Done, **live-verified** (2026-10-14) | Same privilege requirement. Windows resolver only. |
+| ETW session recovery (restart with backoff), honest `failed` status | Implemented; deterministic tests of the real source with fake sessions (early failure, stale threads, short-lived sessions); **live-verified**: `logman stop` -> restarted in ~10 s | `Verify-NetworkMonitoring.ps1 -Step EtwRecovery`. |
+| Domain attribution of connections | Implemented; DNS answers live-verified, attribution itself not checked live | Only from a DNS answer this agent saw (needs DNS ETW). |
 | Detection rules with rule ids, evidence, cooldown | Done, live-verified | See below. |
 | Deterministic risk score 0-100 | Done | Factors always add up to the score (checked by API and database). |
 | Threat-intel matching | Done (reuse only) | URLhaus / PhishTank host sets of the phishing module; nothing new downloaded. |
@@ -51,10 +52,89 @@ duplicated.
 **Port byte order (ETW).** The Kernel-Network manifest declares `sport` /
 `dport` as `win:UInt16` with out-type `win:Port` (network byte order on the
 wire). Whether the ETW library has already converted them could not be
-verified without an elevated session, so the tracker calibrates: an ETW
-record whose ports match a connection-table entry only one way round votes
-for that byte order; after 20 agreeing records the order is fixed. Health
-shows `port byte order: host | network (swapped) | not calibrated`.
+verified live without an elevated session. Static evidence: in TraceEvent
+3.1.13 only the legacy kernel `TcpIpTraceData` parser byte-swaps ports; the
+manifest (registered / dynamic) parser this agent uses has no port
+conversion, so the raw network-order value arrives and the agent swaps it.
+As a safety net the tracker calibrates at run time: an ETW record whose
+ports match a **connection-table** row only one way round votes for that
+byte order (entries ETW opened itself never vote); after 20 agreeing records
+the order is fixed. Health shows `port byte order: host | network (swapped)
+| not calibrated`. Until calibrated, a wrong order would show up as ETW
+connections that never match a table row (closed as inferred after two
+polls).
+
+### Coverage: polling alone vs polling + ETW
+
+| Observation | Connection tables only (any account) | + ETW (LocalSystem / Administrator) |
+|---|---|---|
+| Long-lived TCP connections, listeners, UDP endpoints | Yes, within one poll interval | Yes |
+| Connections shorter than the poll interval (default 15 s) | Usually missed; sometimes an ownerless `TIME_WAIT` row | Yes (connect / established / close events) |
+| Exact open / close time | No (`closed_basis = inferred`, last-seen time) | Yes (`closed_basis = observed`) |
+| Failed outbound attempts | Only if `SYN_SENT` lasts across a poll | Yes (attempt without established) |
+| DNS lookups, domain of a connection | No | Yes (Windows resolver only) |
+| Process of another user / a service | Only as LocalSystem (`access_denied` otherwise) | Same |
+
+### Privileges and diagnosing ETW failures
+
+A real-time ETW session needs Administrator, LocalSystem or membership in
+Performance Log Users. The installed service runs as LocalSystem; a
+development shell (even an administrator account without elevation) does
+not. Health per ETW source:
+
+| Status / detail | Meaning | What to do |
+|---|---|---|
+| `running`, `port byte order: ...` | Session up, events flowing | -- |
+| `access_denied` | Windows refused the session (not elevated) | Run the agent as the installed service; `sc qc EndpointDLPAgent` should show `LocalSystem` |
+| `unsupported` | The provider or session API is not available | Check `logman query providers Microsoft-Windows-Kernel-Network` |
+| `failed`, `the ETW session stopped unexpectedly` | Session stopped from outside (e.g. `logman stop`) or by Windows | The agent restarts it: at once, then 1, 2, 4 ... 10 min after the previous attempt, until a session stays up 5 min; each attempt counts in `collector_restarts` |
+| `failed`, `event processing stopped (...)` | Processing thread error | Same automatic restart; look for `[NETWORK]` lines in `%ProgramData%\EndpointDLP\logs\agent.log` |
+| `disabled` | Turned off by the policy, or no policy | -- |
+| `events_lost` > 0 | ETW buffers overflowed or the agent's 5,000-record channel was full | Rare at normal rates; persistent loss means very high connection churn |
+
+`access_denied` and `unsupported` are conditions of the machine and are not
+retried in a loop; they change on a policy change or service restart. Only
+one session named `AegisDlp-Network` exists: a session left by a crashed
+agent is replaced when the agent starts (`logman query -ets` lists it).
+
+### Validating an installed agent (operators)
+
+`agent/tools/Verify-NetworkMonitoring.ps1`, from an elevated Windows
+PowerShell 5.1 prompt, after installing the current build and enabling a
+`monitor_network` policy for the endpoint.
+
+**Upgrade and restart paths (tamper protection).** The agent refuses a
+plain `Stop-Service` / `Restart-Service` / `sc stop`: it crash-exits so
+Service Recovery brings it back, and the restart is reported as a critical
+`tamper_attempt` alert (README section 11). Use only these paths; all of
+them go through `agent/tools/AgentServiceLifecycle.ps1`, which writes the
+same markers the console's `restart_agent` command does:
+
+| Task | Command (elevated) | What happens |
+|---|---|---|
+| Upgrade an installed agent | `agent\install.ps1` (no arguments) | Publish; **authorized stop** of the old service (`authorized-stop.marker` + `expected-restart.marker`, Service Recovery off so the SCM cannot restart the old binary mid-copy); copy binaries; `sc config` keeps the installed manager URL and flags; **sanctioned start** (recovery back on, waits until the agent consumes `expected-restart.marker`). Identity, policy cache and queues are kept. If the copy fails, the old build is started again the same way. |
+| Restart the service | Console: Endpoints -> `restart_agent` (preferred, audited), or `agent\tools\Restart-Agent.ps1` | Authorized stop + sanctioned start as above; fails if the agent logged a `[TAMPER]` line. |
+| Uninstall | `agent\uninstall.ps1 -UninstallToken ...` | Token verified by the manager, recovery off, authorized stop (unchanged). |
+
+Markers are never left behind: one the agent did not consume is removed
+with a warning (a stale `authorized-stop.marker` would let a later
+unauthorized stop through silently). Restarting through any of these is
+not an ETW recovery test: `-Step EtwRecovery` stops only the ETW session.
+
+```
+..\install.ps1                                  # upgrade in place, from agent\tools
+.\Verify-NetworkMonitoring.ps1 -Step Status
+.\Verify-NetworkMonitoring.ps1 -Step Generate
+.\Verify-NetworkMonitoring.ps1 -Step Check -ManagerEnv ..\..\manager\server\.env   # ~2 min later
+.\Verify-NetworkMonitoring.ps1 -Step EtwRecovery
+.\Verify-NetworkMonitoring.ps1 -Step Restart
+```
+
+It uses only local, harmless activity (a listener on the machine's own LAN
+address, short-lived connections to it, one UDP socket, lookups of
+example.com / .org / .net), never changes the firewall, and reads the
+manager database read-only. Each step writes a PASS / FAIL report to
+`%TEMP%\AegisDlp-VerifyNetwork`.
 
 ## Architecture and data flow
 
@@ -208,8 +288,9 @@ than 5 minutes.
 ## Performance safeguards
 
 * Snapshot read on a thread-pool thread; measured on the development machine
-  (Windows 10 19045, 318 endpoints): read 1.5 ms median, diff 0.5 ms median,
-  first cycle ~100 ms (process look-ups, then cached 5 min).
+  (Windows 10 19045, i5-7200U): 197-318 endpoints, read 1.1-1.5 ms median,
+  diff 0.3-0.5 ms median, first cycle 50-100 ms (process look-ups, then
+  cached 5 min); about 2-3 ms CPU per poll in steady state.
 * Tracked connections, recently-closed set, DNS maps, rule windows and
   cooldowns are all bounded (10,000-20,000 entries); overflow is counted.
 * ETW records go through a bounded channel (5,000, drop-on-full, counted);
@@ -217,6 +298,9 @@ than 5 minutes.
 * Per-minute event rate limit (alerts always pass); encrypted queue capped at
   20,000 events; uploads in batches of 500.
 * Port-order calibration stops scanning once settled.
+* A failed ETW session is restarted with backoff (1 to 10 min after the
+  previous attempt, reset only by a session that stayed up 5 min), never in a
+  tight loop.
 * Any collector exception is logged and the loop continues; it never stops
   the agent or another module.
 
@@ -254,5 +338,56 @@ than 5 minutes.
   on a suspicious port; events, connection states, two deduplicated incidents
   and honest health (`access_denied` ETW, `not_loaded` threat intel) reached
   the database and the console (headless Edge walkthrough).
-* Not verified: ETW collection and DNS (no elevated session was available),
-  the agent running as the installed service.
+* Static (non-privileged) checks of the ETW path: the provider manifests
+  (event ids, field names and types, keyword masks 0x10 / 0x20), TraceEvent
+  3.1.13's dynamic parser chaining the registered-manifest parser, and the
+  Release publish containing TraceEvent.
+* ETW lifecycle, deterministic (the real `WindowsNetworkEtwSource` with fake
+  sessions): a session that fails before `Start()` returns ends `failed`,
+  never overwritten by `running` (and the test fails on the old ordering);
+  a replaced or stopped session's thread cannot change the current status;
+  30 minutes of sessions that die right after starting give exactly 6
+  restarts at 0, 60, 180, 420, 900, 1500 s, `collector_restarts` = 7 and
+  `events_lost` summed over every session; only a session up 5 min resets
+  the backoff.
+* Live, elevated, on the installed LocalSystem service (Windows 10 19045,
+  hosted Supabase through a local manager), 2026-10-14:
+  * In-place upgrade with `install.ps1` (no arguments): authorized stop,
+    binaries replaced, service definition kept, sanctioned start; 0
+    `[TAMPER]` log lines and no `tamper_attempt` alert. The first attempt
+    failed at `sc.exe config` (Windows PowerShell 5.1 mangles the quoted
+    `binPath=`, error 1639); its rollback path restarted the agent cleanly
+    with recovery restored and no markers left. Fixed with
+    `Win32_Service.Change`.
+  * `Verify-NetworkMonitoring.ps1`: Status, Check 11/11 (ETW rows for the
+    test process, ETW ports equal the real ports -- calibration settled on
+    `host` order, i.e. the parser's swap is right --, 10/10 short-lived
+    connections from ETW, ETW close events, UDP without a peer, DNS-Client
+    answers for example.com / .org / .net, both ETW sources `running` with
+    0 events lost), EtwRecovery (restarted in ~10 s), Restart (markers
+    consumed, recovery back on, 0 `[TAMPER]` lines, exactly one session).
+  * Found live and fixed: an ETW record processed after the poll that first
+    saw a connection moved `last_seen_at` before `first_seen_at`; the
+    manager refused the batch and the agent resent it forever (queue stuck,
+    health still fine). Fixed in the tracker and the event builder, and a
+    refused batch is now split in halves so only the refused events are
+    dropped and counted (regression tests for both). The first version
+    (one request per event) was live-verified to unblock the queue but was
+    too slow (about 1.5 events/s); the halving version is unit-tested only:
+    it was not deployed because the last elevation prompt was declined.
+* Not verified live: the halving flush on the installed service; domain
+  attribution of a connection.
+
+## Deployment state (2026-10-13)
+
+* Hosted Supabase: read-only probes show migrations 0037-0043 present
+  (0043: `policies.network_config`, `network_events`, `network_connections`,
+  `network_health`, `prune_network_data` with its 1-365 guard); anon is
+  refused on the three network tables. Constraint / trigger definitions were
+  not compared object by object (no direct database connection).
+* Migration review 0038-0043: additive; constraint lists are restated as
+  supersets; legacy rows are exempted where new checks apply; the only
+  `DELETE`s are inside `prune_network_data`, which runs only when called.
+* The manager API must be redeployed from this commit for agents to upload
+  network events (routes `/api/agents/network-events`, `/network-health` and
+  the console read routes).

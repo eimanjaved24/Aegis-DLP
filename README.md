@@ -598,7 +598,12 @@ Full documentation: [`docs/network-monitoring.md`](docs/network-monitoring.md).
 * **Monitoring and alerting only**: it never blocks traffic or changes the
   firewall. **Metadata only**: no packets, payloads, byte counts, URLs or
   HTTPS contents; process paths only when the policy allows.
-* Telemetry health per source (healthy / access denied / failed / ...).
+* Telemetry health per source (healthy / access denied / failed / ...). ETW
+  (exact connect / close times, short-lived connections, DNS) needs the
+  agent to run as LocalSystem; without it the module falls back to polling
+  and reports `access_denied`. A failed ETW session is restarted with backoff.
+* Validate an installed agent with `agent/tools/Verify-NetworkMonitoring.ps1`
+  (elevated; local, harmless test traffic only).
 * Migration `0043_network_monitoring.sql`; console: Policies (Network
   monitoring) and the Network Monitoring page.
 
@@ -1715,6 +1720,17 @@ service. Two callers are expected to stop the service on purpose, and
 both write the marker first: `uninstall.ps1` (after verifying its
 uninstall token) and `RemoteCommandWorker.ExecuteRestartAgent`'s detached
 helper (before its own `sc stop`).
+
+Operators stop it on purpose through the same markers:
+`agent/tools/AgentServiceLifecycle.ps1` (used by `install.ps1` for an
+in-place upgrade, run with no arguments, and by
+`agent/tools/Restart-Agent.ps1`) writes `authorized-stop.marker` and
+`expected-restart.marker`, turns Service Recovery off only while the
+service is meant to be down, turns it back on before starting, waits
+until the agent consumes `expected-restart.marker`, and removes any
+marker the agent did not consume so none is left to excuse a later,
+unauthorized stop. A bare `Restart-Service` is (correctly) reported as
+tampering. See `docs/network-monitoring.md`, "Upgrade and restart paths".
 
 ### ACL lockdown on %ProgramData%\EndpointDLP
 

@@ -31,6 +31,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Loaded BEFORE the (single-use) token is verified, so a missing helper
+# fails here without spending the token.
+. (Join-Path $PSScriptRoot "tools\AgentServiceLifecycle.ps1")
+
 # --- Self-protection: verify the uninstall token before doing anything
 #     destructive (spec M) ------------------------------------------
 #
@@ -184,8 +188,16 @@ else {
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
     Write-Host "Disabling service failure-action recovery prior to removal..."
-    sc.exe failure $ServiceName reset= 0 actions= | Out-Null
-    sc.exe failureflag $ServiceName 0 | Out-Null
+    # Checked (Disable-AgentRecovery throws on any sc.exe failure). If it
+    # cannot be turned off, stop here with the agent still running and
+    # protected: stopping it anyway would let the SCM restart it.
+    try { Disable-AgentRecovery $ServiceName }
+    catch {
+        $disableError = $_
+        Restore-AgentRecovery $ServiceName | Out-Null
+        Write-Error "Service Recovery could not be turned off, so the agent was NOT stopped or removed. The uninstall token has been used: generate a fresh one before retrying. $($disableError.Exception.Message)" -ErrorAction Continue
+        exit 1
+    }
 
     # Mark this stop as authorized, or Worker.StopAsync's tamper guard
     # will force a crash-exit here and misreport this token-verified

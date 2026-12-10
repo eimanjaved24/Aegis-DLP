@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Threading.Channels;
 using EndpointDlp.Agent.Models;
@@ -43,6 +44,11 @@ public sealed class NetworkMonitor : BackgroundService
     private long _dropped;
     private long _etwDropped;
     private int _restarts;
+    // ETW recovery: restarts since the last session that stayed up
+    // EtwStableAfter, and when the last one was attempted / came up.
+    private int _etwFailures;
+    private DateTime? _lastEtwAttempt;
+    private DateTime? _etwRunningSince;
     private DateTime? _lastUpload;
     private DateTime? _lastEvent;
     private readonly Queue<DateTime> _rateWindow = new();
@@ -77,6 +83,7 @@ public sealed class NetworkMonitor : BackgroundService
                     var now = DateTime.UtcNow;
                     if (_policy.Active)
                     {
+                        RecoverEtw(now);
                         DrainEtw(now);
                         if (now - _lastPoll >= TimeSpan.FromSeconds(_policy.Settings.PollIntervalSeconds))
                         {
@@ -141,12 +148,63 @@ public sealed class NetworkMonitor : BackgroundService
             _restarts++;
         }
         var s = next.Settings;
-        var status = _etw.Start(s.EtwConnections && s.Tcp, s.DnsMonitoring, r =>
-        {
-            if (!_etwRecords.Writer.TryWrite(r)) Interlocked.Increment(ref _etwDropped);
-        });
+        _etwFailures = 0;
+        _lastEtwAttempt = null;
+        _etwRunningSince = null; // not timed: its first failure is retried at once
+        var status = StartEtw(s);
         _logger.LogInformation("[NETWORK] Network monitoring on: poll every {Interval}s, tcp {Tcp}, udp {Udp}; ETW {Status}{Detail}.",
             s.PollIntervalSeconds, s.Tcp, s.Udp, status, _etw.Detail is null ? "" : $" ({_etw.Detail})");
+    }
+
+    private string StartEtw(NetworkSettings s) => _etw.Start(s.EtwConnections && s.Tcp, s.DnsMonitoring, r =>
+    {
+        if (!_etwRecords.Writer.TryWrite(r)) Interlocked.Increment(ref _etwDropped);
+    });
+
+    // A session that failed after starting (processing error, or stopped
+    // from outside) is restarted: at once, then 1, 2, 4 ... 10 min after the
+    // previous attempt. A restart only counts as recovered once the session
+    // has stayed up EtwStableAfter: a session that keeps dying right after
+    // it starts follows the backoff, never a restart every cycle.
+    // access_denied / unsupported are conditions of the machine, not
+    // transient failures, and are not retried in a loop.
+    internal static readonly TimeSpan EtwStableAfter = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan EtwFirstBackoff = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan EtwMaxBackoff = TimeSpan.FromMinutes(10);
+
+    internal static TimeSpan EtwRetryDelay(int failures) => failures <= 0 ? TimeSpan.Zero
+        : TimeSpan.FromTicks(Math.Min(EtwFirstBackoff.Ticks << Math.Min(failures - 1, 10), EtwMaxBackoff.Ticks));
+
+    internal void RecoverEtw(DateTime now)
+    {
+        var s = _policy.Settings;
+        if (!_policy.Active || !(s.EtwConnections && s.Tcp || s.DnsMonitoring)) return;
+        var status = _etw.Status;
+        if (status == "running")
+        {
+            if (_etwFailures > 0 && _etwRunningSince is { } since && now - since >= EtwStableAfter)
+            {
+                _etwFailures = 0;
+                _logger.LogInformation("[NETWORK] ETW session stable for {Minutes} min after a restart.", EtwStableAfter.TotalMinutes);
+            }
+            return;
+        }
+        if (status != "failed") return;
+        var delay = EtwRetryDelay(_etwFailures);
+        if (_lastEtwAttempt is { } last && now < last + delay) return;
+        var detail = _etw.Detail;
+        status = StartEtw(s);
+        _restarts++;
+        _etwFailures++;
+        _lastEtwAttempt = now;
+        if (status == "running")
+        {
+            _etwRunningSince = now;
+            _logger.LogInformation("[NETWORK] ETW session restarted after a failure ({Detail}); restart {Count} in a row.", detail, _etwFailures);
+            return;
+        }
+        _etwRunningSince = null;
+        _logger.LogWarning("[NETWORK] ETW session restart failed ({Status}: {Detail}); next attempt in {Seconds}s.", status, _etw.Detail, EtwRetryDelay(_etwFailures).TotalSeconds);
     }
 
     private async Task PollAsync(DateTime now, CancellationToken ct)
@@ -214,7 +272,7 @@ public sealed class NetworkMonitor : BackgroundService
         }
     }
 
-    private async Task FlushAsync(CancellationToken ct)
+    internal async Task FlushAsync(CancellationToken ct)
     {
         var identity = _configStore.Load();
         if (identity is null) return;
@@ -232,12 +290,58 @@ public sealed class NetworkMonitor : BackgroundService
             {
                 throw;
             }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.BadRequest)
+            {
+                // The manager refused something in the batch. Resending it
+                // unchanged would block the queue for good: split it in halves
+                // until the refused event(s) are isolated, deliver the rest,
+                // and drop only what is refused on its own (about 2 log2(n)
+                // requests for one bad event). A failure other than 400 on the
+                // way leaves the batch queued; event_id makes the resend of the
+                // halves already delivered harmless.
+                try
+                {
+                    var refused = await SendIsolatingRefusedAsync(identity.ApiToken, batch, ct);
+                    _dropped += refused;
+                    _queue.RemoveFlushed(batch.Count);
+                    _logger.LogWarning("[NETWORK] Batch refused by the manager: {Refused} of {Count} event(s) dropped, the rest delivered.", refused, batch.Count);
+                }
+                catch (Exception inner) when (inner is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    _logger.LogDebug(inner, "[NETWORK] Upload failed; {Count} event(s) stay queued.", _queue.Count());
+                    return;
+                }
+            }
             catch (Exception ex)
             {
                 // Kept for the next flush (every 20 s); event_id makes a resend harmless.
                 _logger.LogDebug(ex, "[NETWORK] Upload failed; {Count} event(s) stay queued.", _queue.Count());
                 return;
             }
+        }
+    }
+
+    // Uploads the items, splitting a refused (400) set in halves; returns how
+    // many were refused on their own. Any other failure propagates.
+    private async Task<int> SendIsolatingRefusedAsync(string apiToken, List<NetworkEventItem> items, CancellationToken ct)
+    {
+        if (items.Count == 0) return 0;
+        try
+        {
+            await _api.UploadNetworkEventsAsync(apiToken, new NetworkEventBatchRequest(items), ct);
+            _lastUpload = DateTime.UtcNow;
+            return 0;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.BadRequest)
+        {
+            if (items.Count == 1)
+            {
+                _logger.LogWarning("[NETWORK] Manager refused network event {EventId} ({Type}); dropped so the queue keeps moving.", items[0].EventId, items[0].EventType);
+                return 1;
+            }
+            var half = items.Count / 2;
+            return await SendIsolatingRefusedAsync(apiToken, items.GetRange(0, half), ct)
+                + await SendIsolatingRefusedAsync(apiToken, items.GetRange(half, items.Count - half), ct);
         }
     }
 

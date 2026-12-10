@@ -942,6 +942,7 @@ router.post('/network-events', async (req, res) => {
   for (let i = 0; i < events.length; i++) {
     const validationError = validateNetworkEventItem(events[i], i);
     if (validationError) {
+      console.warn(`[network-events] batch from endpoint ${endpoint.id} refused: ${validationError}`);
       return res.status(400).json({ error: validationError });
     }
   }
