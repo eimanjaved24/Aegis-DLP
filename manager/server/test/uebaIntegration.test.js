@@ -75,7 +75,15 @@ describe('migrations after integration', () => {
 
   test('UEBA migrations follow every existing one, in dependency order', () => {
     const files = migrationFiles();
-    assert.deepEqual(files.slice(-UEBA_MIGRATIONS.length), UEBA_MIGRATIONS);
+    // The UEBA migrations form one contiguous block, in dependency order,
+    // after every migration that existed before UEBA. Later features may add
+    // migrations after the block (e.g. 0056), but none may fall inside it.
+    const start = files.indexOf(UEBA_MIGRATIONS[0]);
+    assert.ok(start >= 0, `${UEBA_MIGRATIONS[0]} must exist`);
+    assert.deepEqual(files.slice(start, start + UEBA_MIGRATIONS.length), UEBA_MIGRATIONS);
+    assert.ok(files.slice(0, start).every((f) => f < UEBA_MIGRATIONS[0]), 'every pre-UEBA migration sorts before the UEBA block');
+    assert.ok(files.slice(start + UEBA_MIGRATIONS.length).every((f) => f > UEBA_MIGRATIONS.at(-1)), 'later migrations sort after the UEBA block');
+    assert.equal(files[start - 1], '0043_network_monitoring.sql');
     assert.ok(files.indexOf('0043_network_monitoring.sql') < files.indexOf('0044_ueba_foundation.sql'));
     for (const old of ['0036_ueba_foundation.sql', '0037_ueba_baselines.sql', '0039_ueba_anomaly_results.sql',
       '0040_ueba_persistent_anomalies.sql', '0043_ueba_specialized_baselines.sql']) {
@@ -84,7 +92,9 @@ describe('migrations after integration', () => {
   });
 
   test('hosted upgrade path: 0044-0047 applied (with data), then 0048-0055, then all of them re-applied', async () => {
-    const { db, applied } = await createMigratedDb((f) => !UEBA_MIGRATIONS.slice(4).includes(f));
+    // The hosted state before the upgrade: every migration up to and
+    // including 0047 -- nothing from 0048 on, UEBA or later features.
+    const { db, applied } = await createMigratedDb((f) => f < UEBA_MIGRATIONS[4]);
     try {
       assert.equal(applied.at(-1), '0047_ueba_anomaly_results.sql');
       await db.query(
