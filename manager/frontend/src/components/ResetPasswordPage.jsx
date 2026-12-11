@@ -1,8 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../supabaseClient';
 import { useAuth } from '../hooks/useAuth';
 import { friendlyAuthError } from '../lib/authErrors';
-import MfaChallengeGate from './MfaChallengeGate';
+import AuthLayout from './AuthLayout';
+import MfaChallengeForm from './MfaChallengeForm';
+import useShake from './useShake';
+import PasswordChecklist from './PasswordChecklist';
+import { isStrongPassword } from '../lib/passwordRules';
 
 // Rendered when useAuth's passwordRecovery flag is set (Supabase parsed a
 // recovery token from the URL and already established a recovery session --
@@ -21,9 +25,16 @@ export default function ResetPasswordPage() {
   const [step, setStep] = useState('checking');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [invalid, setInvalid] = useState(null); // 'pw' | 'confirm' | null
   const [done, setDone] = useState(false);
+  const [mfaUnlocked, setMfaUnlocked] = useState(false);
+
+  const [cardRef, shake] = useShake();
+  const pwRef = useRef(null);
+  const confirmRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,10 +60,32 @@ export default function ResetPasswordPage() {
     };
   }, []);
 
+  function fail(text, field) {
+    setError(text);
+    setInvalid(field || null);
+    if (field === 'pw') pwRef.current?.focus();
+    if (field === 'confirm') confirmRef.current?.focus();
+    shake();
+  }
+
+  function clearFeedback() {
+    setError(null);
+    setInvalid(null);
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
+    if (submitting) return;
+    if (password.length < 8) {
+      fail('Password must be at least 8 characters.', 'pw');
+      return;
+    }
+    if (!isStrongPassword(password)) {
+      fail('Password must meet all the requirements below.', 'pw');
+      return;
+    }
     if (password !== confirmPassword) {
-      setError("Passwords don't match.");
+      fail("Passwords don't match.", 'confirm');
       return;
     }
 
@@ -63,75 +96,131 @@ export default function ResetPasswordPage() {
       if (updateError) throw updateError;
       setDone(true);
     } catch (err) {
-      setError(friendlyAuthError(err));
+      fail(friendlyAuthError(err));
     } finally {
       setSubmitting(false);
     }
   }
 
-  if (step === 'checking') {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-        <p className="text-slate-500">Preparing...</p>
-      </div>
-    );
+  async function cancelChallenge() {
+    // Abandon the recovery: drop its session and go back to the login page.
+    try {
+      await supabase.auth.signOut();
+    } finally {
+      clearPasswordRecovery();
+    }
   }
 
-  if (step === 'challenge') {
+  let content;
+  if (step === 'checking') {
+    content = (
+      <div>
+        <h2>Set a new password</h2>
+        <p className="sub">Preparing…</p>
+      </div>
+    );
+  } else if (step === 'challenge') {
     // onVerified fires after the TOTP code verifies, which upgrades the
     // session to aal2 -- the password form below can then update the
     // password without Supabase rejecting it.
-    return <MfaChallengeGate onVerified={() => setStep('password')} title="Verify your authentication code to continue" />;
+    content = (
+      <MfaChallengeForm
+        title="Verify your authentication code to continue"
+        setUnlocked={setMfaUnlocked}
+        shake={shake}
+        onCancel={cancelChallenge}
+        cancelLabel="Cancel"
+        onVerified={() => {
+          setMfaUnlocked(false);
+          setStep('password');
+        }}
+      />
+    );
+  } else if (done) {
+    content = (
+      <>
+        <div>
+          <h2>Password updated</h2>
+          <p className="sub">Your new password is saved. You can continue to the console.</p>
+        </div>
+        <button className="btn" type="button" data-state="done" onClick={clearPasswordRecovery} style={{ marginTop: 24 }}>
+          <span>Continue</span>
+        </button>
+      </>
+    );
+  } else {
+    content = (
+      <>
+        <div>
+          <h2>Set a new password</h2>
+          <p className="sub">Choose a new password for your Aegis-DLP account.</p>
+        </div>
+        <form onSubmit={handleSubmit} noValidate>
+          <label htmlFor="al-new-pw">New password</label>
+          <div className="field">
+            <input
+              id="al-new-pw"
+              ref={pwRef}
+              type={showPw ? 'text' : 'password'}
+              autoComplete="new-password"
+              autoFocus
+              placeholder="At least 8 characters"
+              value={password}
+              aria-invalid={invalid === 'pw' ? 'true' : undefined}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                clearFeedback();
+              }}
+            />
+            <button
+              className="toggle"
+              type="button"
+              aria-pressed={showPw}
+              aria-label={showPw ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPw((s) => !s)}
+            >
+              {showPw ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          <PasswordChecklist password={password} />
+
+          <label htmlFor="al-confirm-pw">Confirm new password</label>
+          <input
+            id="al-confirm-pw"
+            ref={confirmRef}
+            type={showPw ? 'text' : 'password'}
+            autoComplete="new-password"
+            placeholder="Repeat the new password"
+            value={confirmPassword}
+            aria-invalid={invalid === 'confirm' ? 'true' : undefined}
+            onChange={(e) => {
+              setConfirmPassword(e.target.value);
+              clearFeedback();
+            }}
+          />
+
+          <button
+            className="btn"
+            type="submit"
+            data-state={submitting ? 'loading' : 'idle'}
+            disabled={submitting}
+            style={{ marginTop: 24 }}
+          >
+            <span className="spin" />
+            <span>{submitting ? 'Saving…' : 'Update password'}</span>
+          </button>
+          <p className="msg" role="alert" aria-live="polite">
+            {error}
+          </p>
+        </form>
+      </>
+    );
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-8">
-      <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-        <h1 className="mb-6 text-xl font-semibold text-slate-900">Set a new password</h1>
-
-        {done ? (
-          <div className="space-y-4">
-            <p className="text-sm text-slate-600">Password updated.</p>
-            <button
-              type="button"
-              onClick={clearPasswordRecovery}
-              className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              Continue
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <input
-              autoFocus
-              required
-              type="password"
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="New password"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-            />
-            <input
-              required
-              type="password"
-              minLength={8}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Confirm new password"
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-            />
-            {error && <p className="text-sm text-red-600">{error}</p>}
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              {submitting ? 'Saving...' : 'Update password'}
-            </button>
-          </form>
-        )}
-      </div>
-    </div>
+    <AuthLayout unlocked={done || mfaUnlocked} cardRef={cardRef}>
+      {content}
+      <p className="note">Authorized personnel only. Sessions are logged.</p>
+    </AuthLayout>
   );
 }

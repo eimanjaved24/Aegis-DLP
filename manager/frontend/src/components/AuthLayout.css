@@ -1,0 +1,1015 @@
+/* Aegis DLP login page. Everything is scoped under .al so it cannot collide
+   with Tailwind or the console theme (.ac). Keyframes are prefixed al-. */
+.al {
+   --bg: #06100C;
+   --panel: #0A1A13;
+   --card: #0F2118;
+   --line: #1F3B2E;
+   --text: #EAF7EF;
+   --muted: #8FB5A0;
+   --accent: #3EE6A8;
+   --blue: #0EA571;
+   --red: #F87171;
+   --green: #3EE6A8;
+   color-scheme: dark;
+   box-sizing: border-box;
+   padding-top: env(safe-area-inset-top, 0px);
+   padding-bottom: env(safe-area-inset-bottom, 0px)
+}
+
+.al,
+.al *,
+.al *::before,
+.al *::after {
+   box-sizing: border-box
+}
+
+.al {
+   margin: 0;
+   min-height: 100vh;
+   background: var(--bg);
+   color: var(--text);
+   font: 14px/1.55 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+}
+
+.al .wrap {
+   min-height: 100vh;
+   display: grid;
+   grid-template-columns: 1.15fr 1fr
+}
+
+.al .brand {
+   position: relative;
+   overflow: hidden;
+   display: flex;
+   flex-direction: column;
+   align-items: center;
+   justify-content: center;
+   gap: 10px;
+   padding: 28px 32px;
+   background: linear-gradient(rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px, linear-gradient(90deg, rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px, var(--bg);
+   -webkit-mask-image: none
+}
+
+.al .brand::before {
+   content: "";
+   position: absolute;
+   inset: 0;
+   background: radial-gradient(60% 55% at 50% 42%, rgba(62, 230, 168, .28), transparent 70%), radial-gradient(100% 100% at 50% 50%, transparent 55%, var(--bg) 100%);
+   pointer-events: none
+}
+
+.al .brand>* {
+   position: relative
+}
+
+.al .mark {
+   height: clamp(150px, 26vh, 240px);
+   width: auto;
+   overflow: visible;
+   transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+   transition: transform .25s ease-out;
+   filter: drop-shadow(0 10px 44px rgba(62, 230, 168, .38))
+}
+
+.al .word {
+   margin: 6px 0 0;
+   font-size: 26px;
+   font-weight: 700;
+   letter-spacing: .2em;
+   text-indent: .2em
+}
+
+.al .word span {
+   color: var(--accent)
+}
+
+.al .tag {
+   margin: 0;
+   color: var(--muted);
+   font-size: 14px;
+   letter-spacing: .04em
+}
+
+.al .chips {
+   display: flex;
+   flex-wrap: wrap;
+   justify-content: center;
+   gap: 8px;
+   max-width: 440px;
+   margin: 6px 0 0;
+   padding: 0;
+   list-style: none
+}
+
+.al .chips li {
+   border: 1px solid var(--line);
+   border-radius: 999px;
+   padding: 3px 11px;
+   font-size: 12px;
+   color: var(--muted);
+   background: rgba(15, 33, 24, .6)
+}
+
+.al .feed {
+   width: min(420px, 100%);
+   margin-top: 10px;
+   border: 1px solid var(--line);
+   border-radius: 12px;
+   background: rgba(15, 33, 24, .72);
+   padding: 12px 14px;
+   backdrop-filter: blur(6px)
+}
+
+.al .feed h3 {
+   margin: 0 0 8px;
+   font-size: 12px;
+   font-weight: 500;
+   color: var(--muted)
+}
+
+.al .feed ul {
+   margin: 0;
+   padding: 0;
+   list-style: none;
+   height: 78px;
+   overflow: hidden;
+   font: 12px/26px "JetBrains Mono", ui-monospace, monospace
+}
+
+.al .feed li {
+   display: flex;
+   align-items: center;
+   gap: 9px;
+   white-space: nowrap;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   color: #CFE8DA
+}
+
+.al .feed li::before {
+   content: "";
+   flex: none;
+   width: 7px;
+   height: 7px;
+   border-radius: 50%;
+   background: var(--c, var(--accent))
+}
+
+.al .feed li.in {
+   animation: al-feedIn .45s ease-out
+}
+
+@keyframes al-feedIn {
+   from {
+      opacity: 0;
+      transform: translateY(-14px)
+   }
+}
+
+.al .rim {
+   stroke-dasharray: 1;
+   stroke-dashoffset: 0;
+   animation: al-draw 1.4s .1s ease-out backwards
+}
+
+@keyframes al-draw {
+   from {
+      stroke-dashoffset: 1
+   }
+}
+
+.al .rivet {
+   transform-box: fill-box;
+   transform-origin: center;
+   animation: al-pop .45s calc(.8s + var(--i)*.12s) cubic-bezier(.3, 1.6, .5, 1) backwards
+}
+
+@keyframes al-pop {
+   from {
+      transform: scale(0);
+      opacity: 0
+   }
+}
+
+.al .lh {
+   animation: al-slide .8s .35s ease-out backwards
+}
+
+@keyframes al-slide {
+   from {
+      opacity: 0;
+      transform: translateX(-10px)
+   }
+}
+
+.al .cell {
+   transform-box: fill-box;
+   transform-origin: center;
+   opacity: var(--o);
+   animation: al-cell .5s var(--d) ease-out backwards
+}
+
+.al .cell.tw {
+   animation: al-cell .5s var(--d) ease-out backwards, al-tw var(--t) var(--td) ease-in-out infinite
+}
+
+@keyframes al-cell {
+   from {
+      opacity: 0;
+      transform: scale(.3)
+   }
+}
+
+@keyframes al-tw {
+   50% {
+      opacity: calc(var(--o)*.35)
+   }
+}
+
+.al .tile {
+   transform-box: fill-box;
+   transform-origin: center;
+   animation: al-pop .5s calc(1.5s + var(--i)*.15s) cubic-bezier(.3, 1.6, .5, 1) backwards
+}
+
+.al .scan {
+   stroke-dasharray: 36;
+   stroke-dashoffset: 0;
+   animation: al-scan .9s 1.9s ease-out backwards
+}
+
+@keyframes al-scan {
+   from {
+      stroke-dashoffset: 36
+   }
+}
+
+.al .dot {
+   animation: al-fade .3s 2.6s backwards
+}
+
+@keyframes al-fade {
+   from {
+      opacity: 0
+   }
+}
+
+.al .ping {
+   transform-box: fill-box;
+   transform-origin: center;
+   animation: al-ping 2.6s 3.2s ease-out infinite
+}
+
+@keyframes al-ping {
+   0% {
+      transform: scale(1);
+      opacity: .8
+   }
+
+   100% {
+      transform: scale(3.4);
+      opacity: 0
+   }
+}
+
+.al .shackle {
+   transform-box: fill-box;
+   transform-origin: 100% 100%;
+   transition: transform .55s cubic-bezier(.3, 1.4, .5, 1);
+   animation: al-latch .5s 1.1s ease-in backwards
+}
+
+@keyframes al-latch {
+   from {
+      transform: translateY(-5px)
+   }
+}
+
+.al .unlocked .shackle {
+   transform: translateY(-6px) rotate(-16deg)
+}
+
+.al .auth {
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   padding: 32px;
+   background: radial-gradient(70% 45% at 85% 0%, rgba(62, 230, 168, .12), transparent 65%), radial-gradient(60% 40% at 10% 100%, rgba(200, 241, 105, .05), transparent 70%), var(--panel);
+   border-left: 1px solid var(--line)
+}
+
+.al .card {
+   width: min(400px, 100%)
+}
+
+.al .mlogo {
+   display: none;
+   align-items: center;
+   gap: 12px;
+   margin-bottom: 28px
+}
+
+.al .mlogo svg {
+   height: 48px;
+   width: auto
+}
+
+.al .mlogo b {
+   font-size: 18px;
+   letter-spacing: .18em
+}
+
+.al .mlogo b span {
+   color: var(--accent)
+}
+
+.al h2 {
+   margin: 0 0 6px;
+   font-size: 24px;
+   font-weight: 600
+}
+
+.al .sub {
+   margin: 0 0 6px;
+   color: var(--muted)
+}
+
+.al label {
+   display: block;
+   margin: 18px 0 6px;
+   font-size: 13px;
+   color: var(--muted)
+}
+
+.al .field {
+   position: relative
+}
+
+.al input[type=email],
+.al input[type=password],
+.al input[type=text] {
+   width: 100%;
+   height: 46px;
+   padding: 0 14px;
+   background: var(--bg);
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   color: var(--text);
+   font: inherit;
+   outline: none;
+   transition: border-color .2s, box-shadow .2s
+}
+
+.al input::placeholder {
+   color: #5F8473
+}
+
+.al input:focus {
+   border-color: var(--accent);
+   box-shadow: 0 0 0 3px rgba(62, 230, 168, .18)
+}
+
+.al input[aria-invalid=true] {
+   border-color: var(--red);
+   box-shadow: 0 0 0 3px rgba(248, 113, 113, .15)
+}
+
+.al .field input {
+   padding-right: 64px
+}
+
+.al .toggle {
+   position: absolute;
+   right: 6px;
+   top: 6px;
+   height: 34px;
+   padding: 0 10px;
+   background: none;
+   border: 0;
+   border-radius: 8px;
+   color: var(--muted);
+   font: inherit;
+   font-size: 13px;
+   cursor: pointer
+}
+
+.al .toggle:hover {
+   color: var(--text)
+}
+
+.al .row {
+   display: flex;
+   justify-content: space-between;
+   align-items: center;
+   gap: 12px;
+   margin: 16px 0 20px;
+   font-size: 13px
+}
+
+.al .check {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   color: var(--muted);
+   cursor: pointer
+}
+
+.al .check input {
+   appearance: none;
+   -webkit-appearance: none;
+   width: 16px;
+   height: 16px;
+   margin: 0;
+   border: 1px solid var(--line);
+   border-radius: 4px;
+   background: var(--bg);
+   display: grid;
+   place-content: center;
+   cursor: pointer;
+   transition: background .15s, border-color .15s
+}
+
+.al .check input:checked {
+   background: var(--accent);
+   border-color: var(--accent)
+}
+
+.al .check input:checked::after {
+   content: "";
+   width: 8px;
+   height: 4px;
+   border: 2px solid #03231A;
+   border-top: 0;
+   border-right: 0;
+   transform: rotate(-45deg) translate(1px, -1px)
+}
+
+.al a {
+   color: var(--accent);
+   text-decoration: none
+}
+
+.al a:hover {
+   text-decoration: underline
+}
+
+.al :focus-visible {
+   outline: 2px solid var(--accent);
+   outline-offset: 2px
+}
+
+.al .btn {
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   gap: 10px;
+   width: 100%;
+   height: 46px;
+   border: 0;
+   border-radius: 10px;
+   font: inherit;
+   font-weight: 600;
+   cursor: pointer;
+   color: #03231A;
+   background: linear-gradient(135deg, #3EE6A8, #0EA571);
+   transition: transform .15s, box-shadow .25s, filter .2s
+}
+
+.al .btn:hover {
+   box-shadow: 0 8px 30px rgba(62, 230, 168, .42);
+   filter: brightness(1.06)
+}
+
+.al .btn:active {
+   transform: scale(.985)
+}
+
+.al .btn:disabled {
+   cursor: default;
+   filter: none
+}
+
+.al .spin {
+   display: none;
+   width: 16px;
+   height: 16px;
+   border: 2px solid rgba(3, 35, 26, .28);
+   border-top-color: #03231A;
+   border-radius: 50%;
+   animation: al-spin .7s linear infinite
+}
+
+.al .btn[data-state=loading] .spin {
+   display: block
+}
+
+@keyframes al-spin {
+   to {
+      transform: rotate(360deg)
+   }
+}
+
+.al .btn[data-state=done] {
+   background: var(--green)
+}
+
+.al .or {
+   display: flex;
+   align-items: center;
+   gap: 12px;
+   margin: 18px 0;
+   font-size: 12px;
+   color: var(--muted)
+}
+
+.al .or::before,
+.al .or::after {
+   content: "";
+   flex: 1;
+   height: 1px;
+   background: var(--line)
+}
+
+.al .sso {
+   width: 100%;
+   height: 46px;
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   background: transparent;
+   color: var(--text);
+   font: inherit;
+   cursor: pointer;
+   transition: border-color .2s, background .2s
+}
+
+.al .sso:hover {
+   border-color: var(--accent);
+   background: rgba(62, 230, 168, .06)
+}
+
+.al .msg {
+   min-height: 22px;
+   margin: 12px 0 0;
+   font-size: 13px;
+   color: var(--red)
+}
+
+.al .msg.ok {
+   color: var(--green)
+}
+
+.al .note {
+   margin: 18px 0 0;
+   font-size: 12px;
+   color: var(--muted);
+   text-align: center
+}
+
+.al .shake {
+   animation: al-shake .42s
+}
+
+@keyframes al-shake {
+   20% {
+      transform: translateX(-8px)
+   }
+
+   40% {
+      transform: translateX(7px)
+   }
+
+   60% {
+      transform: translateX(-5px)
+   }
+
+   80% {
+      transform: translateX(3px)
+   }
+}
+
+.al .card>* {
+   animation: al-rise .6s ease-out backwards
+}
+
+.al .card>:nth-child(2) {
+   animation-delay: .05s
+}
+
+.al .card>:nth-child(3) {
+   animation-delay: .1s
+}
+
+.al .card>:nth-child(4) {
+   animation-delay: .15s
+}
+
+@keyframes al-rise {
+   from {
+      opacity: 0;
+      transform: translateY(10px)
+   }
+}
+
+@media (max-width:880px) {
+   .al .wrap {
+      grid-template-columns: 1fr
+   }
+
+   .al .brand {
+      display: none
+   }
+
+   .al .auth {
+      border-left: 0;
+      min-height: 100vh
+   }
+
+   .al .mlogo {
+      display: flex
+   }
+}
+
+@media (prefers-reduced-motion:reduce) {
+   .al .ambient {
+      display: none
+   }
+
+   .al *,
+   .al *::before,
+   .al *::after {
+      animation: none !important;
+      transition: none !important
+   }
+}
+
+/* extras the real app needs on top of the static design */
+.al .lnk {
+   padding: 0;
+   background: none;
+   border: 0;
+   color: var(--accent);
+   font: inherit;
+   cursor: pointer
+}
+
+.al .lnk:hover {
+   text-decoration: underline
+}
+
+.al .swap {
+   margin: 8px 0 0;
+   font-size: 12px;
+   color: var(--muted);
+   text-align: center;
+   animation-delay: .2s
+}
+
+.al .sso:disabled,
+.al input:disabled {
+   opacity: .6;
+   cursor: default
+}
+
+.al .back {
+   margin-top: 16px;
+   text-align: center;
+   font-size: 13px
+}
+
+.al .code {
+   text-align: center;
+   font-size: 24px;
+   font-weight: 600;
+   letter-spacing: .5em;
+   text-indent: .5em;
+   padding: 0 14px
+}
+
+.al .code::placeholder {
+   letter-spacing: .5em;
+   font-weight: 400
+}
+
+.al .msg.info {
+   color: var(--muted)
+}
+
+/* description + key points */
+.al .desc {
+   margin: 0;
+   max-width: 430px;
+   text-align: center;
+   color: var(--muted);
+   font-size: 13px;
+   line-height: 1.65;
+   animation: al-rise .7s .6s ease-out backwards
+}
+
+.al .points {
+   display: grid;
+   grid-template-columns: repeat(3, 1fr);
+   gap: 10px;
+   width: min(460px, 100%);
+   margin: 2px 0 0;
+   padding: 0;
+   list-style: none
+}
+
+.al .points li {
+   display: flex;
+   flex-direction: column;
+   align-items: flex-start;
+   gap: 2px;
+   padding: 8px 10px;
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   background: rgba(15, 33, 24, .55);
+   backdrop-filter: blur(4px);
+   animation: al-rise .6s calc(1.3s + var(--i)*.12s) ease-out backwards;
+   transition: border-color .25s, transform .25s
+}
+
+.al .points li:hover {
+   border-color: var(--accent);
+   transform: translateY(-2px)
+}
+
+.al .points svg {
+   color: var(--accent);
+   margin-bottom: 3px
+}
+
+.al .points b {
+   font-size: 11.5px;
+   font-weight: 600;
+   color: var(--text);
+   line-height: 1.3
+}
+
+.al .points small {
+   font-size: 11px;
+   color: var(--muted);
+   line-height: 1.35
+}
+
+/* ambient background: packets on the grid lines, soft sweep, pulsing nodes */
+.al .brand>.ambient {
+   position: absolute;
+   inset: 0;
+   overflow: hidden;
+   pointer-events: none;
+   -webkit-mask-image: radial-gradient(ellipse 52% 58% at 50% 52%, rgba(0, 0, 0, .14), rgba(0, 0, 0, .14) 60%, #000 100%);
+   mask-image: radial-gradient(ellipse 52% 58% at 50% 52%, rgba(0, 0, 0, .14), rgba(0, 0, 0, .14) 60%, #000 100%);
+   animation: al-ambientIn 1.6s 1.2s ease-out backwards
+}
+
+@keyframes al-ambientIn {
+   from {
+      opacity: 0
+   }
+}
+
+.al .ambient .packet {
+   position: absolute;
+   display: block
+}
+
+.al .ambient .packet.h {
+   left: 0;
+   width: 100%;
+   height: 2px;
+   top: calc(var(--k)*48px - .5px);
+   background: linear-gradient(90deg, transparent, #3EE6A8) right/90px 100% no-repeat;
+   filter: drop-shadow(0 0 4px rgba(62, 230, 168, .9));
+   opacity: .75;
+   animation: al-packH var(--t) var(--d) linear infinite;
+   transform: translateX(-100%)
+}
+
+.al .ambient .packet.v {
+   top: 0;
+   height: 100%;
+   width: 2px;
+   left: calc(var(--k)*48px - .5px);
+   background: linear-gradient(180deg, transparent, #3EE6A8) bottom/100% 90px no-repeat;
+   filter: drop-shadow(0 0 4px rgba(62, 230, 168, .9));
+   opacity: .75;
+   animation: al-packV var(--t) var(--d) linear infinite;
+   transform: translateY(-100%)
+}
+
+@keyframes al-packH {
+   0% {
+      transform: translateX(-100%)
+   }
+
+   70%,
+   100% {
+      transform: translateX(0)
+   }
+}
+
+@keyframes al-packV {
+   0% {
+      transform: translateY(-100%)
+   }
+
+   70%,
+   100% {
+      transform: translateY(0)
+   }
+}
+
+.al .ambient .sweep {
+   position: absolute;
+   inset: 0;
+   background: linear-gradient(180deg, transparent, rgba(62, 230, 168, .1) 85%, transparent) bottom/100% 160px no-repeat;
+   animation: al-sweep 12s 2s linear infinite;
+   transform: translateY(-100%)
+}
+
+@keyframes al-sweep {
+   0% {
+      transform: translateY(-100%);
+      opacity: 1
+   }
+
+   80% {
+      transform: translateY(0);
+      opacity: 1
+   }
+
+   100% {
+      transform: translateY(0);
+      opacity: 0
+   }
+}
+
+.al .ambient .node {
+   position: absolute;
+   width: 6px;
+   height: 6px;
+   margin: -3px 0 0 -3px;
+   left: calc(var(--c)*48px + .5px);
+   top: calc(var(--r)*48px + .5px);
+   border-radius: 50%;
+   background: #3EE6A8;
+   box-shadow: 0 0 12px 2px rgba(62, 230, 168, .7);
+   animation: al-node 4s var(--nd) ease-in-out infinite
+}
+
+@keyframes al-node {
+
+   0%,
+   100% {
+      opacity: .12;
+      transform: scale(.7)
+   }
+
+   50% {
+      opacity: .9;
+      transform: scale(1.25)
+   }
+}
+
+/* short screens: drop the optional copy so the panel never needs scrolling */
+@media (max-height:760px) {
+
+   .al .desc,
+   .al .points small {
+      display: none
+   }
+}
+
+@media (max-height:620px) {
+
+   .al .chips,
+   .al .points {
+      display: none
+   }
+}
+
+/* ---------- password strength cards (sign-up + reset password) ---------- */
+.al .pw-rules {
+   margin: 12px 0 2px
+}
+
+.al .pw-head {
+   display: flex;
+   justify-content: space-between;
+   align-items: baseline;
+   font-size: 12.5px;
+   color: var(--muted)
+}
+
+.al .pw-head b {
+   font-weight: 700;
+   color: var(--muted)
+}
+
+.al .pw-rules[data-level=weak] .pw-head b {
+   color: var(--red)
+}
+
+.al .pw-rules[data-level=fair] .pw-head b {
+   color: #F5C451
+}
+
+.al .pw-rules[data-level=strong] .pw-head b {
+   color: var(--green)
+}
+
+.al .pw-bar {
+   display: grid;
+   grid-template-columns: repeat(5, 1fr);
+   gap: 4px;
+   margin: 7px 0 10px
+}
+
+.al .pw-bar i {
+   height: 4px;
+   border-radius: 4px;
+   background: var(--line);
+   transition: background .2s
+}
+
+.al .pw-rules[data-level=weak] .pw-bar i.on {
+   background: var(--red)
+}
+
+.al .pw-rules[data-level=fair] .pw-bar i.on {
+   background: #F5C451
+}
+
+.al .pw-rules[data-level=strong] .pw-bar i.on {
+   background: var(--green)
+}
+
+.al .pw-list {
+   display: grid;
+   grid-template-columns: 1fr 1fr;
+   gap: 8px;
+   list-style: none;
+   margin: 0;
+   padding: 0
+}
+
+.al .pw-list li:last-child:nth-child(odd) {
+   grid-column: 1 / -1
+}
+
+.al .pw-list li {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   padding: 8px 10px;
+   background: var(--bg);
+   border: 1px solid var(--line);
+   border-radius: 10px;
+   font-size: 12.5px;
+   line-height: 1.3;
+   color: var(--muted);
+   transition: border-color .2s, background .2s, color .2s
+}
+
+.al .pw-list li.ok {
+   color: var(--text);
+   background: rgba(62, 230, 168, .08);
+   border-color: rgba(62, 230, 168, .45)
+}
+
+.al .pw-ic {
+   flex: none;
+   display: inline-grid;
+   place-items: center;
+   width: 16px;
+   height: 16px;
+   border: 1.5px solid var(--line);
+   border-radius: 50%;
+   font-size: 10px;
+   font-weight: 800;
+   line-height: 1;
+   transition: background .2s, border-color .2s
+}
+
+.al .pw-list li.ok .pw-ic {
+   background: var(--accent);
+   border-color: var(--accent);
+   color: #06100C
+}
+
+.al .pw-sr {
+   position: absolute;
+   width: 1px;
+   height: 1px;
+   overflow: hidden;
+   clip: rect(0 0 0 0);
+   white-space: nowrap
+}
+
+@media (max-width:360px) {
+   .al .pw-list {
+      grid-template-columns: 1fr
+   }
+}

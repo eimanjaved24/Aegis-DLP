@@ -17,3 +17,5 @@ manager/server/.env
 # --- Large/derived data (optional -- keep if you want reproducibility instead) ---
 tools/PiiClassifierTrainer/training_data.csv
 email-dlp/venv/
+
+.claude/
