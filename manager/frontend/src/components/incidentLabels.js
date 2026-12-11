@@ -16,6 +16,7 @@ export const SOURCE_LABELS = {
   screen_text: 'Screen text',
   bluetooth: 'Bluetooth',
   network: 'Network',
+  screenshot: 'Screenshot',
 };
 
 export const STATUS_LABELS = {

@@ -14,6 +14,8 @@ import { bluetoothFormState, bluetoothImpactWarnings, buildBluetoothConfig } fro
 import BrowserUploadSecuritySettings from './BrowserUploadSecuritySettings';
 import NetworkSecuritySettings from './NetworkSecuritySettings';
 import { buildNetworkConfig, networkFormState } from '../lib/networkConfig';
+import ScreenshotSecuritySettings from './ScreenshotSecuritySettings';
+import { buildScreenshotConfig, screenshotFormState, screenshotImpactWarnings } from '../lib/screenshotConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 
 const POLICY_TYPES = [
@@ -25,6 +27,8 @@ const POLICY_TYPES = [
   { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
   { value: 'monitor_browser_uploads', label: 'Browser upload security: analyze uploads; blocks only with browser-extension enforcement' },
   { value: 'monitor_network', label: 'Network monitoring: connections, DNS, alerts (metadata only; never blocks traffic)' },
+  { value: 'monitor_screenshots', label: 'Screenshot security: detect shortcuts, tools and clipboard images (never blocks)' },
+  { value: 'block_screenshots', label: 'Screenshot security: detect, plus opt-in shortcut suppression / clipboard clearing (best effort)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
   { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
@@ -163,6 +167,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Network monitoring settings (migration 0043).
   const [netState, setNetState] = useState(() => networkFormState(policy?.network_config));
   const isNetworkType = type === 'monitor_network';
+
+  // Screenshot security settings (migration 0056).
+  const [ssState, setSsState] = useState(() => screenshotFormState(policy?.screenshot_config));
+  const isScreenshotType = type === 'monitor_screenshots' || type === 'block_screenshots';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -437,6 +445,21 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       networkConfig = built.config;
     }
 
+    let screenshotConfig = null;
+    if (isScreenshotType) {
+      const built = buildScreenshotConfig(ssState, type);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      screenshotConfig = built.config;
+      const warnings = enabled ? screenshotImpactWarnings(ssState, type) : [];
+      if (warnings.length > 0
+        && !window.confirm(`This policy acts on screenshots:\n\n- ${warnings.join('\n- ')}\n\nSave it anyway?`)) {
+        return;
+      }
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -456,6 +479,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       bluetooth_config: bluetoothConfig,
       browser_upload_config: browserUploadConfig,
       network_config: networkConfig,
+      screenshot_config: screenshotConfig,
     };
 
     try {
@@ -559,6 +583,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isBluetoothType && <BluetoothSecuritySettings type={type} state={btState} onChange={setBtState} />}
 
         {isNetworkType && <NetworkSecuritySettings state={netState} onChange={setNetState} />}
+
+        {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />

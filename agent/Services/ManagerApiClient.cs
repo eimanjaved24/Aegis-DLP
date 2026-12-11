@@ -296,6 +296,9 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
     public Task<TextFindingEventBatchResponse> UploadClipboardEventsAsync(string apiToken, ClipboardEventBatchRequest request, CancellationToken ct) =>
         PostEventBatchAsync<ClipboardEventBatchRequest, TextFindingEventBatchResponse>(apiToken, "clipboard-events", request, ct);
 
+    public Task<ScreenshotEventBatchResponse> UploadScreenshotEventsAsync(string apiToken, ScreenshotEventBatchRequest request, CancellationToken ct) =>
+        PostEventBatchAsync<ScreenshotEventBatchRequest, ScreenshotEventBatchResponse>(apiToken, "screenshot-events", request, ct);
+
     public Task<TextFindingEventBatchResponse> UploadScreenTextEventsAsync(string apiToken, ScreenTextEventBatchRequest request, CancellationToken ct) =>
         PostEventBatchAsync<ScreenTextEventBatchRequest, TextFindingEventBatchResponse>(apiToken, "screen-text-events", request, ct);
 

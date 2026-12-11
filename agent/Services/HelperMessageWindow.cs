@@ -108,9 +108,38 @@ public sealed class HelperMessageWindow : IDisposable
     }
 
     // Turns the clipboard listener on or off (on the window thread).
-    // Returns false if Windows refused to register it.
-    public bool SetClipboardListening(bool on) =>
+    // Returns false if Windows refused to register it. Reference-counted per
+    // owner: clipboard security and screenshot security each hold their own
+    // claim, and the listener runs while anyone holds one. Every owner gets
+    // every ClipboardSettled and checks its own on/off state.
+    public bool SetClipboardListening(bool on) => SetClipboardListening(DefaultListener, on);
+
+    public bool SetClipboardListening(object owner, bool on)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        lock (_listenLock) // never taken on the window thread, so SendMessage under it can't deadlock
+        {
+            if (on)
+            {
+                _listeners.Add(owner);
+                var ok = SendListening(true);
+                if (!ok)
+                {
+                    _listeners.Remove(owner);
+                }
+                return ok;
+            }
+            _listeners.Remove(owner);
+            return _listeners.Count > 0 || SendListening(false);
+        }
+    }
+
+    private bool SendListening(bool on) =>
         _hwnd != IntPtr.Zero && SendMessageW(_hwnd, WM_APP_SET_LISTENING, new IntPtr(on ? 1 : 0), IntPtr.Zero) != IntPtr.Zero;
+
+    private static readonly object DefaultListener = new();
+    private readonly object _listenLock = new();
+    private readonly HashSet<object> _listeners = new(ReferenceEqualityComparer.Instance);
 
     public void Dispose()
     {

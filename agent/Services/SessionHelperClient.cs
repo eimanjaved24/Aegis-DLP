@@ -11,6 +11,8 @@ public interface IHelperSensors : IAsyncDisposable
 {
     HelperStatus Apply(HelperPolicy policy);
     void OnVerdict(ClipboardVerdict verdict);
+    // block_screenshots: clear a screenshot image from the clipboard.
+    void OnScreenshotClipboardAction(ScreenshotClipboardAction action) { }
 }
 
 // Sensors for a build without them: never observes anything, and says so.
@@ -133,6 +135,9 @@ public sealed class SessionHelperClient : ISessionHelperChannel
                     case ClipboardVerdict verdict:
                         sensors.OnVerdict(verdict);
                         break;
+                    case ScreenshotClipboardAction action:
+                        sensors.OnScreenshotClipboardAction(action);
+                        break;
                 }
             }
             return SessionHelperExitCodes.Normal;
@@ -173,9 +178,13 @@ public static class SessionHelperHost
         // the helper its session is ending. Without it the helper still runs
         // and reports honestly that it can't watch anything.
         using var window = HelperMessageWindow.TryCreate(out _);
+        // Clipboard and screenshot sensors side by side, sharing the one
+        // message window (clipboard listener) and the one keyboard hook.
         createSensors ??= window is null
             ? _ => new InactiveHelperSensors()
-            : channel => new ClipboardHelperSensors(channel, window);
+            : channel => new CompositeHelperSensors(
+                new ClipboardHelperSensors(channel, window),
+                new ScreenshotHelperSensors(channel, window));
         return SessionHelperClient
             .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)

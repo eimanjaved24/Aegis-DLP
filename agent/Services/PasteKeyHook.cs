@@ -33,131 +33,66 @@ public static class PasteKeystroke
         isPaste && tracker.IsSensitiveNow(currentSequence);
 }
 
-// The helper's low-level keyboard hook (WH_KEYBOARD_LL) on its own thread
-// with its own message loop -- never the clipboard window's thread, which
-// opens the clipboard with retries: Windows silently removes a low-level
-// hook that keeps exceeding LowLevelHooksTimeout.
+// The paste consumer of the helper's shared low-level keyboard hook
+// (SharedKeyboardHook -- one WH_KEYBOARD_LL per helper, shared with
+// screenshot-shortcut detection). The hook's thread, message loop and
+// install/remove lifecycle moved there unchanged; this class keeps its
+// public shape (TryStart / IsInstalled / Dispose) and its decision path.
 //
-// The callback stays trivial: read the key and modifier state, read the
+// The decision stays trivial: read the key and modifier state, read the
 // clipboard sequence number, a lock-free tracker read, and on a block a
 // lock-free enqueue + event signal. No clipboard access, pipe I/O, logging,
 // locks, waits or cross-thread calls. Any exception -> the key passes.
-//
-// Removed by Stop/Dispose; if the helper process exits or crashes, Windows
-// removes it with the process.
+// Key-down only, as before.
 [SupportedOSPlatform("windows")]
-public sealed class PasteKeyHook : IDisposable
+public sealed class PasteKeyHook : IDisposable, IKeyboardHookConsumer
 {
-    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
-
     private readonly Func<uint> _currentSequence;
     private readonly Func<uint, uint, PasteDecision> _decide; // (sequence, foreground pid); must not block
-    private readonly HookProc _proc; // kept alive while installed
-    private readonly ManualResetEventSlim _started = new();
-    private Thread? _thread;
-    private uint _threadId;          // Volatile: written by the hook thread
-    private int _stopRequested;      // set once by Dispose
-    private int _installError;
-    private volatile bool _installed;
+    private readonly IKeyboardHookHost _host;
+    private IDisposable? _registration;
+    private int _disposed;
 
-    public PasteKeyHook(Func<uint> currentSequence, Func<uint, uint, PasteDecision> decide)
+    public PasteKeyHook(Func<uint> currentSequence, Func<uint, uint, PasteDecision> decide, IKeyboardHookHost? host = null)
     {
         _currentSequence = currentSequence;
         _decide = decide;
-        _proc = Callback;
+        _host = host ?? SharedKeyboardHook.Instance;
     }
 
-    public bool IsInstalled => _installed;
+    public bool IsInstalled => Volatile.Read(ref _registration) is not null && _host.IsInstalled;
 
-    // Installs the hook on a new thread. False (with the reason) if Windows
-    // refused it; nothing is left running then.
+    // Registers with the shared hook (installing it if this is the first
+    // consumer). False (with the reason) if Windows refused it.
     public bool TryStart(out string? error)
     {
-        if (_thread is not null)
+        if (Volatile.Read(ref _disposed) == 1)
         {
-            error = _installed ? null : "The paste hook already failed to start.";
-            return _installed;
-        }
-
-        _thread = new Thread(Run) { IsBackground = true, Name = "paste-hook" };
-        _thread.Start();
-        if (!_started.Wait(StartTimeout))
-        {
-            error = "The paste hook thread did not start in time.";
+            error = "The paste hook was already removed.";
             return false;
         }
-        error = _installed ? null : $"SetWindowsHookEx failed (Win32 error {_installError}).";
-        return _installed;
+        if (_registration is not null)
+        {
+            error = null;
+            return IsInstalled;
+        }
+        var registration = _host.Register(this, out error);
+        if (registration is null)
+        {
+            return false;
+        }
+        Volatile.Write(ref _registration, registration);
+        return true;
     }
 
-    // Removes the hook. Safe whatever state the thread is in: the stop flag
-    // is set before the thread id is read, and the thread checks the flag
-    // after publishing its id and installing -- so either the quit message
-    // reaches its loop or it never enters the loop.
+    // Unregisters (removing the hook if no other consumer needs it). Idempotent.
     public void Dispose()
     {
-        if (_thread is null || Interlocked.Exchange(ref _stopRequested, 1) == 1)
-        {
-            return;
-        }
-        var threadId = Volatile.Read(ref _threadId);
-        if (threadId != 0)
-        {
-            PostThreadMessageW(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
-        }
-        if (_thread.Join(StopTimeout))
-        {
-            _started.Dispose(); // only once the thread can no longer touch it
-        }
+        Interlocked.Exchange(ref _disposed, 1);
+        Interlocked.Exchange(ref _registration, null)?.Dispose();
     }
 
-    private void Run()
-    {
-        PeekMessageW(out _, IntPtr.Zero, 0, 0, PM_NOREMOVE); // create the queue before anyone can post to it
-        Volatile.Write(ref _threadId, GetCurrentThreadId());
-
-        var hook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, GetModuleHandleW(null), 0);
-        if (hook == IntPtr.Zero)
-        {
-            _installError = Marshal.GetLastWin32Error();
-            _started.Set();
-            return;
-        }
-        _installed = true;
-        _started.Set();
-
-        try
-        {
-            while (Volatile.Read(ref _stopRequested) == 0 && GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
-            {
-                TranslateMessage(ref msg);
-                DispatchMessageW(ref msg);
-            }
-        }
-        finally
-        {
-            _installed = false;
-            UnhookWindowsHookEx(hook);
-        }
-    }
-
-    private IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
-    {
-        try
-        {
-            if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)
-                && Decide((uint)Marshal.ReadInt32(lParam)))
-            {
-                return new IntPtr(1); // swallow the keystroke: the paste never reaches the app
-            }
-        }
-        catch (Exception)
-        {
-            // Never block on our own failure.
-        }
-        return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
-    }
+    public bool OnKey(uint vk, bool keyDown, bool injected) => keyDown && Decide(vk);
 
     // The callback's decision, separated so tests can drive it without
     // real keystrokes. Modifier state comes from GetAsyncKeyState, which in
@@ -182,7 +117,7 @@ public sealed class PasteKeyHook : IDisposable
         return _decide(sequence, ForegroundProcessId()) == PasteDecision.Block;
     }
 
-    private static bool Down(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+    private static bool Down(int vk) => SharedKeyboardHook.IsDown(vk);
 
     internal static uint ForegroundProcessId()
     {
@@ -190,68 +125,15 @@ public sealed class PasteKeyHook : IDisposable
         return window == IntPtr.Zero ? 0 : GetWindowThreadProcessId(window, out var pid) == 0 ? 0 : pid;
     }
 
-    private const int WH_KEYBOARD_LL = 13;
-    private const int HC_ACTION = 0;
-    private static readonly IntPtr WM_KEYDOWN = new(0x0100);
-    private static readonly IntPtr WM_SYSKEYDOWN = new(0x0104);
-    private const uint WM_QUIT = 0x0012;
-    private const uint PM_NOREMOVE = 0;
     private const int VK_SHIFT = 0x10;
     private const int VK_CONTROL = 0x11;
     private const int VK_MENU = 0x12;
     private const int VK_LWIN = 0x5B;
     private const int VK_RWIN = 0x5C;
 
-    private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MSG
-    {
-        public IntPtr hwnd;
-        public uint message;
-        public IntPtr wParam;
-        public IntPtr lParam;
-        public uint time;
-        public int ptX;
-        public int ptY;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SetWindowsHookExW(int idHook, HookProc proc, IntPtr hMod, uint threadId);
-
-    [DllImport("user32.dll")]
-    private static extern bool UnhookWindowsHookEx(IntPtr hook);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr CallNextHookEx(IntPtr hook, int nCode, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vk);
-
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-
-    [DllImport("user32.dll")]
-    private static extern int GetMessageW(out MSG msg, IntPtr hwnd, uint min, uint max);
-
-    [DllImport("user32.dll")]
-    private static extern bool PeekMessageW(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
-
-    [DllImport("user32.dll")]
-    private static extern bool TranslateMessage(ref MSG msg);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DispatchMessageW(ref MSG msg);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostThreadMessageW(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandleW(string? moduleName);
 }

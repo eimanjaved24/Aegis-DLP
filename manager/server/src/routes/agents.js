@@ -9,6 +9,7 @@ const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require(
 const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
+const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
@@ -317,6 +318,10 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_network (migration 0043); null = every
       // network monitoring setting at its default.
       network_config: p.network_config ?? null,
+      // Only meaningful for monitor_screenshots / block_screenshots
+      // (migration 0056); null = every screenshot setting at its default
+      // (detection only, nothing enforced).
+      screenshot_config: p.screenshot_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -914,6 +919,42 @@ router.post('/bluetooth-events', async (req, res) => {
   const { error } = await supabase.from('bluetooth_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
     console.error('[bluetooth-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/screenshot-events -- screenshot security events (migration
+// 0056), ingested once per event_id; incidents are raised by trigger.
+// Metadata only: unknown fields (image bytes, clipboard text, window titles),
+// paths and dishonest enforcement claims are refused.
+const MAX_SCREENSHOT_EVENTS_PER_BATCH = 1000;
+router.post('/screenshot-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_SCREENSHOT_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_SCREENSHOT_EVENTS_PER_BATCH} per batch` });
+  }
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateScreenshotEventItem(events[i], i);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  const rows = events.map((item) => toScreenshotRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('screenshot_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[screenshot-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
   return res.status(200).json({ ok: true, inserted: rows.length });

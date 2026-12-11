@@ -142,6 +142,10 @@ public class AgentOptions
     // a flush happens once this has elapsed since the last attempt.
     public int ClipboardEventFlushIntervalSeconds { get; set; } = 15;
 
+    // How often queued screenshot security events are uploaded
+    // (POST /api/agents/screenshot-events). Floor 5 s.
+    public int ScreenshotEventFlushIntervalSeconds { get; set; } = 15;
+
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has
     // to consciously set this, it's never silently assumed.

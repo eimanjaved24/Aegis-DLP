@@ -42,7 +42,10 @@ public record PolicyItem(
     // BrowserUploadSettings.From for every default.
     [property: JsonPropertyName("browser_upload_config")] BrowserUploadConfig? BrowserUploadConfig = null,
     // Only for type="monitor_network" (migration 0043). See NetworkSettings.From.
-    [property: JsonPropertyName("network_config")] NetworkConfig? NetworkConfig = null);
+    [property: JsonPropertyName("network_config")] NetworkConfig? NetworkConfig = null,
+    // Only populated for monitor_screenshots / block_screenshots (migration
+    // 0056); null = every screenshot setting at its default.
+    [property: JsonPropertyName("screenshot_config")] ScreenshotConfig? ScreenshotConfig = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.

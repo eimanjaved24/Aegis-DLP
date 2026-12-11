@@ -439,3 +439,8 @@ export function fetchBluetoothDevices(filters = {}) {
 export function fetchBluetoothDeviceEvents(filters = {}) {
   return usbQuery('/api/bluetooth-device-events', filters);
 }
+
+// Screenshot security events (migration 0056).
+export function fetchScreenshotEvents(filters = {}) {
+  return usbQuery('/api/screenshot-events', filters);
+}

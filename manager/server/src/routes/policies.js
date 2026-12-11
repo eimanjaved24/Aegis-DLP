@@ -9,6 +9,7 @@ const { validateClipboardConfig } = require('../lib/clipboardSecurity');
 const { validatePrintConfig } = require('../lib/printSecurity');
 const { validateUsbConfig } = require('../lib/usbSecurity');
 const { validateBluetoothConfig } = require('../lib/bluetoothSecurity');
+const { validateScreenshotConfig } = require('../lib/screenshotSecurity');
 const { validateBrowserUploadConfig } = require('../lib/browserUploadSecurity');
 const { validateNetworkConfig } = require('../lib/networkMonitoring');
 
@@ -40,6 +41,9 @@ const VALID_TYPES = new Set([
   // Migration 0043. Network monitoring, Phase 1: connection / DNS metadata
   // and alerting, carrying network_config. Never blocks traffic.
   'monitor_network',
+  // Migration 0056. Screenshot security: detection (monitor) and opt-in,
+  // honestly-reported enforcement (block), both carrying screenshot_config.
+  'monitor_screenshots', 'block_screenshots',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
@@ -47,6 +51,7 @@ const USB_TYPES = new Set(['monitor_usb_devices', 'block_usb_devices']);
 const BLUETOOTH_TYPES = new Set(['monitor_bluetooth_devices', 'block_bluetooth_devices']);
 const BROWSER_UPLOAD_TYPES = new Set(['monitor_browser_uploads']);
 const NETWORK_TYPES = new Set(['monitor_network']);
+const SCREENSHOT_TYPES = new Set(['monitor_screenshots', 'block_screenshots']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -275,6 +280,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
+    screenshot_config: screenshotConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -426,6 +432,18 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // screenshot_config: optional, only for the two screenshot policy types;
+  // enforcement keys only on block_screenshots.
+  if (screenshotConfig !== undefined && screenshotConfig !== null) {
+    if (type !== undefined && !SCREENSHOT_TYPES.has(type)) {
+      return 'screenshot_config can only be set on a monitor_screenshots or block_screenshots policy';
+    }
+    const result = validateScreenshotConfig(screenshotConfig, type);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   if (excludedGroupId !== undefined && excludedGroupId !== null) {
     if (!UUID_RE.test(excludedGroupId)) {
       return 'excluded_group_id must be a valid id';
@@ -481,6 +499,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
+    screenshot_config: screenshotConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -509,6 +528,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(BROWSER_UPLOAD_TYPES.has(type) ? { browser_upload_config: validateBrowserUploadConfig(browserUploadConfig).value } : {}),
       // And the network type (0043).
       ...(NETWORK_TYPES.has(type) ? { network_config: validateNetworkConfig(networkConfig).value } : {}),
+      // And the screenshot types (0056).
+      ...(SCREENSHOT_TYPES.has(type) ? { screenshot_config: validateScreenshotConfig(screenshotConfig, type).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -564,6 +585,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     bluetooth_config: bluetoothConfig,
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
+    screenshot_config: screenshotConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -598,6 +620,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (NETWORK_TYPES.has(type)) {
       update.network_config = validateNetworkConfig(networkConfig).value;
     }
+    if (SCREENSHOT_TYPES.has(type)) {
+      update.screenshot_config = validateScreenshotConfig(screenshotConfig, type).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -626,6 +651,8 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (networkConfig !== undefined) {
       update.network_config = validateNetworkConfig(networkConfig).value;
     }
+    // screenshot_config without a type change: validated against the stored
+    // type below, then set.
   }
   if (excludedGroupId !== undefined) {
     update.excluded_group_id = excludedGroupId || null;
@@ -666,6 +693,29 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     }
     const checked = validateBluetoothConfig(bluetoothConfig, before.type);
     if (checked.error) return res.status(400).json({ error: checked.error });
+  }
+
+  // And the screenshot types' screenshot_config. Moving from
+  // block_screenshots to monitor_screenshots must not carry enforcement keys
+  // across: the new config was validated against the new type above, and a
+  // stored one is re-checked here.
+  if (type !== undefined && !SCREENSHOT_TYPES.has(type) && before && SCREENSHOT_TYPES.has(before.type)) {
+    update.screenshot_config = null;
+  }
+  if (type !== undefined && SCREENSHOT_TYPES.has(type) && (screenshotConfig === undefined) && before && SCREENSHOT_TYPES.has(before.type)) {
+    const kept = validateScreenshotConfig(before.screenshot_config, type);
+    if (kept.error) {
+      return res.status(400).json({ error: `${kept.error} (send a screenshot_config that fits ${type})` });
+    }
+    update.screenshot_config = kept.value;
+  }
+  if (type === undefined && screenshotConfig !== undefined && before) {
+    if (screenshotConfig !== null && !SCREENSHOT_TYPES.has(before.type)) {
+      return res.status(400).json({ error: 'screenshot_config can only be set on a monitor_screenshots or block_screenshots policy' });
+    }
+    const checked = validateScreenshotConfig(screenshotConfig, before.type);
+    if (checked.error) return res.status(400).json({ error: checked.error });
+    if (SCREENSHOT_TYPES.has(before.type)) update.screenshot_config = checked.value;
   }
 
   const { data, error } = await supabase.from('policies').update(update).eq('id', id).select().maybeSingle();

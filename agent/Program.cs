@@ -185,10 +185,29 @@ builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();
 builder.Services.AddSingleton<ISessionHelperProcessLauncher, WindowsSessionHelperProcessLauncher>();
 builder.Services.AddSingleton<ClipboardEventQueue>();
-builder.Services.AddSingleton<ISessionHelperMessageHandler, ClipboardScanHandler>();
+builder.Services.AddSingleton<ClipboardScanHandler>();
 builder.Services.AddHostedService<ClipboardEventUploader>();
+// Screenshot security (monitor_screenshots / block_screenshots): detection in
+// the service, sensors in the per-session helper (same helper, same keyboard
+// hook as clipboard security), application monitoring, encrypted event queue.
+builder.Services.AddSingleton<ScreenshotPolicyState>();
+builder.Services.AddSingleton<ScreenshotEventQueue>();
+builder.Services.AddSingleton<IScreenshotEventSink>(sp => sp.GetRequiredService<ScreenshotEventQueue>());
+builder.Services.AddSingleton<IExecutableIdentityResolver, WindowsExecutableIdentityResolver>();
+builder.Services.AddSingleton<ISensitiveScreenAnalyzer, OcrSensitiveScreenAnalyzer>();
+builder.Services.AddSingleton<ScreenshotDetectionService>();
+builder.Services.AddSingleton<IProcessStartSource, WmiProcessStartSource>();
+builder.Services.AddHostedService<ScreenshotApplicationMonitor>();
+builder.Services.AddHostedService<ScreenshotEventUploader>();
+builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHelperMessageRouter(
+    sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
-builder.Services.AddHostedService<SessionHelperSupervisor>();
+builder.Services.AddHostedService(sp => new SessionHelperSupervisor(
+    sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
+    sp.GetRequiredService<IInteractiveSessionSource>(), sp.GetRequiredService<IHelperInstanceFactory>(),
+    sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
+    sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
+    sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed));
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

@@ -13,6 +13,15 @@ public interface ISessionHelperMessageHandler
     Task OnScreenTextAsync(InteractiveSessionInfo session, ScreenTextCaptured message, CancellationToken ct);
     void OnStatus(InteractiveSessionInfo session, HelperStatus message);
     void OnDisconnected(InteractiveSessionInfo session);
+
+    // Screenshot security (monitor_screenshots / block_screenshots). Default
+    // no-ops so handlers without screenshot support need no change.
+    Task OnScreenshotShortcutAsync(InteractiveSessionInfo session, ScreenshotShortcutObserved message, CancellationToken ct) =>
+        Task.CompletedTask;
+    Task OnScreenshotClipboardImageAsync(InteractiveSessionInfo session, ScreenshotClipboardImage message, ISessionHelperChannel channel, CancellationToken ct) =>
+        Task.CompletedTask;
+    Task OnScreenshotClipboardClearedAsync(InteractiveSessionInfo session, ScreenshotClipboardCleared message, CancellationToken ct) =>
+        Task.CompletedTask;
 }
 
 public interface ISessionHelperChannel
@@ -212,6 +221,31 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
                     return Task.CompletedTask;
                 }
                 return _handler.OnScreenTextAsync(_session, screen, ct);
+
+            case ScreenshotShortcutObserved shortcut:
+                if (policy.Screenshot is null)
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: screenshot shortcut dropped -- no screenshot policy is enabled.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                if (shortcut.Suppressed && !policy.Screenshot.BlockShortcuts.Contains(shortcut.Shortcut))
+                {
+                    // Normally a policy change still in flight; recorded as what happened.
+                    _logger.LogWarning("[HELPER] Session {Session}: helper suppressed a screenshot shortcut that is no longer blocked (policy update in flight?).",
+                        _session.SessionId);
+                }
+                return _handler.OnScreenshotShortcutAsync(_session, shortcut, ct);
+
+            case ScreenshotClipboardImage image:
+                if (policy.Screenshot is not { WatchClipboardImages: true })
+                {
+                    return Task.CompletedTask;
+                }
+                return _handler.OnScreenshotClipboardImageAsync(_session, image, this, ct);
+
+            case ScreenshotClipboardCleared cleared:
+                // Always passed on: it reports an action the service asked for.
+                return _handler.OnScreenshotClipboardClearedAsync(_session, cleared, ct);
 
             case HelperStatus status:
                 _handler.OnStatus(_session, status);

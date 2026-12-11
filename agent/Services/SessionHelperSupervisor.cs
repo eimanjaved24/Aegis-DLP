@@ -99,6 +99,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly Dictionary<int, (string? UserName, DateTime Until)> _ending = new();
     private readonly SessionLogoffNotifications? _logoffs;
     private readonly SemaphoreSlim _wake = new(0);
+    private readonly ScreenshotPolicyState? _screenshotPolicy;
+    private readonly Action<InteractiveSessionInfo>? _onHelperFailed;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -109,9 +111,15 @@ public sealed class SessionHelperSupervisor : BackgroundService
         IHelperInstanceFactory factory,
         IOptionsMonitor<AgentOptions> options,
         ILogger<SessionHelperSupervisor> logger,
-        SessionLogoffNotifications? logoffs = null)
+        SessionLogoffNotifications? logoffs = null,
+        ScreenshotPolicyState? screenshotPolicy = null,
+        // Called when a helper ends unexpectedly (not a session ending) --
+        // screenshot security reports blocking that is not in effect.
+        Action<InteractiveSessionInfo>? onHelperFailed = null)
     {
         _logoffs = logoffs;
+        _screenshotPolicy = screenshotPolicy;
+        _onHelperFailed = onHelperFailed;
         if (_logoffs is not null)
         {
             _logoffs.Reported += () => _wake.Release();
@@ -134,7 +142,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
             InterceptPaste: clipboard.BlockingActive,
             CaptureScreenText: _screenPolicy.Enabled,
             ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400),
-            Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null);
+            Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null,
+            Screenshot: _screenshotPolicy?.Current.ToHelperPolicy());
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -179,7 +188,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     internal async Task TickAsync(CancellationToken ct)
     {
         var policy = CurrentHelperPolicy();
-        var wanted = policy.WatchClipboard || policy.CaptureScreenText;
+        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null;
         var now = UtcNow();
 
         while (_logoffs?.TryTake(out var loggedOff) == true)
@@ -197,7 +206,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         {
             if (_running.Count > 0)
             {
-                await StopAllAsync("no clipboard or screen-text policy is enabled");
+                await StopAllAsync("no clipboard, screen-text or screenshot policy is enabled");
             }
             _backoff.Clear();
             _ending.Clear();
@@ -234,6 +243,14 @@ public sealed class SessionHelperSupervisor : BackgroundService
                 var delay = BackoffFor(failures);
                 _backoff[sessionId] = (failures, now + delay);
                 _logger.LogWarning("[HELPER] Session {Session}: helper ended; restarting in {Delay}.", sessionId, delay);
+                try
+                {
+                    _onHelperFailed?.Invoke(instance.Session);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("[HELPER] Session {Session}: helper-failure handler failed ({Error}).", sessionId, ex.GetType().Name);
+                }
                 continue;
             }
 

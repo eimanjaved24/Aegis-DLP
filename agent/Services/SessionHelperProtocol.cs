@@ -51,6 +51,9 @@ public static class SessionHelperProtocol
         [ScreenTextCaptured.TypeName] = typeof(ScreenTextCaptured),
         [HelperStatus.TypeName] = typeof(HelperStatus),
         [SessionEnding.TypeName] = typeof(SessionEnding),
+        [ScreenshotShortcutObserved.TypeName] = typeof(ScreenshotShortcutObserved),
+        [ScreenshotClipboardImage.TypeName] = typeof(ScreenshotClipboardImage),
+        [ScreenshotClipboardCleared.TypeName] = typeof(ScreenshotClipboardCleared),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -58,6 +61,7 @@ public static class SessionHelperProtocol
         [HelperPolicy.TypeName] = typeof(HelperPolicy),
         [ClipboardVerdict.TypeName] = typeof(ClipboardVerdict),
         [HelperShutdown.TypeName] = typeof(HelperShutdown),
+        [ScreenshotClipboardAction.TypeName] = typeof(ScreenshotClipboardAction),
     };
 
     public enum Direction { HelperToService, ServiceToHelper }
@@ -370,7 +374,13 @@ public sealed record ScreenTextCaptured(string Text, bool Truncated, string? For
 // What the helper could actually set up, so the service can log honestly
 // that e.g. paste interception is not in effect. Reason is a fixed
 // description (never content).
-public sealed record HelperStatus(bool ClipboardWatching, bool PasteHookInstalled, bool ScreenCaptureActive, string? Reason) : HelperMessage
+// Screenshot fields are null when no screenshot policy applies (and from a
+// helper that predates them -- the helper is this same executable, so in
+// practice both sides always agree).
+public sealed record HelperStatus(
+    bool ClipboardWatching, bool PasteHookInstalled, bool ScreenCaptureActive, string? Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ScreenshotHookInstalled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ScreenshotClipboardWatching = null) : HelperMessage
 {
     public const string TypeName = "status";
     [JsonIgnore] public override string Type => TypeName;
@@ -397,9 +407,13 @@ public sealed record SessionEnding() : HelperMessage
 // and InterceptPaste (block_sensitive_clipboard). Paste carries the
 // clipboard policy's destination rules for the helper to apply at paste
 // time; absent = defaults (block everywhere, no lists, keyboard + guard).
+// Screenshot: monitor_screenshots / block_screenshots (absent = off): the
+// shortcuts to report and to suppress, and whether to report clipboard
+// images. Nothing about applications or users -- the service decides those.
 public sealed record HelperPolicy(
     bool WatchClipboard, bool InterceptPaste, bool CaptureScreenText, int ScreenIntervalSeconds,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperPastePolicy? Paste = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperPastePolicy? Paste = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperScreenshotPolicy? Screenshot = null) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;
@@ -409,7 +423,71 @@ public sealed record HelperPolicy(
     public override string? Validate() =>
         InterceptPaste && !WatchClipboard ? "paste interception requires clipboard watching"
         : ScreenIntervalSeconds is < 5 or > 86_400 ? "screen interval out of range"
-        : Paste?.Validate();
+        : Paste?.Validate() ?? Screenshot?.Validate();
+}
+
+public sealed record HelperScreenshotPolicy(List<string> DetectShortcuts, List<string> BlockShortcuts, bool WatchClipboardImages)
+{
+    public string? Validate() =>
+        DetectShortcuts is null || BlockShortcuts is null ? "shortcut lists are required"
+        : DetectShortcuts.Count > ScreenshotShortcuts.All.Count || BlockShortcuts.Count > ScreenshotShortcuts.All.Count ? "too many shortcuts"
+        : !DetectShortcuts.All(ScreenshotShortcuts.IsKnown) || !BlockShortcuts.All(ScreenshotShortcuts.IsKnown) ? "unknown shortcut"
+        : !BlockShortcuts.All(DetectShortcuts.Contains) ? "a blocked shortcut must also be detected"
+        : null;
+
+    public bool Equals(HelperScreenshotPolicy? other) =>
+        other is not null && WatchClipboardImages == other.WatchClipboardImages
+        && DetectShortcuts.SequenceEqual(other.DetectShortcuts) && BlockShortcuts.SequenceEqual(other.BlockShortcuts);
+
+    public override int GetHashCode() => HashCode.Combine(WatchClipboardImages, DetectShortcuts.Count, BlockShortcuts.Count);
+}
+
+// --- screenshot security (helper -> service) ----------------------------
+// Metadata only. No pixels, no clipboard bytes or text, no window titles,
+// no paths: executable names, dimensions and sequence numbers.
+
+// A capture shortcut the shared hook saw. Suppressed: the hook swallowed
+// the keystroke (block_shortcuts) -- the keystroke, not the capture, is
+// what is known to be stopped. KeyUpOnly: only the release was seen (some
+// systems deliver no key-down for PrtScn to a low-level hook), so it could
+// not have been suppressed. Injected: synthesized input (SendInput).
+public sealed record ScreenshotShortcutObserved(
+    string Shortcut, bool Suppressed, bool KeyUpOnly, bool Injected, string? ForegroundProcess) : HelperMessage
+{
+    public const string TypeName = "screenshot_shortcut";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        !ScreenshotShortcuts.IsKnown(Shortcut) ? "unknown shortcut"
+        : Suppressed && KeyUpOnly ? "a key-up-only shortcut cannot be suppressed"
+        : SessionHelperProtocol.CheckText(ForegroundProcess, SessionHelperProtocol.MaxProcessNameChars, "foreground_process", false);
+}
+
+// An image arrived on the clipboard (header fields only). OwnerProcessId is
+// the clipboard owner's process (0 = no owner window), for the service to
+// identify; OwnerProcess its executable name.
+public sealed record ScreenshotClipboardImage(
+    uint Sequence, string Format, int Width, int Height, int BitsPerPixel, uint OwnerProcessId, string OwnerProcess) : HelperMessage
+{
+    public const string TypeName = "screenshot_clipboard_image";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        Sequence == 0 ? "sequence is required"
+        : !ClipboardFormatInfo.ImageFormats.Contains(Format) ? "unknown image format"
+        : Width is < 0 or > 1_000_000 || Height is < 0 or > 1_000_000 ? "image size out of range"
+        : BitsPerPixel is < 0 or > 64 ? "image bit depth out of range"
+        : SessionHelperProtocol.CheckText(OwnerProcess, SessionHelperProtocol.MaxProcessNameChars, "owner_process", true);
+}
+
+// The outcome of a screenshot_clipboard_action. Cleared is true only when
+// the clipboard sequence changed and no image format remains afterwards.
+public sealed record ScreenshotClipboardCleared(uint Sequence, bool Cleared, string? FailureReason) : HelperMessage
+{
+    public const string TypeName = "screenshot_clipboard_cleared";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        Cleared && FailureReason is not null ? "a cleared result has no failure reason"
+        : !Cleared && (FailureReason is null || !ScreenshotFailureReasons.All.Contains(FailureReason)) ? "unknown failure reason"
+        : null;
 }
 
 // Destination rules for sensitive pastes (see ClipboardApplications.Decide):
@@ -450,6 +528,16 @@ public sealed record ClipboardVerdict(
     public const string TypeName = "clipboard_verdict";
     [JsonIgnore] public override string Type => TypeName;
     public override string? Validate() => null;
+}
+
+// block_screenshots with clipboard_image_action=clear: remove the image at
+// exactly clipboard sequence Sequence -- and nothing else (if the clipboard
+// has changed since, the helper leaves it alone and says so).
+public sealed record ScreenshotClipboardAction(uint Sequence) : HelperMessage
+{
+    public const string TypeName = "screenshot_clipboard_action";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() => Sequence == 0 ? "sequence is required" : null;
 }
 
 public sealed record HelperShutdown() : HelperMessage

@@ -33,6 +33,7 @@ public class PolicyWorker : BackgroundService
     private readonly PhishingDetectionState _phishingDetectionState;
     private readonly ClipboardPolicyState _clipboardPolicyState;
     private readonly ScreenTextPolicyState _screenTextPolicyState;
+    private readonly ScreenshotPolicyState? _screenshotPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -48,8 +49,10 @@ public class PolicyWorker : BackgroundService
         PhishingDetectionState phishingDetectionState,
         ClipboardPolicyState clipboardPolicyState,
         ScreenTextPolicyState screenTextPolicyState,
-        IOptionsMonitor<AgentOptions> options)
+        IOptionsMonitor<AgentOptions> options,
+        ScreenshotPolicyState? screenshotPolicyState = null)
     {
+        _screenshotPolicyState = screenshotPolicyState;
         _logger = logger;
         _api = api;
         _configStore = configStore;
@@ -376,6 +379,19 @@ public class PolicyWorker : BackgroundService
         _screenTextPolicyState.Enabled = detectScreenText;
         _logger.LogInformation("[POLICY] detect_screen_text = {Enabled}.", detectScreenText);
 
+        // Screenshot security: in-memory switch read by the session helper
+        // supervisor, the detection service and the application monitor.
+        // Enforcement (shortcut suppression, clipboard clearing) only under
+        // block_screenshots and only where its config asks for it.
+        var screenshots = ScreenshotPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        _screenshotPolicyState?.Apply(screenshots);
+        var ss = screenshots.Settings;
+        _logger.LogInformation(
+            "[POLICY] monitor_screenshots = {Monitor}, block_screenshots = {Block} (mode {Mode}; {Detect} shortcut(s) detected, {Suppressed} suppressed; " +
+            "applications {Apps}; clipboard images {Images} -> {ImageAction}; sensitive screen {Sensitive}; {Excluded} excluded user(s)).",
+            screenshots.MonitorPolicy, screenshots.BlockPolicy, screenshots.EnforcementMode, ss.DetectShortcuts.Count, ss.BlockShortcuts.Count,
+            ss.MonitorApplications, ss.ClipboardImageDetection, ss.ClipboardImageAction, ss.SensitiveScreenDetection, ss.ExcludedUsers.Count);
+
         foreach (var item in policy.Policies)
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
@@ -387,7 +403,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != ClipboardPolicySnapshot.BlockSensitiveClipboardType
                 && item.Type != ScreenTextPolicyState.DetectScreenTextType
                 && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads
-                && item.Type != NetworkPolicyTypes.MonitorNetwork)
+                && item.Type != NetworkPolicyTypes.MonitorNetwork
+                && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",
