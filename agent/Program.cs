@@ -179,6 +179,9 @@ builder.Services.AddSingleton<INetworkConnectionSource, WindowsConnectionTable>(
 builder.Services.AddSingleton<INetworkEtwSource, WindowsNetworkEtwSource>();
 builder.Services.AddSingleton<IProcessInfoResolver, WindowsProcessInfoResolver>();
 builder.Services.AddSingleton<INetworkThreatLookup>(sp => new PhishingFeedNetworkLookup(sp.GetRequiredService<PhishingThreatFeeds>()));
+// Per-connection TCP byte / segment counters (TCP extended statistics; need
+// LocalSystem). No packet capture.
+builder.Services.AddSingleton<ITcpFlowCounterSource, WindowsTcpEStats>();
 builder.Services.AddHostedService<NetworkMonitor>();
 builder.Services.AddHostedService<PhishingUrlDetector>();
 builder.Services.AddHostedService<UpdateWorker>();

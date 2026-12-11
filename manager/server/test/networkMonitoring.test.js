@@ -132,7 +132,9 @@ describe('network event validation (API)', () => {
     const cases = [
       [strip(udp({ remote_ip: '8.8.8.8', remote_port: 53 })), /UDP table has no connected peer/],
       [conn({ payload: 'GET / HTTP/1.1' }), /not an accepted field/],
-      [conn({ bytes_sent: 100 }), /not an accepted field/],
+      // Byte counts exist only in schema 2 (0057), only when measured; never on a v1 event.
+      [conn({ bytes_sent: 100 }), /needs schema_version 2/],
+      [conn({ http_url: 'https://x.example/a?b=c' }), /not an accepted field/],
       [conn({ command_line: 'x' }), /not an accepted field/],
       [flagged({ policy_decision: 'block' }), /never blocks/],
       [conn({ alert: true }), /needs at least one detection/],
@@ -153,7 +155,7 @@ describe('network event validation (API)', () => {
       [dns({ dns_response_addresses: ['not-an-ip'] }), /up to 16 IP addresses/],
       [conn({ dns_query_name: 'x.example' }), /only applies to a dns_query/],
       [conn({ process_name: 'a\u0007b' }), /printable text/],
-      [conn({ schema_version: 2 }), /schema_version/],
+      [conn({ schema_version: 3 }), /schema_version must be 1 or 2/],
     ];
     for (const [e, re] of cases) {
       assert.match(validateNetworkEventItem(e, 0) || '', re, JSON.stringify(e).slice(0, 120));
@@ -203,7 +205,8 @@ describe('agent <-> server contract', () => {
     for (const key of fields(cfg)) {
       assert.doesNotMatch(validateNetworkConfig({ [key]: null }).error || '', /not a recognized/, key);
     }
-    const migration = fs.readFileSync(path.join(root, 'manager/supabase/migrations/0043_network_monitoring.sql'), 'utf8');
+    // The rule list was restated (with the volume rules) by 0057: the latest definition must name every rule.
+    const migration = fs.readFileSync(path.join(root, 'manager/supabase/migrations/0057_network_intelligence.sql'), 'utf8');
     for (const r of NET_RULES) assert.match(migration, new RegExp(`'${r}'`));
   });
 });

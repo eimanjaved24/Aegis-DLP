@@ -296,7 +296,10 @@ public interface IProcessInfoResolver
     ProcessInfo Resolve(int pid);
 }
 
-public sealed record ProcessInfo(int Pid, string Status, string? Name, string? Path, DateTime? StartTimeUtc);
+// User: the process token's account (DOMAIN\user); UserStatus: resolved |
+// access_denied | unknown | not_available. Never guessed from the console user.
+public sealed record ProcessInfo(int Pid, string Status, string? Name, string? Path, DateTime? StartTimeUtc,
+    string? User = null, string UserStatus = "not_available");
 
 [SupportedOSPlatform("windows")]
 public sealed class WindowsProcessInfoResolver : IProcessInfoResolver
@@ -311,7 +314,7 @@ public sealed class WindowsProcessInfoResolver : IProcessInfoResolver
         // PID 0 in a connection table means "no owner" (a TIME_WAIT socket
         // whose process already let go), not the Idle process.
         if (pid == 0) return new ProcessInfo(0, "unknown", null, null, null);
-        if (pid == 4) return new ProcessInfo(4, "system", "System", null, null);
+        if (pid == 4) return new ProcessInfo(4, "system", "System", null, null, @"NT AUTHORITY\SYSTEM", "resolved");
 
         var start = StartTime(pid, out var access);
         lock (_lock)
@@ -329,9 +332,10 @@ public sealed class WindowsProcessInfoResolver : IProcessInfoResolver
         else
         {
             var path = ImagePath(pid);
+            var (user, userStatus) = Owner(pid);
             info = path is null
-                ? new ProcessInfo(pid, "access_denied", null, null, start)
-                : new ProcessInfo(pid, "resolved", System.IO.Path.GetFileName(path), path, start);
+                ? new ProcessInfo(pid, "access_denied", null, null, start, user, userStatus)
+                : new ProcessInfo(pid, "resolved", System.IO.Path.GetFileName(path), path, start, user, userStatus);
         }
         lock (_lock)
         {
@@ -377,6 +381,73 @@ public sealed class WindowsProcessInfoResolver : IProcessInfoResolver
             CloseHandle(h);
         }
     }
+
+    // The account in the process token. SID -> name translations are cached
+    // (a domain SID lookup can reach a domain controller), bounded.
+    private readonly Dictionary<string, string?> _accounts = new(StringComparer.Ordinal);
+
+    private (string? User, string Status) Owner(int pid)
+    {
+        var h = OpenProcess(0x1000, false, (uint)pid);
+        if (h == IntPtr.Zero) return (null, "access_denied");
+        try
+        {
+            if (!OpenProcessToken(h, 0x0008 /* TOKEN_QUERY */, out var token)) return (null, "access_denied");
+            try
+            {
+                GetTokenInformation(token, 1 /* TokenUser */, IntPtr.Zero, 0, out var needed);
+                if (needed <= 0 || needed > 4096) return (null, "unknown");
+                var buffer = Marshal.AllocHGlobal(needed);
+                try
+                {
+                    if (!GetTokenInformation(token, 1, buffer, needed, out _)) return (null, "unknown");
+                    var sid = new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(buffer));
+                    var key = sid.Value;
+                    string? name;
+                    lock (_lock)
+                    {
+                        if (_accounts.TryGetValue(key, out name)) return name is null ? (null, "unknown") : (name, "resolved");
+                    }
+                    try
+                    {
+                        name = ((System.Security.Principal.NTAccount)sid.Translate(typeof(System.Security.Principal.NTAccount))).Value;
+                    }
+                    catch (Exception)
+                    {
+                        name = null; // not mappable (deleted account, offline domain)
+                    }
+                    lock (_lock)
+                    {
+                        if (_accounts.Count >= 1024) _accounts.Clear();
+                        _accounts[key] = name;
+                    }
+                    return name is null ? (null, "unknown") : (name, "resolved");
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            finally
+            {
+                CloseHandle(token);
+            }
+        }
+        catch (Exception)
+        {
+            return (null, "unknown");
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returned);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);

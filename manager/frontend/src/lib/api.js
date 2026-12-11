@@ -431,6 +431,15 @@ export function fetchNetworkSummary() {
   return request('/api/network-summary');
 }
 
+// Network behaviour analytics (migration 0057; admin / auditor / super_admin).
+export function fetchNetworkAnomalies(filters = {}) {
+  return usbQuery('/api/network-anomalies', filters);
+}
+
+export function fetchNetworkBaselines(filters = {}) {
+  return usbQuery('/api/network-baselines', filters);
+}
+
 // Bluetooth device inventory and events (migration 0040).
 export function fetchBluetoothDevices(filters = {}) {
   return usbQuery('/api/bluetooth-devices', filters);

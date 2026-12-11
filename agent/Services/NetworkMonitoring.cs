@@ -12,9 +12,10 @@ namespace EndpointDlp.Agent.Services;
 // (ETW); the lifecycle in NetworkMonitor.cs.
 //
 // Metadata only: who connected where, when, over which protocol, from which
-// process, and which names were resolved. No packets, no payloads, no byte
-// counts, no HTTP / TLS contents. Monitoring and alerting only: nothing here
-// blocks traffic or changes the firewall.
+// process (and its Windows account), which names were resolved, and -- for
+// TCP, where Windows allows it -- how many bytes moved (NetworkFlowStats.cs).
+// No packets, no payloads, no URLs, no HTTP / TLS contents. Monitoring and
+// alerting only: nothing here blocks traffic or changes the firewall.
 
 public static class NetworkPolicyTypes
 {
@@ -26,13 +27,15 @@ public static class NetworkEventTypes
     public const string ConnectionObserved = "connection_observed";
     public const string ConnectionStateChanged = "connection_state_changed";
     public const string ConnectionClosed = "connection_closed";
+    // Periodic traffic-volume report of an open TCP connection.
+    public const string ConnectionFlow = "connection_flow";
     public const string UdpEndpointObserved = "udp_endpoint_observed";
     public const string UdpEndpointClosed = "udp_endpoint_closed";
     public const string DnsQuery = "dns_query";
 
     public static readonly IReadOnlyList<string> All = new[]
     {
-        ConnectionObserved, ConnectionStateChanged, ConnectionClosed, UdpEndpointObserved, UdpEndpointClosed, DnsQuery,
+        ConnectionObserved, ConnectionStateChanged, ConnectionClosed, ConnectionFlow, UdpEndpointObserved, UdpEndpointClosed, DnsQuery,
     };
 }
 
@@ -41,6 +44,7 @@ public static class NetworkSourceTypes
     public const string ConnectionTable = "connection_table";
     public const string EtwKernelNetwork = "etw_kernel_network";
     public const string EtwDnsClient = "etw_dns_client";
+    public const string TcpEstats = "tcp_estats";
 }
 
 public static class NetworkRules
@@ -52,8 +56,18 @@ public static class NetworkRules
     public const string SensitiveProcess = "NET-SENSITIVE-PROCESS";
     public const string HighRate = "NET-HIGH-RATE";
     public const string RepeatedFailure = "NET-REPEATED-FAILURE";
+    // Traffic volume (need flow statistics).
+    public const string LargeUpload = "NET-LARGE-UPLOAD";
+    public const string SensitiveUpload = "NET-SENSITIVE-UPLOAD";
+    public const string ProcessVolume = "NET-PROCESS-VOLUME";
+    public const string RepeatedHighVolume = "NET-REPEATED-HIGH-VOLUME";
+    public const string LargeDownload = "NET-LARGE-DOWNLOAD";
 
-    public static readonly IReadOnlyList<string> All = new[] { BlockedIp, BlockedDomain, ThreatIntel, SuspiciousPort, SensitiveProcess, HighRate, RepeatedFailure };
+    public static readonly IReadOnlyList<string> All = new[]
+    {
+        BlockedIp, BlockedDomain, ThreatIntel, SuspiciousPort, SensitiveProcess, HighRate, RepeatedFailure,
+        LargeUpload, SensitiveUpload, ProcessVolume, RepeatedHighVolume, LargeDownload,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -81,8 +95,18 @@ public sealed record NetworkSettings(
     int FailedAttemptsThreshold,
     int EventRateLimitPerMinute,
     int AlertMinRisk,
-    int RetentionDays)
+    int RetentionDays,
+    bool FlowStatistics = true,
+    int FlowReportIntervalSeconds = 300,
+    int FlowMaxConnections = 512,
+    long LargeUploadBytes = 100L * NetworkSettings.Mb,
+    long SensitiveUploadBytes = 10L * NetworkSettings.Mb,
+    long LargeDownloadBytes = 1024L * NetworkSettings.Mb,
+    long ProcessUploadBytesPerHour = 500L * NetworkSettings.Mb,
+    int RepeatedHighVolumeCount = 3)
 {
+    public const long Mb = 1024L * 1024L;
+
     public static readonly IReadOnlyList<int> DefaultSuspiciousPorts = new[] { 23, 1337, 4444, 5555, 6667, 31337 };
     public static readonly NetworkSettings Default = From(null);
 
@@ -116,7 +140,15 @@ public sealed record NetworkSettings(
             FailedAttemptsThreshold: Range(c?.FailedAttemptsThreshold, 2, 1000, 5),
             EventRateLimitPerMinute: Range(c?.EventRateLimitPerMinute, 60, 100_000, 600),
             AlertMinRisk: Range(c?.AlertMinRisk, 0, 100, 50),
-            RetentionDays: Range(c?.RetentionDays, 1, 365, 30));
+            RetentionDays: Range(c?.RetentionDays, 1, 365, 30),
+            FlowStatistics: c?.FlowStatistics ?? true,
+            FlowReportIntervalSeconds: Range(c?.FlowReportIntervalSeconds, 60, 3600, 300),
+            FlowMaxConnections: Range(c?.FlowMaxConnections, 16, 4096, 512),
+            LargeUploadBytes: Range(c?.LargeUploadMb, 1, 102_400, 100) * Mb,
+            SensitiveUploadBytes: Range(c?.SensitiveUploadMb, 1, 102_400, 10) * Mb,
+            LargeDownloadBytes: Range(c?.LargeDownloadMb, 1, 1_048_576, 1024) * Mb,
+            ProcessUploadBytesPerHour: Range(c?.ProcessUploadMbPerHour, 1, 1_048_576, 500) * Mb,
+            RepeatedHighVolumeCount: Range(c?.RepeatedHighVolumeCount, 2, 100, 3));
     }
 }
 
@@ -155,7 +187,19 @@ public sealed class TrackedConnection
     public bool ReachedEstablished { get; set; }
     public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
     public string? RemoteDomain { get; set; }
+    // How RemoteDomain was attributed (null when no DNS answer covered the address).
+    public DomainAttribution? Domain { get; set; }
+    // Present in the first snapshot after monitoring started.
+    public bool Baseline { get; init; }
+    public FlowState Flow { get; } = new();
 }
+
+// Evidence for a connection's domain: a DNS answer this agent saw returned
+// the remote address. Basis: dns_same_process (the connecting process made
+// the lookup) | dns_other_process. Confidence: high (one candidate, same
+// process, <= 120 s old) | medium (one candidate) | low (several names map to
+// this address -- shared hosting / CDN: never proof of one site).
+public sealed record DomainAttribution(string Domain, string Basis, string Confidence, int Candidates, DateTime ObservedAt);
 
 public sealed record TrackerChange(
     string EventType,
@@ -165,7 +209,8 @@ public sealed record TrackerChange(
     string? ClosedBasis = null,
     bool Baseline = false,
     EtwNetworkRecord? Dns = null,
-    ProcessInfo? DnsProcess = null);
+    ProcessInfo? DnsProcess = null,
+    NetworkFlowReport? Flow = null);
 
 public sealed class NetworkTracker
 {
@@ -180,7 +225,11 @@ public sealed class NetworkTracker
 
     private readonly Dictionary<string, TrackedConnection> _active = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _recentlyClosed = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Domain, DateTime At)> _ipToDomain = new(StringComparer.Ordinal);
+    // Address -> the names (at most MaxDomainsPerIp, newest first) whose DNS
+    // answers returned it, when, and which process asked.
+    private readonly Dictionary<string, List<(string Domain, DateTime At, int Pid)>> _ipToDomain = new(StringComparer.Ordinal);
+    private const int MaxDomainsPerIp = 4;
+    private static readonly TimeSpan HighConfidenceAge = TimeSpan.FromSeconds(120);
     private readonly Dictionary<string, DateTime> _recentDns = new(StringComparer.Ordinal);
     private readonly IProcessInfoResolver _processes;
     private bool _baselineDone;
@@ -191,6 +240,7 @@ public sealed class NetworkTracker
     public int Count => _active.Count;
     public int TcpCount => _active.Values.Count(c => c.Protocol == "tcp");
     public int UdpCount => _active.Values.Count(c => c.Protocol == "udp");
+    public IEnumerable<TrackedConnection> Active => _active.Values;
     public long Overflowed { get; private set; }
     public string EtwPortOrder => _portOrderVotes switch { > 0 => "host", < 0 => "network (swapped)", _ => "not calibrated" };
 
@@ -275,7 +325,11 @@ public sealed class NetworkTracker
             foreach (var ip in r.Addresses ?? Array.Empty<IPAddress>())
             {
                 if (_ipToDomain.Count >= MaxTracked) _ipToDomain.Clear();
-                _ipToDomain[NetworkAddresses.Format(ip)] = (name, now);
+                var ipKey = NetworkAddresses.Format(ip);
+                if (!_ipToDomain.TryGetValue(ipKey, out var list)) _ipToDomain[ipKey] = list = new();
+                list.RemoveAll(x => x.Domain == name);
+                list.Insert(0, (name, now, r.ProcessId));
+                if (list.Count > MaxDomainsPerIp) list.RemoveRange(MaxDomainsPerIp, list.Count - MaxDomainsPerIp);
             }
             var dnsKey = $"{r.ProcessId}|{name}|{r.QueryType}";
             if (_recentDns.TryGetValue(dnsKey, out var last) && now - last < DnsRepeatWindow) return changes; // repeated lookup
@@ -332,8 +386,19 @@ public sealed class NetworkTracker
         return changes;
     }
 
-    public string? DomainFor(IPAddress? ip) =>
-        ip is not null && _ipToDomain.TryGetValue(NetworkAddresses.Format(ip), out var d) ? d.Domain : null;
+    public string? DomainFor(IPAddress? ip) => AttributionFor(ip, null, DateTime.MaxValue)?.Domain;
+
+    // The most recent name for this address, with its evidence. Entries
+    // older than the map's TTL are expired by Expire(), so a stale answer is
+    // never reused indefinitely.
+    public DomainAttribution? AttributionFor(IPAddress? ip, int? pid, DateTime now)
+    {
+        if (ip is null || !_ipToDomain.TryGetValue(NetworkAddresses.Format(ip), out var list) || list.Count == 0) return null;
+        var (domain, at, byPid) = list[0];
+        var sameProcess = pid is not null && byPid == pid;
+        var confidence = list.Count > 1 ? "low" : sameProcess && now - at <= HighConfidenceAge ? "high" : "medium";
+        return new DomainAttribution(domain, sameProcess ? "dns_same_process" : "dns_other_process", confidence, list.Count, at);
+    }
 
     // Kernel-Network ports are network byte order on the wire; whether the
     // ETW library already converted them is decided from live data: a
@@ -391,8 +456,10 @@ public sealed class NetworkTracker
             LastSeen = at,
             Observations = 1,
             ReachedEstablished = e.TcpState == "established",
-            RemoteDomain = DomainFor(e.RemoteAddress),
+            Baseline = baseline,
         };
+        c.Domain = AttributionFor(e.RemoteAddress, e.ProcessId, at);
+        c.RemoteDomain = c.Domain?.Domain;
         c.Sources.Add(source);
         _active[key] = c;
         _recentlyClosed.Remove(key);
@@ -412,7 +479,11 @@ public sealed class NetworkTracker
     private void Expire(DateTime now)
     {
         foreach (var k in _recentlyClosed.Where(kv => now - kv.Value > RecentlyClosedTtl).Select(kv => kv.Key).ToList()) _recentlyClosed.Remove(k);
-        foreach (var k in _ipToDomain.Where(kv => now - kv.Value.At > DnsMapTtl).Select(kv => kv.Key).ToList()) _ipToDomain.Remove(k);
+        foreach (var (k, list) in _ipToDomain.ToList())
+        {
+            list.RemoveAll(x => now - x.At > DnsMapTtl);
+            if (list.Count == 0) _ipToDomain.Remove(k);
+        }
         foreach (var k in _recentDns.Where(kv => now - kv.Value > DnsRepeatWindow).Select(kv => kv.Key).ToList()) _recentDns.Remove(k);
     }
 
@@ -465,12 +536,17 @@ public sealed class NetworkAnalyzer
     public static readonly TimeSpan AlertCooldown = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan RateWindow = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan VolumeWindow = TimeSpan.FromMinutes(60);
     private const int MaxState = 10_000;
 
     private readonly INetworkThreatLookup? _threats;
     private readonly Dictionary<string, Queue<DateTime>> _newByProcess = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<DateTime>> _failures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _alerted = new(StringComparer.Ordinal);
+    // Per process: (time, bytes sent to public addresses) over the last hour.
+    private readonly Dictionary<string, Queue<(DateTime At, long Bytes)>> _sentByProcess = new(StringComparer.Ordinal);
+    // Per process + destination: times a connection crossed the large-upload size.
+    private readonly Dictionary<string, Queue<DateTime>> _largeByTarget = new(StringComparer.Ordinal);
 
     public NetworkAnalyzer(INetworkThreatLookup? threats) => _threats = threats;
 
@@ -573,6 +649,56 @@ public sealed class NetworkAnalyzer
             }
         }
 
+        // Traffic volume. Only measured counters count (never an estimate);
+        // uploads only to public addresses; each size rule fires when a
+        // connection CROSSES its threshold, so one connection fires once.
+        if (change.Flow is { Status: FlowStatuses.Measured, Cumulative: { } cum } flow && c is not null && c.Protocol == "tcp" && remotePublic && !allowed)
+        {
+            var who = processName ?? $"pid {c.Process.Pid}";
+            var target = c.RemoteDomain ?? remoteText;
+            bool Crossed(long total, long delta, long threshold) => total >= threshold && total - delta < threshold;
+            var outbound = c.Direction is "outbound" or "unknown";
+            if (outbound && Crossed(cum.BytesOut, flow.DeltaSent ?? 0, s.LargeUploadBytes))
+            {
+                detections.Add((new NetworkDetection(NetworkRules.LargeUpload, "medium", "one connection sent a large amount of data to a public address",
+                        $"{who} -> {target}:{c.RemotePort}: {Size(cum.BytesOut)} sent (threshold {Size(s.LargeUploadBytes)}; counted since {flow.CountedSince:O})"),
+                    25, "volume:large_upload", "large upload on one connection", $"{NetworkRules.LargeUpload}|{c.ConnectionKey}"));
+                var q = Window(_largeByTarget, $"{processKey}|{target}", now, VolumeWindow);
+                q.Enqueue(now);
+                if (q.Count >= s.RepeatedHighVolumeCount)
+                {
+                    detections.Add((new NetworkDetection(NetworkRules.RepeatedHighVolume, "medium", "repeated large uploads from one process to one destination",
+                            $"{who} -> {target}: {q.Count} connections over {Size(s.LargeUploadBytes)} in 60 min (threshold {s.RepeatedHighVolumeCount})"),
+                        20, "volume:repeated_high", "repeated large uploads to one destination", $"{NetworkRules.RepeatedHighVolume}|{processKey}|{target}"));
+                }
+            }
+            if (outbound && processName is not null && s.SensitiveProcesses.Contains(processName) && Crossed(cum.BytesOut, flow.DeltaSent ?? 0, s.SensitiveUploadBytes))
+            {
+                detections.Add((new NetworkDetection(NetworkRules.SensitiveUpload, "high", "a process the policy marks as sensitive sent a large amount of data to a public address",
+                        $"{who} -> {target}:{c.RemotePort}: {Size(cum.BytesOut)} sent (threshold {Size(s.SensitiveUploadBytes)})"),
+                    40, "volume:sensitive_upload", "sensitive process uploaded a large amount", $"{NetworkRules.SensitiveUpload}|{c.ConnectionKey}"));
+            }
+            if (outbound && flow.DeltaSent is > 0)
+            {
+                var q = VolumeQueue(processKey, now);
+                q.Enqueue((now, flow.DeltaSent.Value));
+                var hour = q.Sum(x => x.Bytes);
+                if (hour >= s.ProcessUploadBytesPerHour)
+                {
+                    detections.Add((new NetworkDetection(NetworkRules.ProcessVolume, "medium", "one process sent a large amount of data to public addresses within an hour",
+                            $"{who}: {Size(hour)} sent in 60 min (threshold {Size(s.ProcessUploadBytesPerHour)})"),
+                        25, "volume:process_hourly", "high hourly upload volume", $"{NetworkRules.ProcessVolume}|{processKey}"));
+                }
+            }
+            if (Crossed(cum.BytesIn, flow.DeltaReceived ?? 0, s.LargeDownloadBytes))
+            {
+                // Informational: a large download is not a threat by itself.
+                detections.Add((new NetworkDetection(NetworkRules.LargeDownload, "low", "one connection received a large amount of data (informational)",
+                        $"{who} <- {target}:{c.RemotePort}: {Size(cum.BytesIn)} received (threshold {Size(s.LargeDownloadBytes)})"),
+                    5, "volume:large_download", "large download (informational)", $"{NetworkRules.LargeDownload}|{c.ConnectionKey}"));
+            }
+        }
+
         var factors = detections.Select(d => new NetworkRiskFactor(d.Code, d.Points, d.Description)).ToList();
         if (detections.Count >= 2) factors.Add(new NetworkRiskFactor("correlation:multiple", 10, "several independent indicators"));
         var sum = factors.Sum(f => f.Points);
@@ -592,6 +718,20 @@ public sealed class NetworkAnalyzer
         }
         var alert = fresh && (score >= s.AlertMinRisk || detections.Any(d => d.D.Severity == "high"));
         return new Result(detections.Select(d => d.D).ToList(), score, Band(score), factors, alert);
+    }
+
+    internal static string Size(long bytes) =>
+        bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.##} GiB" : bytes >= 1L << 20 ? $"{bytes / (double)(1L << 20):0.##} MiB" : $"{bytes} bytes";
+
+    private Queue<(DateTime At, long Bytes)> VolumeQueue(string key, DateTime now)
+    {
+        if (!_sentByProcess.TryGetValue(key, out var q))
+        {
+            if (_sentByProcess.Count >= MaxState) _sentByProcess.Clear();
+            _sentByProcess[key] = q = new Queue<(DateTime, long)>();
+        }
+        while (q.Count > 0 && now - q.Peek().At > VolumeWindow) q.Dequeue();
+        return q;
     }
 
     public static string Band(int score) => score >= 75 ? "critical" : score >= 50 ? "high" : score >= 25 ? "medium" : "low";
@@ -615,8 +755,39 @@ public sealed class NetworkAnalyzer
 // Events
 // ---------------------------------------------------------------------------
 
+// Application protocol from the port number -- the only evidence available
+// without reading payloads, so every result is "port_inferred" and never
+// "observed". Confidence is low, or medium when a standard web port is
+// corroborated by a DNS-attributed name. A port with no well-known meaning
+// is "unknown" (a service on a non-standard port is NOT guessed); the
+// transport (tcp / udp) and address family stay in their own fields.
+public static class NetworkProtocolClassifier
+{
+    private static readonly Dictionary<int, string> Tcp = new()
+    {
+        [80] = "http", [8080] = "http", [443] = "https", [8443] = "https", [53] = "dns", [22] = "ssh",
+        [25] = "smtp", [465] = "smtp", [587] = "smtp", [20] = "ftp", [21] = "ftp", [3389] = "rdp", [445] = "smb", [139] = "smb",
+    };
+    private static readonly Dictionary<int, string> Udp = new() { [53] = "dns", [443] = "quic", [3389] = "rdp" };
+
+    public sealed record Result(string Protocol, string Basis, string Confidence, string TlsStatus);
+
+    public static Result Classify(TrackedConnection c)
+    {
+        // The service port: the remote one for outbound, the local one otherwise.
+        int? port = c.Direction is "inbound" or "listen" || c.Remote is null ? c.LocalPort : c.RemotePort;
+        var map = c.Protocol == "udp" ? Udp : Tcp;
+        if (port is not { } p || !map.TryGetValue(p, out var proto)) return new Result("unknown", "none", "none", "not_applicable");
+        var corroborated = proto is "https" or "http" && c.Domain is { Confidence: "high" or "medium" };
+        var tls = proto is "https" or "quic" ? "not_collected" : "not_applicable";
+        return new Result(proto, "port_inferred", corroborated ? "medium" : "low", tls);
+    }
+}
+
 public static class NetworkEventBuilder
 {
+    public const int SchemaVersion = 2;
+
     public static NetworkEventItem Build(TrackerChange change, NetworkAnalyzer.Result r, NetworkPolicySnapshot policy, DateTime now)
     {
         var c = change.Connection;
@@ -627,6 +798,9 @@ public static class NetworkEventBuilder
         var common = new NetworkEventItem
         {
             EventId = Guid.NewGuid().ToString(),
+            SchemaVersion = SchemaVersion,
+            ProcessUser = p is null ? null : Safe(p.User, 256),
+            ProcessUserStatus = p is null ? "not_available" : p.User is null && p.UserStatus == "resolved" ? "unknown" : p.UserStatus,
             EventType = change.EventType,
             SourceType = change.SourceType,
             ObservedAt = (change.Dns?.TimestampUtc ?? (change.ClosedBasis is not null ? c!.LastSeen : now)).ToString("O"),
@@ -655,6 +829,8 @@ public static class NetworkEventBuilder
                 DnsResponseAddresses = d.Addresses?.Select(NetworkAddresses.Format).Take(16).ToList(),
             };
         }
+        var proto = NetworkProtocolClassifier.Classify(c!);
+        var flow = change.Flow ?? NetworkFlowSampler.ReportFor(c!, change.ClosedBasis is not null);
         return common with
         {
             ConnectionKey = c!.ConnectionKey,
@@ -677,6 +853,27 @@ public static class NetworkEventBuilder
             LastSeenAt = (c.LastSeen < c.FirstSeen ? c.FirstSeen : c.LastSeen).ToString("O"),
             ObservationCount = c.Observations,
             Sources = c.Sources.OrderBy(x => x, StringComparer.Ordinal).ToList(),
+            RemoteDomainBasis = c.RemoteDomain is null ? null : c.Domain?.Basis,
+            RemoteDomainConfidence = c.RemoteDomain is null ? null : c.Domain?.Confidence,
+            RemoteDomainCandidates = c.RemoteDomain is null ? null : c.Domain?.Candidates,
+            RemoteDomainObservedAt = c.RemoteDomain is null ? null : c.Domain?.ObservedAt.ToString("O"),
+            AppProtocol = proto.Protocol,
+            AppProtocolBasis = proto.Basis,
+            AppProtocolConfidence = proto.Confidence,
+            TlsStatus = proto.TlsStatus,
+            EstablishedSeen = change.EventType == NetworkEventTypes.ConnectionClosed ? c.ReachedEstablished : null,
+            FlowStatus = flow.Status,
+            FlowSource = flow.Source,
+            FlowCountedSince = flow.CountedSince?.ToString("O"),
+            FlowCoverage = flow.Coverage,
+            FlowBasis = flow.Status == FlowStatuses.Measured ? flow.Basis : null,
+            BytesSent = flow.Cumulative?.BytesOut,
+            BytesReceived = flow.Cumulative?.BytesIn,
+            SegmentsSent = flow.Cumulative?.SegmentsOut,
+            SegmentsReceived = flow.Cumulative?.SegmentsIn,
+            BytesSentDelta = flow.Cumulative is null ? null : flow.DeltaSent,
+            BytesReceivedDelta = flow.Cumulative is null ? null : flow.DeltaReceived,
+            FlowResets = flow.Cumulative is null ? null : flow.Resets,
         };
     }
 

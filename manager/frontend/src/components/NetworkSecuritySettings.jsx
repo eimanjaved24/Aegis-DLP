@@ -93,8 +93,9 @@ export default function NetworkSecuritySettings({ state, onChange }) {
       <div className="space-y-1 text-xs text-slate-600">
         <p className="text-sm font-medium text-slate-700">Network monitoring</p>
         <p>
-          Records which process connected to which address and port (TCP and UDP), connection state changes and DNS lookups, and raises
-          explainable alerts. Metadata only: no packets, payloads, byte counts, URLs or HTTPS contents are collected.
+          Records which process (and Windows account) connected to which address and port (TCP and UDP), connection state changes, DNS
+          lookups and -- for TCP -- how many bytes each connection moved, and raises explainable alerts. Metadata only: no packets,
+          payloads, URLs or HTTPS contents are collected; the application protocol is inferred from the port, never read from traffic.
         </p>
         <p className="text-amber-700" data-testid="network-alert-only">
           Monitoring and alerting only -- this policy never blocks a connection or changes the firewall.
@@ -116,6 +117,8 @@ export default function NetworkSecuritySettings({ state, onChange }) {
           <Check checked={state.dnsMonitoring} onChange={(v) => set({ dnsMonitoring: v })} label="DNS lookups (ETW)"
             hint="Windows resolver only; not DNS-over-HTTPS inside a browser." />
           <Check checked={state.threatIntel} onChange={(v) => set({ threatIntel: v })} label="Threat-intelligence matching" />
+          <Check checked={state.flowStatistics} onChange={(v) => set({ flowStatistics: v })} label="Traffic volume (TCP byte counts)"
+            hint="Windows TCP statistics per connection, counted from when the agent first sees it. UDP has no counters." />
         </div>
         <div className="space-y-1">
           <p className="text-xs font-medium text-slate-700">Privacy</p>
@@ -167,6 +170,28 @@ export default function NetworkSecuritySettings({ state, onChange }) {
           hint="0-100 heuristic, not a probability of compromise." />
         <Num id="net-retention" label="Keep events (days)" value={state.retentionDays} onChange={(v) => set({ retentionDays: v })} min={1} max={365} />
       </div>
+
+      {state.flowStatistics && (
+        <div className="space-y-2 border-t border-slate-200 pt-3" data-testid="network-volume-settings">
+          <p className="text-sm font-medium text-slate-700">Traffic volume rules (public destinations only)</p>
+          <div className="flex flex-wrap gap-4">
+            <Num id="net-large-upload" label="Large upload, one connection (MB)" value={state.largeUploadMb} onChange={(v) => set({ largeUploadMb: v })}
+              min={1} max={102400} />
+            <Num id="net-sensitive-upload" label="Sensitive process upload (MB)" value={state.sensitiveUploadMb}
+              onChange={(v) => set({ sensitiveUploadMb: v })} min={1} max={102400} hint="Processes in the sensitive list; high severity." />
+            <Num id="net-process-volume" label="Upload per process per hour (MB)" value={state.processUploadMbPerHour}
+              onChange={(v) => set({ processUploadMbPerHour: v })} min={1} max={1048576} />
+            <Num id="net-repeated-volume" label="Large uploads to one destination in 1 h" value={state.repeatedHighVolumeCount}
+              onChange={(v) => set({ repeatedHighVolumeCount: v })} min={2} max={100} />
+            <Num id="net-large-download" label="Large download (MB)" value={state.largeDownloadMb} onChange={(v) => set({ largeDownloadMb: v })}
+              min={1} max={1048576} hint="Informational only; never alerts by itself." />
+            <Num id="net-flow-interval" label="Volume report every (seconds)" value={state.flowReportIntervalSeconds}
+              onChange={(v) => set({ flowReportIntervalSeconds: v })} min={60} max={3600} />
+            <Num id="net-flow-max" label="Connections measured at once" value={state.flowMaxConnections}
+              onChange={(v) => set({ flowMaxConnections: v })} min={16} max={4096} hint="Above this, new connections are reported as not collected." />
+          </div>
+        </div>
+      )}
 
       {(conflicts.length > 0 || notices.length > 0) && (
         <div className="space-y-1 border-t border-slate-200 pt-3 text-xs" data-testid="network-policy-summary">

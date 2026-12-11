@@ -3,9 +3,10 @@
 // network events and telemetry health reports.
 //
 // Metadata only: an event describes a connection (addresses, ports, state,
-// process) or a DNS lookup (name, type, status, answer addresses). Payloads,
-// byte counts, URLs, HTTP / TLS contents and command lines are not accepted --
-// an unknown field is refused. Monitoring and alerting only: there is no
+// process and its Windows account, port-inferred protocol, DNS-attributed name
+// with its evidence, and -- schema 2, migration 0057 -- TCP byte / segment
+// counters measured by Windows) or a DNS lookup. Payloads, URLs, HTTP / TLS
+// contents and command lines are not accepted -- an unknown field is refused. Monitoring and alerting only: there is no
 // "block" decision. Every event check mirrors a table constraint, so a forged
 // or inconsistent event (a UDP "peer", risk factors that don't add up, an
 // alert with no detection) is refused with a clear message.
@@ -14,9 +15,15 @@ const net = require('net');
 const { domainToASCII } = require('url');
 
 const NETWORK_POLICY_TYPE = 'monitor_network';
-const NET_EVENT_TYPES = ['connection_observed', 'connection_state_changed', 'connection_closed', 'udp_endpoint_observed', 'udp_endpoint_closed', 'dns_query'];
-const NET_SOURCE_TYPES = ['connection_table', 'etw_kernel_network', 'etw_dns_client'];
-const NET_RULES = ['NET-BLOCKED-IP', 'NET-BLOCKED-DOMAIN', 'NET-THREAT-INTEL', 'NET-SUSPICIOUS-PORT', 'NET-SENSITIVE-PROCESS', 'NET-HIGH-RATE', 'NET-REPEATED-FAILURE'];
+const NET_EVENT_TYPES = ['connection_observed', 'connection_state_changed', 'connection_closed', 'connection_flow', 'udp_endpoint_observed',
+  'udp_endpoint_closed', 'dns_query'];
+const NET_SOURCE_TYPES = ['connection_table', 'etw_kernel_network', 'etw_dns_client', 'tcp_estats'];
+const CONNECTION_SOURCES = ['connection_table', 'etw_kernel_network'];
+const NET_RULES = ['NET-BLOCKED-IP', 'NET-BLOCKED-DOMAIN', 'NET-THREAT-INTEL', 'NET-SUSPICIOUS-PORT', 'NET-SENSITIVE-PROCESS', 'NET-HIGH-RATE', 'NET-REPEATED-FAILURE',
+  'NET-LARGE-UPLOAD', 'NET-SENSITIVE-UPLOAD', 'NET-PROCESS-VOLUME', 'NET-REPEATED-HIGH-VOLUME', 'NET-LARGE-DOWNLOAD'];
+const APP_PROTOCOLS = ['http', 'https', 'dns', 'ssh', 'smtp', 'ftp', 'rdp', 'smb', 'quic', 'unknown'];
+const FLOW_STATUSES = ['measured', 'not_collected', 'access_denied', 'unavailable', 'unsupported'];
+const USER_STATUSES = ['resolved', 'access_denied', 'unknown', 'not_available'];
 const NET_SCOPES = ['loopback', 'link_local', 'private', 'public', 'unspecified', 'multicast'];
 const TCP_STATES = ['closed', 'listen', 'syn_sent', 'syn_received', 'established', 'fin_wait1', 'fin_wait2', 'close_wait', 'closing', 'last_ack',
   'time_wait', 'delete_tcb', 'unknown'];
@@ -40,6 +47,14 @@ const NETWORK_CONFIG_DEFAULTS = {
   event_rate_limit_per_minute: 600,
   alert_min_risk: 50,
   retention_days: 30,
+  flow_statistics: true,
+  flow_report_interval_seconds: 300,
+  flow_max_connections: 512,
+  large_upload_mb: 100,
+  sensitive_upload_mb: 10,
+  large_download_mb: 1024,
+  process_upload_mb_per_hour: 500,
+  repeated_high_volume_count: 3,
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -135,7 +150,8 @@ function validateNetworkConfig(raw) {
   const allowed = new Set(['poll_interval_seconds', 'protocols', 'include_loopback', 'include_listeners', 'etw_connections', 'dns_monitoring',
     'process_paths', 'blocked_ips', 'allowed_ips', 'blocked_domains', 'allowed_domains', 'suspicious_ports', 'sensitive_processes',
     'excluded_processes', 'threat_intel', 'max_new_connections_per_minute', 'failed_attempts_threshold', 'event_rate_limit_per_minute',
-    'alert_min_risk', 'retention_days']);
+    'alert_min_risk', 'retention_days', 'flow_statistics', 'flow_report_interval_seconds', 'flow_max_connections', 'large_upload_mb',
+    'sensitive_upload_mb', 'large_download_mb', 'process_upload_mb_per_hour', 'repeated_high_volume_count']);
   for (const key of Object.keys(raw)) {
     if (key === 'block' || key === 'firewall' || key === 'enforcement') {
       return { error: `network_config.${key}: network monitoring is alerting only -- it never blocks traffic or changes the firewall` };
@@ -146,6 +162,10 @@ function validateNetworkConfig(raw) {
   const ints = [
     ['poll_interval_seconds', 5, 300], ['max_new_connections_per_minute', 10, 100000], ['failed_attempts_threshold', 2, 1000],
     ['event_rate_limit_per_minute', 60, 100000], ['alert_min_risk', 0, 100], ['retention_days', 1, 365],
+    // Same ranges as the agent (NetworkSettings.From) and the table (0057).
+    ['flow_report_interval_seconds', 60, 3600], ['flow_max_connections', 16, 4096], ['large_upload_mb', 1, 102400],
+    ['sensitive_upload_mb', 1, 102400], ['large_download_mb', 1, 1048576], ['process_upload_mb_per_hour', 1, 1048576],
+    ['repeated_high_volume_count', 2, 100],
   ];
   for (const [key, min, max] of ints) {
     const v = raw[key];
@@ -153,7 +173,7 @@ function validateNetworkConfig(raw) {
     if (!Number.isInteger(v) || v < min || v > max) return { error: `network_config.${key} must be an integer between ${min} and ${max}` };
     if (v !== NETWORK_CONFIG_DEFAULTS[key]) value[key] = v;
   }
-  for (const key of ['include_loopback', 'include_listeners', 'etw_connections', 'dns_monitoring', 'process_paths', 'threat_intel']) {
+  for (const key of ['include_loopback', 'include_listeners', 'etw_connections', 'dns_monitoring', 'process_paths', 'threat_intel', 'flow_statistics']) {
     const v = raw[key];
     if (isNull(v)) continue;
     if (typeof v !== 'boolean') return { error: `network_config.${key} must be a boolean` };
@@ -232,6 +252,80 @@ const EVENT_KEYS = [
   'process_status', 'dns_query_name', 'dns_query_type', 'dns_status', 'dns_response_addresses', 'telemetry_confidence', 'policy_id',
   'policy_version', 'policy_decision', 'detections', 'risk_score', 'risk_band', 'risk_factors', 'alert',
 ];
+// schema_version 2 only (migration 0057).
+const V2_KEYS = [
+  'process_user', 'process_user_status', 'remote_domain_basis', 'remote_domain_confidence', 'remote_domain_candidates', 'remote_domain_observed_at',
+  'app_protocol', 'app_protocol_basis', 'app_protocol_confidence', 'tls_status', 'established_seen', 'flow_status', 'flow_source',
+  'flow_counted_since', 'flow_coverage', 'flow_basis', 'bytes_sent', 'bytes_received', 'segments_sent', 'segments_received',
+  'bytes_sent_delta', 'bytes_received_delta', 'flow_resets',
+];
+const FLOW_VALUE_KEYS = ['flow_source', 'flow_counted_since', 'flow_coverage', 'flow_basis', 'bytes_sent', 'bytes_received', 'segments_sent',
+  'segments_received', 'bytes_sent_delta', 'bytes_received_delta', 'flow_resets'];
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+
+// The schema-2 fields; mirrors network_events_v2_values / _flow_shape /
+// _evidence_shape (0057). null if fine, else the message.
+function validateV2(e, at) {
+  if (e.schema_version === 1) {
+    const extra = V2_KEYS.find((k) => !isNull(e[k]));
+    if (extra) return `${at}.${extra} needs schema_version 2`;
+    if (e.event_type === 'connection_flow' || e.source_type === 'tcp_estats') return `${at}: flow reports need schema_version 2`;
+    return null;
+  }
+  if (!isNull(e.process_user) && !(typeof e.process_user === 'string' && e.process_user.length >= 1 && text(e.process_user, 256))) {
+    return `${at}.process_user must be printable text of at most 256 characters`;
+  }
+  if (!isNull(e.process_user_status) && !USER_STATUSES.includes(e.process_user_status)) return `${at}.process_user_status must be one of: ${USER_STATUSES.join(', ')}`;
+  if (!isNull(e.process_user) && e.process_user_status !== 'resolved') return `${at}: process_user is only sent when it was resolved`;
+
+  const evidence = ['remote_domain_basis', 'remote_domain_confidence', 'remote_domain_candidates', 'remote_domain_observed_at'];
+  const ev = evidence.filter((k) => !isNull(e[k])).length;
+  if (ev !== 0 && ev !== 4) return `${at}: domain evidence (basis, confidence, candidates, observed_at) comes all together`;
+  if (ev === 4) {
+    if (isNull(e.remote_domain)) return `${at}: domain evidence needs a remote_domain`;
+    if (!['dns_same_process', 'dns_other_process'].includes(e.remote_domain_basis)) return `${at}.remote_domain_basis must be dns_same_process or dns_other_process`;
+    if (!['high', 'medium', 'low'].includes(e.remote_domain_confidence)) return `${at}.remote_domain_confidence must be high, medium or low`;
+    if (!Number.isInteger(e.remote_domain_candidates) || e.remote_domain_candidates < 1 || e.remote_domain_candidates > 4) return `${at}.remote_domain_candidates must be 1-4`;
+    if (!ts(e.remote_domain_observed_at)) return `${at}.remote_domain_observed_at must be a valid timestamp`;
+  }
+
+  const proto = ['app_protocol', 'app_protocol_basis', 'app_protocol_confidence', 'tls_status'].filter((k) => !isNull(e[k])).length;
+  if (proto !== 0 && proto !== 4) return `${at}: app_protocol, its basis, confidence and tls_status come all together`;
+  if (proto === 4) {
+    if (e.event_type === 'dns_query') return `${at}.app_protocol does not apply to a dns_query event`;
+    if (!APP_PROTOCOLS.includes(e.app_protocol)) return `${at}.app_protocol must be one of: ${APP_PROTOCOLS.join(', ')}`;
+    // Inferred from the port, never observed: nothing reads payloads.
+    if (!['port_inferred', 'none'].includes(e.app_protocol_basis)) return `${at}.app_protocol_basis must be port_inferred (or none for unknown)`;
+    if ((e.app_protocol === 'unknown') !== (e.app_protocol_basis === 'none')) return `${at}: app_protocol unknown has basis none, any other is port_inferred`;
+    if (!(e.app_protocol_basis === 'none' ? ['none'] : ['low', 'medium']).includes(e.app_protocol_confidence)) return `${at}.app_protocol_confidence is not valid for its basis`;
+    if (!['not_collected', 'not_applicable'].includes(e.tls_status)) return `${at}.tls_status must be not_collected or not_applicable (TLS is never inspected)`;
+  }
+  if (!isNull(e.established_seen) && (typeof e.established_seen !== 'boolean' || e.event_type !== 'connection_closed')) {
+    return `${at}.established_seen is a boolean on connection_closed events only`;
+  }
+
+  if (!isNull(e.flow_status) && !FLOW_STATUSES.includes(e.flow_status)) return `${at}.flow_status must be one of: ${FLOW_STATUSES.join(', ')}`;
+  if (!isNull(e.flow_status) && e.event_type === 'dns_query') return `${at}.flow_status does not apply to a dns_query event`;
+  const values = FLOW_VALUE_KEYS.filter((k) => !isNull(e[k])).length;
+  if (e.flow_status === 'measured') {
+    if (values !== FLOW_VALUE_KEYS.length) return `${at}: a measured flow carries ${FLOW_VALUE_KEYS.join(', ')}`;
+    if (e.protocol !== 'tcp') return `${at}: only TCP connections are measured`;
+    if (e.flow_source !== 'tcp_estats') return `${at}.flow_source must be tcp_estats`;
+    if (!ts(e.flow_counted_since)) return `${at}.flow_counted_since must be a valid timestamp`;
+    if (!['since_first_observation', 'partial'].includes(e.flow_coverage)) return `${at}.flow_coverage must be since_first_observation or partial`;
+    if (!['sample', 'last_sample'].includes(e.flow_basis)) return `${at}.flow_basis must be sample or last_sample`;
+    if (e.flow_basis === 'last_sample' && e.event_type !== 'connection_closed') return `${at}: last_sample is only reported on a closed connection`;
+    for (const k of ['bytes_sent', 'bytes_received', 'segments_sent', 'segments_received', 'bytes_sent_delta', 'bytes_received_delta', 'flow_resets']) {
+      if (!count(e[k])) return `${at}.${k} must be a non-negative integer`;
+    }
+  } else if (values !== 0) {
+    return `${at}: byte counts are only sent for a measured flow (flow_status measured)`;
+  }
+  if (e.protocol === 'udp' && !isNull(e.flow_status) && e.flow_status !== 'unsupported') return `${at}: UDP sockets have no per-socket counters (flow_status unsupported)`;
+  if ((e.event_type === 'connection_flow') !== (e.source_type === 'tcp_estats')) return `${at}: a connection_flow event comes from tcp_estats, and only it does`;
+  if (e.event_type === 'connection_flow' && !(e.flow_status === 'measured' && e.flow_basis === 'sample')) return `${at}: a connection_flow event is a measured sample`;
+  return null;
+}
 
 function ipOf(v, family) {
   if (typeof v !== 'string' || v.length > 64) return null;
@@ -273,10 +367,10 @@ function validateNetworkEventItem(e, index) {
   const at = `events[${index}]`;
   if (!e || typeof e !== 'object' || Array.isArray(e)) return `${at} must be an object`;
   for (const k of Object.keys(e)) {
-    if (!EVENT_KEYS.includes(k)) return `${at}.${k} is not an accepted field (network events carry metadata only)`;
+    if (!EVENT_KEYS.includes(k) && !V2_KEYS.includes(k)) return `${at}.${k} is not an accepted field (network events carry metadata only)`;
   }
   if (typeof e.event_id !== 'string' || !UUID_RE.test(e.event_id)) return `${at}.event_id must be a UUID`;
-  if (e.schema_version !== 1) return `${at}.schema_version must be 1`;
+  if (e.schema_version !== 1 && e.schema_version !== 2) return `${at}.schema_version must be 1 or 2`;
   if (!NET_EVENT_TYPES.includes(e.event_type)) return `${at}.event_type must be one of: ${NET_EVENT_TYPES.join(', ')}`;
   if (!NET_SOURCE_TYPES.includes(e.source_type)) return `${at}.source_type must be one of: ${NET_SOURCE_TYPES.join(', ')}`;
   if (!ts(e.observed_at)) return `${at}.observed_at must be a valid timestamp`;
@@ -289,6 +383,8 @@ function validateNetworkEventItem(e, index) {
   if (!isNull(e.process_start_time) && !ts(e.process_start_time)) return `${at}.process_start_time must be a valid timestamp`;
   if (!isNull(e.policy_id) && !(typeof e.policy_id === 'string' && UUID_RE.test(e.policy_id))) return `${at}.policy_id must be a UUID or null`;
   if (!text(e.policy_version, 64)) return `${at}.policy_version is invalid`;
+  const v2 = validateV2(e, at);
+  if (v2) return v2;
 
   if (e.event_type === 'dns_query') {
     for (const k of ['connection_key', 'protocol', 'address_family', 'local_ip', 'local_port', 'remote_ip', 'remote_port', 'tcp_state', 'closed_basis',
@@ -323,7 +419,7 @@ function validateNetworkEventItem(e, index) {
   if (!ts(e.first_seen_at) || !ts(e.last_seen_at)) return `${at}.first_seen_at and last_seen_at must be valid timestamps`;
   if (Date.parse(e.last_seen_at) < Date.parse(e.first_seen_at)) return `${at}.last_seen_at is before first_seen_at`;
   if (!Number.isInteger(e.observation_count) || e.observation_count < 0) return `${at}.observation_count must be a non-negative integer`;
-  if (!Array.isArray(e.sources) || e.sources.length === 0 || !e.sources.every((s) => NET_SOURCE_TYPES.includes(s) && s !== 'etw_dns_client')) {
+  if (!Array.isArray(e.sources) || e.sources.length === 0 || !e.sources.every((s) => CONNECTION_SOURCES.includes(s))) {
     return `${at}.sources must list connection_table and / or etw_kernel_network`;
   }
   if (!isNull(e.baseline) && typeof e.baseline !== 'boolean') return `${at}.baseline must be a boolean`;
@@ -337,7 +433,7 @@ function validateNetworkEventItem(e, index) {
       return `${at}: the UDP table has no connected peer or state -- remote_ip, remote_port and tcp_state must be absent`;
     }
   } else {
-    if (!['connection_observed', 'connection_state_changed', 'connection_closed'].includes(e.event_type)) return `${at}: a tcp event is a connection_* event`;
+    if (!['connection_observed', 'connection_state_changed', 'connection_closed', 'connection_flow'].includes(e.event_type)) return `${at}: a tcp event is a connection_* event`;
     if (!ipOf(e.remote_ip, e.address_family)) return `${at}.remote_ip must be an ${e.address_family} address`;
     if (!port(e.remote_port)) return `${at}.remote_port must be 0-65535`;
     if (!isNull(e.tcp_state) && !TCP_STATES.includes(e.tcp_state)) return `${at}.tcp_state is not known`;
@@ -391,6 +487,7 @@ function toNetworkRow(endpointId, e) {
     risk_band: e.risk_band,
     risk_factors: e.risk_factors,
     alert: e.alert,
+    ...Object.fromEntries(V2_KEYS.map((k) => [k, e[k] ?? null])),
   };
 }
 
@@ -399,7 +496,9 @@ function toNetworkRow(endpointId, e) {
 // ---------------------------------------------------------------------------
 
 const HEALTH_SOURCES = ['connection_table', 'etw_kernel_network', 'etw_dns_client', 'threat_intel'];
-const HEALTH_KEYS = [...HEALTH_SOURCES, 'reported_at', 'monitoring_enabled', 'policy_version', 'tracked_connections', 'tcp_connections', 'udp_endpoints',
+// Sent by agents with flow statistics (0057); optional for older agents.
+const OPTIONAL_HEALTH_SOURCES = ['flow_statistics'];
+const HEALTH_KEYS = [...HEALTH_SOURCES, ...OPTIONAL_HEALTH_SOURCES, 'flows_measured', 'reported_at', 'monitoring_enabled', 'policy_version', 'tracked_connections', 'tcp_connections', 'udp_endpoints',
   'queue_depth', 'events_emitted', 'events_dropped', 'collector_restarts', 'last_upload_at', 'last_event_at', 'os_version'];
 
 function validateNetworkHealth(h) {
@@ -408,7 +507,7 @@ function validateNetworkHealth(h) {
   if (!ts(h.reported_at)) return 'reported_at must be a valid timestamp';
   if (typeof h.monitoring_enabled !== 'boolean') return 'monitoring_enabled must be a boolean';
   if (!text(h.policy_version, 64)) return 'policy_version is invalid';
-  for (const s of HEALTH_SOURCES) {
+  for (const s of [...HEALTH_SOURCES, ...OPTIONAL_HEALTH_SOURCES.filter((x) => !isNull(h[x]))]) {
     const v = h[s];
     if (!v || typeof v !== 'object' || Array.isArray(v)) return `${s} must be an object`;
     for (const k of Object.keys(v)) if (!['status', 'detail', 'last_success_at', 'consecutive_failures', 'events_lost'].includes(k)) return `${s}.${k} is not an accepted field`;
@@ -423,6 +522,7 @@ function validateNetworkHealth(h) {
   }
   for (const k of ['last_upload_at', 'last_event_at']) if (!isNull(h[k]) && !ts(h[k])) return `${k} must be a valid timestamp`;
   if (!text(h.os_version, 120)) return 'os_version must be printable text of at most 120 characters';
+  if (!isNull(h.flows_measured) && !(Number.isInteger(h.flows_measured) && h.flows_measured >= 0)) return 'flows_measured must be a non-negative integer';
   return null;
 }
 
@@ -432,7 +532,8 @@ function toNetworkHealthRow(endpointId, h) {
     reported_at: h.reported_at,
     monitoring_enabled: h.monitoring_enabled,
     policy_version: h.policy_version ?? null,
-    sources: Object.fromEntries(HEALTH_SOURCES.map((s) => [s, h[s]])),
+    sources: Object.fromEntries([...HEALTH_SOURCES, ...OPTIONAL_HEALTH_SOURCES.filter((x) => !isNull(h[x]))].map((s) => [s, h[s]])),
+    flows_measured: h.flows_measured ?? null,
     tracked_connections: h.tracked_connections,
     tcp_connections: h.tcp_connections,
     udp_endpoints: h.udp_endpoints,
@@ -452,6 +553,9 @@ module.exports = {
   NET_EVENT_TYPES,
   NET_SOURCE_TYPES,
   NET_RULES,
+  APP_PROTOCOLS,
+  FLOW_STATUSES,
+  V2_KEYS,
   NET_SCOPES,
   TCP_STATES,
   DIRECTIONS,

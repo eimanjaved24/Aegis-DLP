@@ -1,4 +1,4 @@
-// Network monitoring settings (policies.network_config, migration 0043):
+// Network monitoring settings (policies.network_config, migrations 0043 / 0057):
 // form state <-> stored config and the conflict summary. Defaults and limits
 // must match the manager's lib/networkMonitoring.js
 // (server/test/networkConfigForm.test.js). Monitoring and alerting only:
@@ -11,6 +11,13 @@ export const NET_DEFAULTS = {
   eventRateLimitPerMinute: 600,
   alertMinRisk: 50,
   retentionDays: 30,
+  flowReportIntervalSeconds: 300,
+  flowMaxConnections: 512,
+  largeUploadMb: 100,
+  sensitiveUploadMb: 10,
+  largeDownloadMb: 1024,
+  processUploadMbPerHour: 500,
+  repeatedHighVolumeCount: 3,
 };
 export const NET_DEFAULT_SUSPICIOUS_PORTS = [23, 1337, 4444, 5555, 6667, 31337];
 
@@ -22,7 +29,22 @@ export const NET_RULE_LABELS = {
   'NET-SENSITIVE-PROCESS': 'Sensitive process to public address',
   'NET-HIGH-RATE': 'High rate of new connections',
   'NET-REPEATED-FAILURE': 'Repeated failed connections',
+  'NET-LARGE-UPLOAD': 'Large upload on one connection',
+  'NET-SENSITIVE-UPLOAD': 'Large upload by a sensitive process',
+  'NET-PROCESS-VOLUME': 'High hourly upload volume by one process',
+  'NET-REPEATED-HIGH-VOLUME': 'Repeated large uploads to one destination',
+  'NET-LARGE-DOWNLOAD': 'Large download (informational)',
 };
+
+// Byte counts for display (binary units).
+export function formatBytes(n) {
+  if (n === null || n === undefined) return null;
+  const v = Number(n);
+  if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(2)} GiB`;
+  if (v >= 1024 ** 2) return `${(v / 1024 ** 2).toFixed(1)} MiB`;
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} KiB`;
+  return `${v} B`;
+}
 
 const INTS = [
   ['pollIntervalSeconds', 'poll_interval_seconds', 5, 300, 'The poll interval'],
@@ -31,6 +53,13 @@ const INTS = [
   ['eventRateLimitPerMinute', 'event_rate_limit_per_minute', 60, 100000, 'The event rate limit'],
   ['alertMinRisk', 'alert_min_risk', 0, 100, 'The alert risk threshold'],
   ['retentionDays', 'retention_days', 1, 365, 'Retention'],
+  ['flowReportIntervalSeconds', 'flow_report_interval_seconds', 60, 3600, 'The flow report interval'],
+  ['flowMaxConnections', 'flow_max_connections', 16, 4096, 'The measured-connection limit'],
+  ['largeUploadMb', 'large_upload_mb', 1, 102400, 'The large-upload threshold'],
+  ['sensitiveUploadMb', 'sensitive_upload_mb', 1, 102400, 'The sensitive-process upload threshold'],
+  ['largeDownloadMb', 'large_download_mb', 1, 1048576, 'The large-download threshold'],
+  ['processUploadMbPerHour', 'process_upload_mb_per_hour', 1, 1048576, 'The hourly per-process upload threshold'],
+  ['repeatedHighVolumeCount', 'repeated_high_volume_count', 2, 100, 'The repeated large-upload count'],
 ];
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -75,6 +104,7 @@ export function networkFormState(config) {
     dnsMonitoring: c.dns_monitoring ?? true,
     processPaths: c.process_paths ?? false,
     threatIntel: c.threat_intel ?? true,
+    flowStatistics: c.flow_statistics ?? true,
     blockedIps: c.blocked_ips || [],
     allowedIps: c.allowed_ips || [],
     blockedDomains: c.blocked_domains || [],
@@ -123,7 +153,7 @@ export function buildNetworkConfig(state) {
   if (!(state.tcp && state.udp)) config.protocols = ['tcp', 'udp'].filter((p) => state[p]);
   for (const [field, key, def] of [['includeLoopback', 'include_loopback', false], ['includeListeners', 'include_listeners', true],
     ['etwConnections', 'etw_connections', true], ['dnsMonitoring', 'dns_monitoring', true], ['processPaths', 'process_paths', false],
-    ['threatIntel', 'threat_intel', true]]) {
+    ['threatIntel', 'threat_intel', true], ['flowStatistics', 'flow_statistics', true]]) {
     if (state[field] !== def) config[key] = state[field];
   }
   for (const [field, key, check, label, max] of [
@@ -150,6 +180,9 @@ export function networkNotices(state) {
   }
   if (state.processPaths) n.push('Full process paths will be stored (they can contain user names).');
   if (state.includeLoopback) n.push('Loopback (127.0.0.1 / ::1) traffic is included -- usually high volume and low value.');
+  if (state.flowStatistics) {
+    n.push('Traffic volume: TCP byte counts are read from Windows TCP statistics per connection (no packet capture, no contents). They need the agent service (LocalSystem); without it events say "access denied" instead of a number. UDP volume is not available.');
+  }
   if (state.threatIntel) n.push('Threat-intelligence matching uses the URLhaus / PhishTank feeds the phishing policy downloads; with no phishing policy it reports "not loaded".');
   return n;
 }

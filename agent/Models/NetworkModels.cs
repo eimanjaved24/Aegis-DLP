@@ -72,6 +72,50 @@ public record NetworkEventItem
     [JsonPropertyName("risk_band")] public required string RiskBand { get; init; }
     [JsonPropertyName("risk_factors")] public required List<NetworkRiskFactor> RiskFactors { get; init; }
     [JsonPropertyName("alert")] public required bool Alert { get; init; }
+
+    // ---- schema_version 2 (network module completion, migration 0057) ----
+    // Absent on version 1 events; the manager refuses them on version 1.
+    // Null always means "not known / not measured" -- never zero.
+
+    // Windows account of the owning process (DOMAIN\user) and how it was found:
+    // resolved | access_denied | unknown | not_available.
+    [JsonPropertyName("process_user"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProcessUser { get; init; }
+    [JsonPropertyName("process_user_status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProcessUserStatus { get; init; }
+
+    // Domain attribution evidence (see DomainAttribution).
+    [JsonPropertyName("remote_domain_basis"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RemoteDomainBasis { get; init; }
+    [JsonPropertyName("remote_domain_confidence"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RemoteDomainConfidence { get; init; }
+    [JsonPropertyName("remote_domain_candidates"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? RemoteDomainCandidates { get; init; }
+    [JsonPropertyName("remote_domain_observed_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RemoteDomainObservedAt { get; init; }
+
+    // Application protocol: inferred from the port (never from payload).
+    [JsonPropertyName("app_protocol"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AppProtocol { get; init; }
+    [JsonPropertyName("app_protocol_basis"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AppProtocolBasis { get; init; }
+    [JsonPropertyName("app_protocol_confidence"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AppProtocolConfidence { get; init; }
+    // not_collected (HTTPS / QUIC: Windows exposes no TLS SNI, version, ALPN or
+    // certificate without packet capture or interception) | not_applicable.
+    [JsonPropertyName("tls_status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TlsStatus { get; init; }
+
+    // Closed TCP events: whether the connection was ever seen established.
+    [JsonPropertyName("established_seen"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? EstablishedSeen { get; init; }
+
+    // Traffic volume (TCP extended statistics). flow_status: measured |
+    // not_collected | access_denied | unavailable | unsupported (UDP).
+    [JsonPropertyName("flow_status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FlowStatus { get; init; }
+    [JsonPropertyName("flow_source"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FlowSource { get; init; }
+    [JsonPropertyName("flow_counted_since"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FlowCountedSince { get; init; }
+    // since_first_observation | partial
+    [JsonPropertyName("flow_coverage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FlowCoverage { get; init; }
+    // sample | last_sample (a closed connection's counters as last read)
+    [JsonPropertyName("flow_basis"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? FlowBasis { get; init; }
+    [JsonPropertyName("bytes_sent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? BytesSent { get; init; }
+    [JsonPropertyName("bytes_received"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? BytesReceived { get; init; }
+    [JsonPropertyName("segments_sent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? SegmentsSent { get; init; }
+    [JsonPropertyName("segments_received"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? SegmentsReceived { get; init; }
+    // Since the previous delivered event of this connection (summed per day by the manager).
+    [JsonPropertyName("bytes_sent_delta"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? BytesSentDelta { get; init; }
+    [JsonPropertyName("bytes_received_delta"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? BytesReceivedDelta { get; init; }
+    [JsonPropertyName("flow_resets"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? FlowResets { get; init; }
 }
 
 public record NetworkDetection(
@@ -117,4 +161,7 @@ public record NetworkHealthReport(
     [property: JsonPropertyName("collector_restarts")] int CollectorRestarts,
     [property: JsonPropertyName("last_upload_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LastUploadAt,
     [property: JsonPropertyName("last_event_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LastEventAt,
-    [property: JsonPropertyName("os_version")] string OsVersion);
+    [property: JsonPropertyName("os_version")] string OsVersion,
+    // Added with flow statistics; omitted by older agents.
+    [property: JsonPropertyName("flow_statistics"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NetworkSourceHealth? FlowStatistics = null,
+    [property: JsonPropertyName("flows_measured"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? FlowsMeasured = null);

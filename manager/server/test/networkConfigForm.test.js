@@ -56,3 +56,21 @@ test('conflicts and invalid entries are refused in the form', async () => {
   assert.equal(form.checkProcess('C:\\x.exe'), null);
   assert.ok(form.networkNotices({ ...base, processPaths: true }).some((n) => /process paths/.test(n)));
 });
+
+// Completion (0057): the traffic-volume settings use the manager's defaults and ranges.
+test('traffic-volume settings round-trip through the form and the API', async () => {
+  const form = await formModule();
+  for (const [field, key] of [['flowReportIntervalSeconds', 'flow_report_interval_seconds'], ['flowMaxConnections', 'flow_max_connections'],
+    ['largeUploadMb', 'large_upload_mb'], ['sensitiveUploadMb', 'sensitive_upload_mb'], ['largeDownloadMb', 'large_download_mb'],
+    ['processUploadMbPerHour', 'process_upload_mb_per_hour'], ['repeatedHighVolumeCount', 'repeated_high_volume_count']]) {
+    assert.equal(form.NET_DEFAULTS[field], NETWORK_CONFIG_DEFAULTS[key], key);
+  }
+  const state = { ...form.networkFormState(null), flowStatistics: false, largeUploadMb: '250', repeatedHighVolumeCount: '5' };
+  const { config } = form.buildNetworkConfig(state);
+  assert.deepEqual(config, { large_upload_mb: 250, repeated_high_volume_count: 5, flow_statistics: false });
+  assert.deepEqual(validateNetworkConfig(config), { value: config });
+  assert.deepEqual(form.buildNetworkConfig(form.networkFormState(config)), { config });
+  assert.match(form.buildNetworkConfig({ ...state, flowMaxConnections: '8' }).error, /between 16 and 4096/);
+  assert.ok(form.networkNotices({ ...state, flowStatistics: true }).some((n) => /no packet capture/.test(n)));
+  assert.equal(form.formatBytes(1536 * 1024), '1.5 MiB');
+});

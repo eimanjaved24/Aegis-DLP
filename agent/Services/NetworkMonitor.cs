@@ -14,6 +14,10 @@ namespace EndpointDlp.Agent.Services;
 //     read on a thread-pool thread and diffed by NetworkTracker;
 //   * ETW (connections / DNS) is started if the policy asks and Windows
 //     allows it; its records go through a bounded channel (drops counted);
+//   * with flow_statistics, TCP extended statistics are enabled for up to
+//     flow_max_connections connections and read once per poll; an open
+//     connection whose bytes moved is reported (connection_flow) at most
+//     once per flow_report_interval_seconds (NetworkFlowStats.cs);
 //   * changes are analyzed (NetworkAnalyzer), rate-limited
 //     (event_rate_limit_per_minute; alerts always kept), queued encrypted
 //     and uploaded in batches; health is reported every minute.
@@ -32,6 +36,7 @@ public sealed class NetworkMonitor : BackgroundService
     private readonly NetworkTracker _tracker;
     private readonly NetworkAnalyzer _analyzer;
     private readonly INetworkThreatLookup? _threats;
+    private readonly NetworkFlowSampler _flows;
     private readonly Channel<EtwNetworkRecord> _etwRecords = Channel.CreateBounded<EtwNetworkRecord>(
         new BoundedChannelOptions(EtwChannelCapacity) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
 
@@ -55,8 +60,10 @@ public sealed class NetworkMonitor : BackgroundService
 
     public NetworkMonitor(
         ILogger<NetworkMonitor> logger, PolicyStore policyStore, ConfigStore configStore, ManagerApiClient api, NetworkEventQueue queue,
-        INetworkConnectionSource table, INetworkEtwSource etw, IProcessInfoResolver processes, INetworkThreatLookup? threats = null)
+        INetworkConnectionSource table, INetworkEtwSource etw, IProcessInfoResolver processes, INetworkThreatLookup? threats = null,
+        ITcpFlowCounterSource? flowCounters = null)
     {
+        _flows = new NetworkFlowSampler(flowCounters);
         _logger = logger;
         _policyStore = policyStore;
         _configStore = configStore;
@@ -138,6 +145,7 @@ public sealed class NetworkMonitor : BackgroundService
         if (!next.Active)
         {
             _etw.Stop();
+            _flows.DisableAll(_tracker.Active);
             _tracker.Reset();
             _logger.LogInformation("[NETWORK] Network monitoring off (no enabled monitor_network policy).");
             return;
@@ -207,7 +215,7 @@ public sealed class NetworkMonitor : BackgroundService
         _logger.LogWarning("[NETWORK] ETW session restart failed ({Status}: {Detail}); next attempt in {Seconds}s.", status, _etw.Detail, EtwRetryDelay(_etwFailures).TotalSeconds);
     }
 
-    private async Task PollAsync(DateTime now, CancellationToken ct)
+    internal async Task PollAsync(DateTime now, CancellationToken ct)
     {
         _lastPoll = now;
         var s = _policy.Settings;
@@ -232,7 +240,19 @@ public sealed class NetworkMonitor : BackgroundService
         _tableFailures = snapshot.Errors.Count > 0 ? _tableFailures + 1 : 0;
         _tableError = snapshot.Errors.Count > 0 ? string.Join("; ", snapshot.Errors) : null;
         _lastSnapshotOk = now;
-        Emit(_tracker.ApplySnapshot(snapshot, now, s), now);
+        var changes = _tracker.ApplySnapshot(snapshot, now, s);
+        _flows.Sample(_tracker.Active, now, s, s.PollIntervalSeconds);
+        // Periodic volume reports, except for connections that already have
+        // an event in this batch (it carries the same counters).
+        var inBatch = changes.Where(c => c.Connection is not null).Select(c => c.Connection!.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var c in _tracker.Active)
+        {
+            if (!inBatch.Contains(c.Key) && NetworkFlowSampler.Due(c, now, s))
+            {
+                changes.Add(new TrackerChange(NetworkEventTypes.ConnectionFlow, NetworkSourceTypes.TcpEstats, c));
+            }
+        }
+        Emit(changes, now);
     }
 
     private void DrainEtw(DateTime now)
@@ -249,8 +269,11 @@ public sealed class NetworkMonitor : BackgroundService
     private void Emit(List<TrackerChange> changes, DateTime now)
     {
         var limit = _policy.Settings.EventRateLimitPerMinute;
-        foreach (var change in changes)
+        foreach (var original in changes)
         {
+            var change = original.Connection is { } conn
+                ? original with { Flow = NetworkFlowSampler.ReportFor(conn, original.ClosedBasis is not null) }
+                : original;
             var result = _analyzer.Analyze(change, _policy.Settings, now);
             while (_rateWindow.Count > 0 && now - _rateWindow.Peek() > TimeSpan.FromMinutes(1)) _rateWindow.Dequeue();
             if (_rateWindow.Count >= limit && !result.Alert)
@@ -264,6 +287,8 @@ public sealed class NetworkMonitor : BackgroundService
             {
                 _emitted++;
                 _lastEvent = now;
+                // Only a queued event moves the delta reference.
+                if (change.Connection is { } delivered && change.Flow is { } flow) NetworkFlowSampler.MarkDelivered(delivered, flow, now);
             }
             else
             {
@@ -360,10 +385,19 @@ public sealed class NetworkMonitor : BackgroundService
             : _threats is null ? new NetworkSourceHealth("unsupported", "no threat feed in this build", null, 0, null)
             : new NetworkSourceHealth(_threats.Status == "available" ? "healthy" : _threats.Status,
                 _threats.Status == "available" ? null : "URLhaus / PhishTank feeds are refreshed by the detect_phishing_url policy", null, 0, null);
+        var flowStatus = _policy.Active ? _flows.HealthStatus(s) : "disabled";
+        var flowHealth = new NetworkSourceHealth(flowStatus,
+            flowStatus switch
+            {
+                "access_denied" => "TCP extended statistics need administrator / LocalSystem; no byte counts",
+                "unsupported" => "no flow counter source in this build",
+                _ => _flows.LastError is { } err ? $"last error: {err}" : $"{_flows.EnabledCount} connection(s) counted",
+            }, null, 0, null);
         return new NetworkHealthReport(
             now.ToString("O"), _policy.Active, _policy.PolicyVersion, table, Etw(s.EtwConnections && s.Tcp), Etw(s.DnsMonitoring), intel,
             _tracker.Count, _tracker.TcpCount, _tracker.UdpCount, _queue.Count(), _emitted, _dropped + _tracker.Overflowed, _restarts,
-            _lastUpload?.ToString("O"), _lastEvent?.ToString("O"), Environment.OSVersion.VersionString);
+            _lastUpload?.ToString("O"), _lastEvent?.ToString("O"), Environment.OSVersion.VersionString,
+            flowHealth, _policy.Active ? _flows.EnabledCount : 0);
     }
 
     private async Task ReportHealthAsync(CancellationToken ct)

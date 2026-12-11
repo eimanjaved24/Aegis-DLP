@@ -74,7 +74,17 @@ public record NetworkConfig(
     [property: JsonPropertyName("failed_attempts_threshold")] int? FailedAttemptsThreshold = null,
     [property: JsonPropertyName("event_rate_limit_per_minute")] int? EventRateLimitPerMinute = null,
     [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
-    [property: JsonPropertyName("retention_days")] int? RetentionDays = null);
+    [property: JsonPropertyName("retention_days")] int? RetentionDays = null,
+    // Flow statistics (TCP extended statistics; need LocalSystem / admin).
+    [property: JsonPropertyName("flow_statistics")] bool? FlowStatistics = null,
+    [property: JsonPropertyName("flow_report_interval_seconds")] int? FlowReportIntervalSeconds = null,
+    [property: JsonPropertyName("flow_max_connections")] int? FlowMaxConnections = null,
+    // Traffic-volume rules, in megabytes (MiB).
+    [property: JsonPropertyName("large_upload_mb")] int? LargeUploadMb = null,
+    [property: JsonPropertyName("sensitive_upload_mb")] int? SensitiveUploadMb = null,
+    [property: JsonPropertyName("large_download_mb")] int? LargeDownloadMb = null,
+    [property: JsonPropertyName("process_upload_mb_per_hour")] int? ProcessUploadMbPerHour = null,
+    [property: JsonPropertyName("repeated_high_volume_count")] int? RepeatedHighVolumeCount = null);
 
 // Browser upload security settings (all optional; see BrowserUploadSettings.From).
 // Phase 1 never blocks an upload: "block" is recorded as the policy's
