@@ -60,6 +60,7 @@ def main() -> int:
         if kind is None:
             continue
         img = Image.open(p).convert("RGB")
+        orig_size = f"{img.width}x{img.height}"
         if a.max_side and max(img.size) > a.max_side:
             k = a.max_side / max(img.size)
             img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
@@ -74,11 +75,11 @@ def main() -> int:
             x1, y1, x2, y2 = d["box"]
             if MIN_AREA <= (x2 - x1) * (y2 - y1) / (w * h) <= MAX_AREA:
                 best = max(best, d["confidence"])
-        (pos if kind == "pos" else neg).append((token_of(p.stem), best))
+        (pos if kind == "pos" else neg).append((token_of(p.stem), best, orig_size))
 
     if not pos and not neg:
         sys.exit("no phone_/camera_/both_/empty_ photos found in that folder")
-    pc, nc = [c for _, c in pos], [c for _, c in neg]
+    pc, nc = [c for _, c, _ in pos], [c for _, c, _ in neg]
     print(f"{len(pos)} photos with a phone/camera, {len(neg)} empty photos   (compete={a.compete})\n")
     print(f"{'conf >=':8} {'devices found':16} {'false alarms':14}")
     best_row = None
@@ -98,12 +99,22 @@ def main() -> int:
             if not rows:
                 continue
             per = defaultdict(lambda: [0, 0])
-            for tok, c in rows:
+            for tok, c, _ in rows:
                 per[tok][1] += 1
                 per[tok][0] += int(c >= a.at)
             print(f"\n{title} at conf >= {a.at:.2f}:")
             for tok, (n, d) in sorted(per.items(), key=lambda kv: kv[1][0] / kv[1][1] if hit else -kv[1][0] / kv[1][1]):
                 print(f"  {tok:20} {n}/{d}")
+        for title, rows in (("phones found by image size", pos), ("false alarms by image size", neg)):
+            if not rows:
+                continue
+            per = defaultdict(lambda: [0, 0])
+            for _, c, size_str in rows:
+                per[size_str][1] += 1
+                per[size_str][0] += int(c >= a.at)
+            print(f"\n{title} at conf >= {a.at:.2f}  (different sizes = different cameras):")
+            for size_str, (n, d) in sorted(per.items()):
+                print(f"  {size_str:12} {n}/{d}  ({n / d:.0%})")
     return 0
 
 
