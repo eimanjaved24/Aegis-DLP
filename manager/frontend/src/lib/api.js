@@ -453,3 +453,29 @@ export function fetchBluetoothDeviceEvents(filters = {}) {
 export function fetchScreenshotEvents(filters = {}) {
   return usbQuery('/api/screenshot-events', filters);
 }
+
+// UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
+// paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
+function uebaGet(path, query = {}) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  }
+  const s = params.toString();
+  return request(s ? `${path}?${s}` : path);
+}
+
+export const fetchUebaOverview = (query) => uebaGet('/api/ueba/risk/overview', query);
+export const fetchUebaRiskUsers = (query) => uebaGet('/api/ueba/risk/users', query);
+export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encodeURIComponent(userId)}/summary`);
+export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
+export const fetchUebaAnomalies = (query) => uebaGet('/api/ueba/anomalies', query);
+export const fetchUebaEpisodes = (query) => uebaGet('/api/ueba/persistent-anomalies', query);
+export const fetchUebaAlerts = (query) => uebaGet('/api/ueba/alerts', query);
+export const fetchUebaEvents = (query) => uebaGet('/api/ueba/events', query);
+export const fetchUebaSessions = (query) => uebaGet('/api/ueba/sessions', query);
+
+// admin / super_admin only (the server enforces it; the UI hides the buttons).
+export function transitionUebaAlert(id, action, body = {}) {
+  return request(`/api/ueba/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) });
+}

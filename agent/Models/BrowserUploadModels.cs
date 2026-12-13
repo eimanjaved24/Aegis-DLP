@@ -184,6 +184,15 @@ public record BrowserUploadEventItem(
     [JsonPropertyName("decision_expires_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DecisionExpiresAt { get; init; }
     [JsonPropertyName("enforced_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? EnforcedAt { get; init; }
     [JsonPropertyName("enforcement_detail"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? EnforcementDetail { get; init; }
+
+    // ---- user attribution (manager migration 0058) ----
+    // process_token: the user owning the browser process's token (never the
+    // last active user); unresolved: the token could not be read. Omitted
+    // when null so a manager without 0058 accepts the event unchanged.
+    [JsonPropertyName("user_attribution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserAttribution { get; init; }
+    [JsonPropertyName("user_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserName { get; init; }
+    [JsonPropertyName("user_sid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserSid { get; init; }
+    [JsonPropertyName("windows_session_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? WindowsSessionId { get; init; }
 }
 
 public record BrowserUploadStateEntry(

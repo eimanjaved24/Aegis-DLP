@@ -26,7 +26,17 @@ public record UsbDeviceEventItem(
     [property: JsonPropertyName("enforcement_detail")] string? EnforcementDetail,
     [property: JsonPropertyName("enforcement_scope")] string EnforcementScope,
     [property: JsonPropertyName("mount_prevention")] string MountPrevention,
-    [property: JsonPropertyName("charging_status")] string ChargingStatus);
+    [property: JsonPropertyName("charging_status")] string ChargingStatus)
+{
+    // User attribution (manager migration 0058), only while
+    // monitor_user_activity is on: console_session (the active, unlocked
+    // console user -- an inference, labelled as such on the manager) |
+    // no_console_user | console_locked | unavailable. Omitted when null.
+    [JsonPropertyName("user_attribution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserAttribution { get; init; }
+    [JsonPropertyName("attributed_user_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttributedUserName { get; init; }
+    [JsonPropertyName("attributed_user_sid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttributedUserSid { get; init; }
+    [JsonPropertyName("attributed_session_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AttributedSessionId { get; init; }
+}
 
 public record UsbDeviceMeta(
     [property: JsonPropertyName("vendor_id")] string? VendorId,

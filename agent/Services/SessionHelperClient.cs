@@ -184,7 +184,8 @@ public static class SessionHelperHost
             ? _ => new InactiveHelperSensors()
             : channel => new CompositeHelperSensors(
                 new ClipboardHelperSensors(channel, window),
-                new ScreenshotHelperSensors(channel, window));
+                new ScreenshotHelperSensors(channel, window),
+                new UserActivityHelperSensors(channel));
         return SessionHelperClient
             .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)

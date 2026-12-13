@@ -11,6 +11,11 @@ const ACTIVITY_CATEGORIES = Object.freeze([
   'authentication_activity',
   'after_hours_activity',
   'other_security_activity',
+  // Migration 0058: Windows session lifecycle other than authentication
+  // (logoff, lock, disconnect, observed / unobserved ends) and device
+  // (USB plug / unplug) activity.
+  'session_activity',
+  'device_activity',
 ]);
 
 // Existing Aegis tables the sync reads. Order is only the order they are
@@ -23,6 +28,9 @@ const SOURCES = Object.freeze([
   'phishing_url_events',
   'clipboard_events',
   'screen_text_events',
+  // Migration 0058.
+  'user_activity_events',
+  'usb_device_events',
 ]);
 
 const NORMALIZER_VERSION = 1;
@@ -38,6 +46,9 @@ const QUALITY_FLAGS = Object.freeze({
   TIMESTAMP_IMPLAUSIBLE: 'timestamp_implausible',
   UNKNOWN_EVENT_TYPE: 'unknown_event_type',
   PRE_UEBA: 'pre_ueba',
+  // The user is inferred from context, not the event's own account (USB:
+  // the active, unlocked console session's user). identity_source 'inferred'.
+  IDENTITY_INFERRED: 'identity_inferred',
 });
 
 // A source clock this far ahead of the manager's is treated as wrong.

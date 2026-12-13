@@ -33,11 +33,14 @@ public sealed class SessionLogoffNotifications
 
 // The generic host's Windows service lifetime, with session-change
 // notifications turned on (they're off by default and the host doesn't
-// surface them). Only logoffs are forwarded.
+// surface them). Logoffs go to SessionHelperSupervisor (as before); every
+// change also goes to SessionChangeNotifications for user activity
+// monitoring, which ignores them unless monitor_user_activity is on.
 [SupportedOSPlatform("windows")]
 public sealed class SessionAwareWindowsServiceLifetime : WindowsServiceLifetime
 {
     private readonly SessionLogoffNotifications _notifications;
+    private readonly SessionChangeNotifications _changes;
     private readonly ILogger _logger;
 
     public SessionAwareWindowsServiceLifetime(
@@ -46,11 +49,13 @@ public sealed class SessionAwareWindowsServiceLifetime : WindowsServiceLifetime
         ILoggerFactory loggerFactory,
         IOptions<HostOptions> optionsAccessor,
         IOptions<WindowsServiceLifetimeOptions> windowsServiceOptionsAccessor,
-        SessionLogoffNotifications notifications)
+        SessionLogoffNotifications notifications,
+        SessionChangeNotifications changes)
         : base(environment, applicationLifetime, loggerFactory, optionsAccessor, windowsServiceOptionsAccessor)
     {
         CanHandleSessionChangeEvent = true;
         _notifications = notifications;
+        _changes = changes;
         _logger = loggerFactory.CreateLogger<SessionAwareWindowsServiceLifetime>();
     }
 
@@ -60,6 +65,30 @@ public sealed class SessionAwareWindowsServiceLifetime : WindowsServiceLifetime
         {
             _logger.LogInformation("[HELPER] Session {Session}: Windows reports the user logged off.", changeDescription.SessionId);
             _notifications.ReportLoggedOff(changeDescription.SessionId);
+        }
+        var kind = changeDescription.Reason switch
+        {
+            SessionChangeReason.SessionLogon => SessionChangeKind.Logon,
+            SessionChangeReason.SessionLogoff => SessionChangeKind.Logoff,
+            SessionChangeReason.SessionLock => SessionChangeKind.Lock,
+            SessionChangeReason.SessionUnlock => SessionChangeKind.Unlock,
+            SessionChangeReason.ConsoleConnect => SessionChangeKind.ConsoleConnect,
+            SessionChangeReason.ConsoleDisconnect => SessionChangeKind.ConsoleDisconnect,
+            SessionChangeReason.RemoteConnect => SessionChangeKind.RemoteConnect,
+            SessionChangeReason.RemoteDisconnect => SessionChangeKind.RemoteDisconnect,
+            _ => (SessionChangeKind?)null, // remote control, session-state notifications
+        };
+        if (kind is { } k)
+        {
+            try
+            {
+                _changes.Report(k, changeDescription.SessionId);
+            }
+            catch (Exception ex)
+            {
+                // Never let monitoring interfere with the SCM callback.
+                _logger.LogWarning("[USER-ACTIVITY] Session change handler failed: {Error}", ex.GetType().Name);
+            }
         }
         base.OnSessionChange(changeDescription);
     }

@@ -16,6 +16,8 @@ import NetworkSecuritySettings from './NetworkSecuritySettings';
 import { buildNetworkConfig, networkFormState } from '../lib/networkConfig';
 import ScreenshotSecuritySettings from './ScreenshotSecuritySettings';
 import { buildScreenshotConfig, screenshotFormState, screenshotImpactWarnings } from '../lib/screenshotConfig';
+import UserActivitySettings from './UserActivitySettings';
+import { buildUserActivityConfig, userActivityFormState } from '../lib/uebaView';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 
 const POLICY_TYPES = [
@@ -28,6 +30,7 @@ const POLICY_TYPES = [
   { value: 'monitor_browser_uploads', label: 'Browser upload security: analyze uploads; blocks only with browser-extension enforcement' },
   { value: 'monitor_network', label: 'Network monitoring: connections, DNS, alerts (metadata only; never blocks traffic)' },
   { value: 'monitor_screenshots', label: 'Screenshot security: detect shortcuts, tools and clipboard images (never blocks)' },
+  { value: 'monitor_user_activity', label: 'User activity: Windows sessions, idle time and application usage for UEBA (metadata only; never blocks)' },
   { value: 'block_screenshots', label: 'Screenshot security: detect, plus opt-in shortcut suppression / clipboard clearing (best effort)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
@@ -171,6 +174,10 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Screenshot security settings (migration 0056).
   const [ssState, setSsState] = useState(() => screenshotFormState(policy?.screenshot_config));
   const isScreenshotType = type === 'monitor_screenshots' || type === 'block_screenshots';
+
+  // User activity monitoring (migration 0058).
+  const [uaState, setUaState] = useState(() => userActivityFormState(policy?.user_activity_config));
+  const isUserActivityType = type === 'monitor_user_activity';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -460,6 +467,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       }
     }
 
+    let userActivityConfig = null;
+    if (isUserActivityType) {
+      const built = buildUserActivityConfig(uaState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      userActivityConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -480,6 +497,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       browser_upload_config: browserUploadConfig,
       network_config: networkConfig,
       screenshot_config: screenshotConfig,
+      user_activity_config: userActivityConfig,
     };
 
     try {
@@ -585,6 +603,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isNetworkType && <NetworkSecuritySettings state={netState} onChange={setNetState} />}
 
         {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
+        {isUserActivityType && <UserActivitySettings state={uaState} onChange={setUaState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />

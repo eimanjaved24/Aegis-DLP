@@ -12,7 +12,7 @@ import LiveMap from './LiveMap';
 // Which sidebar group each tab id belongs to. Tabs the App adds later that are
 // not listed here still appear, under "MORE", so nothing silently disappears.
 const GROUPS = [
-  ['OVERVIEW', ['dashboard', 'charts', 'live-map','incidents']],
+  ['OVERVIEW', ['dashboard', 'charts', 'live-map','incidents', 'ueba']],
   ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'network']],
   ['ADMIN', ['reports', 'notifications', 'login-history', 'audit-log', 'users', 'security']],
 ];

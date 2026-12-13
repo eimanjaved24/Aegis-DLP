@@ -12,6 +12,7 @@ const { validateBluetoothConfig } = require('../lib/bluetoothSecurity');
 const { validateScreenshotConfig } = require('../lib/screenshotSecurity');
 const { validateBrowserUploadConfig } = require('../lib/browserUploadSecurity');
 const { validateNetworkConfig } = require('../lib/networkMonitoring');
+const { validateUserActivityConfig } = require('../lib/userActivity');
 
 const router = express.Router();
 
@@ -44,6 +45,10 @@ const VALID_TYPES = new Set([
   // Migration 0056. Screenshot security: detection (monitor) and opt-in,
   // honestly-reported enforcement (block), both carrying screenshot_config.
   'monitor_screenshots', 'block_screenshots',
+  // Migration 0058. User activity monitoring (feeds UEBA): session
+  // lifecycle, input-idle state and application foreground usage, carrying
+  // user_activity_config. Metadata only; never blocks anything.
+  'monitor_user_activity',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
@@ -52,6 +57,7 @@ const BLUETOOTH_TYPES = new Set(['monitor_bluetooth_devices', 'block_bluetooth_d
 const BROWSER_UPLOAD_TYPES = new Set(['monitor_browser_uploads']);
 const NETWORK_TYPES = new Set(['monitor_network']);
 const SCREENSHOT_TYPES = new Set(['monitor_screenshots', 'block_screenshots']);
+const USER_ACTIVITY_TYPES = new Set(['monitor_user_activity']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -281,6 +287,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
+    user_activity_config: userActivityConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -432,6 +439,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // user_activity_config: optional, only for monitor_user_activity.
+  if (userActivityConfig !== undefined && userActivityConfig !== null) {
+    if (type !== undefined && !USER_ACTIVITY_TYPES.has(type)) {
+      return 'user_activity_config can only be set on a monitor_user_activity policy';
+    }
+    const result = validateUserActivityConfig(userActivityConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   // screenshot_config: optional, only for the two screenshot policy types;
   // enforcement keys only on block_screenshots.
   if (screenshotConfig !== undefined && screenshotConfig !== null) {
@@ -500,6 +518,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
+    user_activity_config: userActivityConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -530,6 +549,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(NETWORK_TYPES.has(type) ? { network_config: validateNetworkConfig(networkConfig).value } : {}),
       // And the screenshot types (0056).
       ...(SCREENSHOT_TYPES.has(type) ? { screenshot_config: validateScreenshotConfig(screenshotConfig, type).value } : {}),
+      // And the user activity type (0058).
+      ...(USER_ACTIVITY_TYPES.has(type) ? { user_activity_config: validateUserActivityConfig(userActivityConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
     })
@@ -586,6 +607,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     browser_upload_config: browserUploadConfig,
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
+    user_activity_config: userActivityConfig,
   } = req.body || {};
   const update = { updated_at: new Date().toISOString() };
   if (name !== undefined) update.name = name.trim();
@@ -623,6 +645,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (SCREENSHOT_TYPES.has(type)) {
       update.screenshot_config = validateScreenshotConfig(screenshotConfig, type).value;
     }
+    if (USER_ACTIVITY_TYPES.has(type)) {
+      update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -651,6 +676,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (networkConfig !== undefined) {
       update.network_config = validateNetworkConfig(networkConfig).value;
     }
+    if (userActivityConfig !== undefined) {
+      update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
+    }
     // screenshot_config without a type change: validated against the stored
     // type below, then set.
   }
@@ -678,6 +706,13 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // And the network type's network_config.
   if (type !== undefined && !NETWORK_TYPES.has(type) && before && NETWORK_TYPES.has(before.type)) {
     update.network_config = null;
+  }
+  // And the user activity type's user_activity_config.
+  if (type !== undefined && !USER_ACTIVITY_TYPES.has(type) && before && USER_ACTIVITY_TYPES.has(before.type)) {
+    update.user_activity_config = null;
+  }
+  if (type === undefined && userActivityConfig !== undefined && userActivityConfig !== null && before && !USER_ACTIVITY_TYPES.has(before.type)) {
+    return res.status(400).json({ error: 'user_activity_config can only be set on a monitor_user_activity policy' });
   }
   if (type === undefined && networkConfig !== undefined && networkConfig !== null && before && !NETWORK_TYPES.has(before.type)) {
     return res.status(400).json({ error: 'network_config can only be set on a monitor_network policy' });

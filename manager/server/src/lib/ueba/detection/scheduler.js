@@ -101,6 +101,23 @@ function validateDailyPersistence(persistenceConfig) {
   return { ok: problems.length === 0, problems };
 }
 
+// The library default persistence window (persistenceConfig.js, 86400 s)
+// suits sub-daily observations, but the daily job can never satisfy it with
+// the default 3 anomalies (one observation per day), so with no window set
+// the job used to refuse to start and daily detection never ran out of the
+// box. When UEBA_PERSISTENCE_WINDOW_SECONDS is NOT set, the daily job uses
+// DAILY_PERSISTENCE_WINDOW_SECONDS (seven days: 3 anomalous days within 7).
+// An explicitly configured window is never overridden -- a too-short one
+// still stops the job, as before. Nothing else (thresholds, minAnomalies,
+// the real-time detector, the sweeper) changes.
+const DAILY_PERSISTENCE_WINDOW_SECONDS = 7 * DAY_SECONDS;
+
+function withDailyPersistenceDefault(env) {
+  const raw = env.UEBA_PERSISTENCE_WINDOW_SECONDS;
+  if (raw !== undefined && String(raw).trim() !== '') return { env, defaulted: false };
+  return { env: { ...env, UEBA_PERSISTENCE_WINDOW_SECONDS: String(DAILY_PERSISTENCE_WINDOW_SECONDS) }, defaulted: true };
+}
+
 function jsonLogger(sink = console) {
   return (level, event, fields = {}) => {
     const line = `[ueba-detection-job] ${JSON.stringify({ event, ...fields })}`;
@@ -320,14 +337,21 @@ function startUebaDetectionJob(supabase, deps = {}) {
   }
 
   let config;
+  const daily = withDailyPersistenceDefault(env);
   try {
     config = {
-      persistenceConfig: loadPersistenceConfigFromEnv(env),
+      persistenceConfig: loadPersistenceConfigFromEnv(daily.env),
       anomalyConfig: loadAnomalyConfigFromEnv(env),
     };
   } catch (err) {
     log('error', 'not_started', { reason: 'invalid_ueba_configuration', detail: err.message });
     return null;
+  }
+  if (daily.defaulted) {
+    log('log', 'note', {
+      message: 'UEBA_PERSISTENCE_WINDOW_SECONDS is not set: the daily job uses a seven-day persistence window',
+      window_seconds: DAILY_PERSISTENCE_WINDOW_SECONDS,
+    });
   }
   const check = validateDailyPersistence(config.persistenceConfig);
   if (!check.ok) {
@@ -359,6 +383,8 @@ function startUebaDetectionJob(supabase, deps = {}) {
 
 module.exports = {
   JOB,
+  DAILY_PERSISTENCE_WINDOW_SECONDS,
+  withDailyPersistenceDefault,
   readDetectionJobSettings,
   validateDailyPersistence,
   createDetectionJob,

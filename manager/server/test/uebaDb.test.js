@@ -95,7 +95,12 @@ describe('sync: persistence and event mapping', () => {
     await seed(db, endpoint, { user: 'ACME\\Alice' });
     const results = await sync();
     assert.deepEqual(results.map((r) => r.source), SOURCES);
-    assert.ok(results.every((r) => !r.error && r.read === 1 && r.inserted === 1 && r.rejected === 0), JSON.stringify(results));
+    // The two 0058 sources (user activity, USB) are not seeded here; they have
+    // their own end-to-end test (userActivityUeba.test.js).
+    const seeded = results.filter((r) => !['user_activity_events', 'usb_device_events'].includes(r.source));
+    assert.equal(seeded.length, 7);
+    assert.ok(seeded.every((r) => !r.error && r.read === 1 && r.inserted === 1 && r.rejected === 0), JSON.stringify(results));
+    assert.ok(results.every((r) => !r.error), JSON.stringify(results));
 
     const rows = (await db.query(`select * from public.ueba_events order by source`)).rows;
     assert.equal(rows.length, 7);

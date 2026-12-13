@@ -54,6 +54,7 @@ public static class SessionHelperProtocol
         [ScreenshotShortcutObserved.TypeName] = typeof(ScreenshotShortcutObserved),
         [ScreenshotClipboardImage.TypeName] = typeof(ScreenshotClipboardImage),
         [ScreenshotClipboardCleared.TypeName] = typeof(ScreenshotClipboardCleared),
+        [UserActivitySample.TypeName] = typeof(UserActivitySample),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -399,6 +400,23 @@ public sealed record SessionEnding() : HelperMessage
     public override string? Validate() => null;
 }
 
+// monitor_user_activity: the session's input-idle state and foreground
+// process. Idle: no input for at least the policy's idle threshold;
+// IdleSeconds: seconds since the last input. ForegroundProcessId 0 = no
+// foreground window (or foreground tracking off). Sent when something changes
+// and at least every KeepAliveSeconds (so the service can tell a quiet user
+// from a helper that stopped reporting).
+public sealed record UserActivitySample(bool Idle, int IdleSeconds, uint ForegroundProcessId, string? ForegroundProcess) : HelperMessage
+{
+    public const string TypeName = "user_activity";
+    public const int KeepAliveSeconds = 60;
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        IdleSeconds is < 0 or > 31 * 86400 ? "idle seconds out of range"
+        : ForegroundProcessId == 0 && ForegroundProcess is not null ? "a process name needs a process id"
+        : SessionHelperProtocol.CheckText(ForegroundProcess, SessionHelperProtocol.MaxProcessNameChars, "foreground_process", false);
+}
+
 // --- service -> helper --------------------------------------------------
 
 // The complete set of things the helper may do. Anything false must be
@@ -413,7 +431,10 @@ public sealed record SessionEnding() : HelperMessage
 public sealed record HelperPolicy(
     bool WatchClipboard, bool InterceptPaste, bool CaptureScreenText, int ScreenIntervalSeconds,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperPastePolicy? Paste = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperScreenshotPolicy? Screenshot = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperScreenshotPolicy? Screenshot = null,
+    // monitor_user_activity (absent = off): input-idle and foreground
+    // application sensing. See UserActivityHelperSensors.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperUserActivityPolicy? UserActivity = null) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;
@@ -423,7 +444,22 @@ public sealed record HelperPolicy(
     public override string? Validate() =>
         InterceptPaste && !WatchClipboard ? "paste interception requires clipboard watching"
         : ScreenIntervalSeconds is < 5 or > 86_400 ? "screen interval out of range"
-        : Paste?.Validate() ?? Screenshot?.Validate();
+        : Paste?.Validate() ?? Screenshot?.Validate() ?? UserActivity?.Validate();
+}
+
+// What the helper senses for monitor_user_activity: whether the user is idle
+// (seconds since the last input, from GetLastInputInfo -- never the input
+// itself) and which process owns the foreground window (its id and
+// executable name -- never the window title). Sampled every
+// SampleIntervalSeconds; reported on change and at least every
+// UserActivitySample.KeepAliveSeconds.
+public sealed record HelperUserActivityPolicy(int SampleIntervalSeconds, int IdleThresholdSeconds, bool TrackIdle, bool TrackForeground)
+{
+    public string? Validate() =>
+        SampleIntervalSeconds is < 5 or > 300 ? "sample interval out of range"
+        : IdleThresholdSeconds is < 60 or > 7200 ? "idle threshold out of range"
+        : !TrackIdle && !TrackForeground ? "nothing to sense"
+        : null;
 }
 
 public sealed record HelperScreenshotPolicy(List<string> DetectShortcuts, List<string> BlockShortcuts, bool WatchClipboardImages)

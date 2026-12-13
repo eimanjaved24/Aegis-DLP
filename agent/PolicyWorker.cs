@@ -34,6 +34,7 @@ public class PolicyWorker : BackgroundService
     private readonly ClipboardPolicyState _clipboardPolicyState;
     private readonly ScreenTextPolicyState _screenTextPolicyState;
     private readonly ScreenshotPolicyState? _screenshotPolicyState;
+    private readonly UserActivityPolicyState? _userActivityPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -50,9 +51,11 @@ public class PolicyWorker : BackgroundService
         ClipboardPolicyState clipboardPolicyState,
         ScreenTextPolicyState screenTextPolicyState,
         IOptionsMonitor<AgentOptions> options,
-        ScreenshotPolicyState? screenshotPolicyState = null)
+        ScreenshotPolicyState? screenshotPolicyState = null,
+        UserActivityPolicyState? userActivityPolicyState = null)
     {
         _screenshotPolicyState = screenshotPolicyState;
+        _userActivityPolicyState = userActivityPolicyState;
         _logger = logger;
         _api = api;
         _configStore = configStore;
@@ -392,6 +395,16 @@ public class PolicyWorker : BackgroundService
             screenshots.MonitorPolicy, screenshots.BlockPolicy, screenshots.EnforcementMode, ss.DetectShortcuts.Count, ss.BlockShortcuts.Count,
             ss.MonitorApplications, ss.ClipboardImageDetection, ss.ClipboardImageAction, ss.SensitiveScreenDetection, ss.ExcludedUsers.Count);
 
+        // User activity monitoring: metadata only (sessions, idle, foreground
+        // application time). Read by UserActivityMonitor and the helper
+        // supervisor; nothing is enforced.
+        var userActivity = UserActivityPolicySnapshot.FromPolicies(policy.Policies);
+        _userActivityPolicyState?.Apply(userActivity);
+        var ua = userActivity.Settings;
+        _logger.LogInformation(
+            "[POLICY] monitor_user_activity = {Active} (sessions {Sessions}, idle {Idle} after {Threshold}s, applications {Apps}; {Excluded} excluded user(s)).",
+            userActivity.Active, ua.TrackSessions, ua.TrackIdle, ua.IdleThresholdSeconds, ua.TrackApplications, ua.ExcludedUsers.Count);
+
         foreach (var item in policy.Policies)
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
@@ -404,7 +417,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != ScreenTextPolicyState.DetectScreenTextType
                 && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads
                 && item.Type != NetworkPolicyTypes.MonitorNetwork
-                && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block)
+                && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block
+                && item.Type != "monitor_user_activity")
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

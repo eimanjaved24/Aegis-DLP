@@ -22,6 +22,9 @@ public interface ISessionHelperMessageHandler
         Task.CompletedTask;
     Task OnScreenshotClipboardClearedAsync(InteractiveSessionInfo session, ScreenshotClipboardCleared message, CancellationToken ct) =>
         Task.CompletedTask;
+
+    // monitor_user_activity. Default no-op for handlers without it.
+    void OnUserActivitySample(InteractiveSessionInfo session, UserActivitySample message) { }
 }
 
 public interface ISessionHelperChannel
@@ -246,6 +249,23 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
             case ScreenshotClipboardCleared cleared:
                 // Always passed on: it reports an action the service asked for.
                 return _handler.OnScreenshotClipboardClearedAsync(_session, cleared, ct);
+
+            case UserActivitySample sample:
+                if (policy.UserActivity is null)
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: user activity report dropped -- monitor_user_activity is off.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                if (!policy.UserActivity.TrackForeground && sample.ForegroundProcessId != 0)
+                {
+                    sample = sample with { ForegroundProcessId = 0, ForegroundProcess = null };
+                }
+                if (!policy.UserActivity.TrackIdle && sample.Idle)
+                {
+                    sample = sample with { Idle = false };
+                }
+                _handler.OnUserActivitySample(_session, sample);
+                return Task.CompletedTask;
 
             case HelperStatus status:
                 _handler.OnStatus(_session, status);

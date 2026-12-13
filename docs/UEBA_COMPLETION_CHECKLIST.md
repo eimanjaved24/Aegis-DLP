@@ -93,20 +93,20 @@ Legend: `- [ ]` not started · `- [x]` completed.
 
 ## Phase 6: SOC Dashboard
 
-- [ ] Resolve R1 (merge order with `origin/dashboard`)
-- [ ] `lib/api.js`: UEBA API functions
-- [ ] `App.jsx` (or `ConsoleShell` if R1 says so): `UEBA_ROLES` gate + `ueba` tab
-- [ ] `components/ueba/UebaPage.jsx` sub-navigation and user drawer
-- [ ] `UebaOverview.jsx`: tiles, risk distribution, trend
-- [ ] `UebaRiskLeaderboard.jsx`
-- [ ] `UebaUserInvestigation.jsx`: score breakdown, history, anomalies, episodes, alerts, escalations, baseline module status (incl. `no_source`)
-- [ ] `UebaAnomaliesTable.jsx` with filters
-- [ ] `UebaAlertsPanel.jsx` with actions (admin) and read-only mode (auditor)
-- [ ] `UebaEscalations.jsx`
-- [ ] `uebaCharts.jsx` inline SVG (or reuse `console/charts.jsx`), accessible colours, labels
+- [x] Resolve R1 (merge order with `origin/dashboard`): dashboard merged as 2b5327b; the UEBA tab lives in `App.jsx` and `ConsoleShell` (OVERVIEW group)
+- [x] `lib/api.js`: UEBA API functions
+- [x] `App.jsx` (or `ConsoleShell` if R1 says so): `UEBA_ROLES` gate + `ueba` tab
+- [x] `components/UebaPage.jsx` sub-navigation and user drawer (one file; sections are inner components)
+- [x] Overview: tiles, risk distribution, trend
+- [x] Risk leaderboard (level / minimum-score filters, keyset paging)
+- [x] User drawer: score breakdown, history, episodes, open alerts, recent escalations, baseline module status, activity timeline (user anomalies via the Anomalies section filter)
+- [x] Anomalies table with filters
+- [x] Alerts panel with actions (admin / super_admin) and read-only mode (auditor)
+- [ ] `UebaEscalations.jsx` (PARTIAL: per-user escalations in the drawer; no cross-user escalation list yet)
+- [x] Charts: inline bar charts with `role="img"` labels and per-bar titles (no new chart library)
 - [ ] `AlertCenter.jsx`: label for `ueba_behavioral_alert`
-- [ ] Empty / loading / error / insufficient-data states
-- [ ] `oxlint` clean, `vite build` succeeds
+- [x] Empty / loading / error (403 shown as a role message) / insufficient-data states
+- [x] `oxlint` clean (one pre-existing warning in `useAuth.jsx`), `vite build` succeeds
 
 ## Phase 7: End-to-End Testing
 
@@ -129,3 +129,43 @@ Legend: `- [ ]` not started · `- [x]` completed.
 - [ ] Retention policy decision for risk history / alerts (none exists for UEBA tables today)
 - [ ] Runbook: tuning weights, interpreting components, false-positive handling
 - [ ] README / docs index updated
+
+## Sections 15 and 16: User Activity Monitoring and UEBA-Lite completion
+
+Work of 2026-12-12, uncommitted on `main` (not committed, pushed or deployed;
+0058 not applied to hosted). Details: [`USER_ACTIVITY_MONITORING.md`](USER_ACTIVITY_MONITORING.md).
+Legend: **DONE** implemented and tested with mocks / PGlite · **PARTIAL** · **NOT DONE** ·
+**NOT VERIFIED** (no real Windows session test) · **BLOCKED** (needs something outside this repo).
+
+### Section 15: User activity monitoring
+
+| Requirement | Status | Notes |
+|---|---|---|
+| User login detection | DONE · NOT VERIFIED | SCM `SessionLogon` → `session.logon` (confirmed); session token SID |
+| User logout detection | DONE · NOT VERIFIED | SCM `SessionLogoff` → `session.logoff` with `ended_at` and duration (only when the logon was seen) |
+| Lock / unlock, RDP disconnect / reconnect | DONE · NOT VERIFIED | Duplicates dropped; a connect right after a logon is not a reconnect |
+| Session tracking across agent restarts / reboots | DONE · NOT VERIFIED | Encrypted state file; `session.observed` / `session.end_unobserved` (`agent_restart`, `system_restart`, `session_missing`), never an invented time |
+| Failed logon attempts | NOT DONE | Needs Security-log auditing (4625) |
+| Idle time tracking | DONE · NOT VERIFIED | `GetLastInputInfo` in the session helper; transitions only; per-session `idle_seconds` |
+| Active time / application usage | DONE · NOT VERIFIED | Per app, session and hour; locked / idle / disconnected time excluded; evidence-gap cap |
+| USB activity per user | DONE · NOT VERIFIED | Console-session attribution (inferred), `device_activity` in UEBA |
+| Browser activity per user | DONE · NOT VERIFIED | Browser process token (`process_token`) for uploads and phishing URLs |
+| Privacy (no keystrokes, titles, content, URLs) | DONE | Strict field whitelists agent → manager; executable path opt-in; `excluded_users` |
+| Policy and console form | DONE | `monitor_user_activity`, `user_activity_config`, form validated against the manager |
+| Retention | DONE | `USER_ACTIVITY_RETENTION_DAYS` (default 90), hourly prune |
+| After-hours activity | DONE (existing) | Specialized after-hours baseline; now also fed by session / application events |
+
+### Section 16: UEBA-Lite
+
+| Requirement | Status | Notes |
+|---|---|---|
+| Baselines from session, device and application activity | DONE | New categories `session_activity`, `device_activity`; `app:<exe>` from `app.usage` |
+| Baseline of session duration / active minutes | PARTIAL | Stored per session; engine baselines counts, not sums |
+| Customer-profile access baseline | BLOCKED | No source emits customer-profile events (contract exists in `customerProfile.js`) |
+| Anomaly persistence in the daily job | DONE | Unset window → 7 days (documented effect); explicit short window still refuses |
+| Identity quality (inferred / service accounts) | DONE | `identity_source = inferred` + `identity_inferred`; service SIDs → unresolved |
+| SOC dashboard (overview, risk, user detail, anomalies, alerts, timeline) | DONE · PARTIAL | No cross-user escalation list (see Phase 6) |
+| RLS / role gating for new data | DONE | admin / auditor / super_admin; `read_only` 403 and no tab |
+| Tests | DONE | Agent 1534/1534; manager UEBA + user-activity suites all pass (one acceptance fixture updated to seed every sync source) |
+| Real-device validation | PARTIAL · D1 found and **fixed** | 2026-12-13, on the dev workstation using a harness that runs the agent's own classes (installed agent untouched), one read-only probe as SYSTEM, and PGlite. **Found D1:** `WindowsUserSessions.IsLocked` read the wrong WTSINFOEX offset, so active sessions read as locked. Fixed (offset 16 + 3 tests; agent 1537/1537) and re-validated live. **Passed live:** policy gating, existing-session representation, session SID (SYSTEM), idle/active, app time (chrome 365 s / code 29 s), the lock notification and locked-time exclusion, console and browser-process attribution, route → DB → UEBA sync, RLS. **Still NOT TESTED or BLOCKED:** unlock capture, logon/logoff, RDP, missed sessions, hour-boundary split, physical USB, the service/pipe/uploader path. Details: [`USER_ACTIVITY_VALIDATION.md`](USER_ACTIVITY_VALIDATION.md) |
+| Hosted migration 0058 | NOT DONE | Owner action |

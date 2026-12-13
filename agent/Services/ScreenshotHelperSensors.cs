@@ -550,16 +550,19 @@ public sealed class CompositeHelperSensors : IHelperSensors
 {
     private readonly IHelperSensors _clipboard;
     private readonly ScreenshotHelperSensors _screenshot;
+    private readonly UserActivityHelperSensors? _userActivity;
 
-    public CompositeHelperSensors(IHelperSensors clipboard, ScreenshotHelperSensors screenshot)
+    public CompositeHelperSensors(IHelperSensors clipboard, ScreenshotHelperSensors screenshot, UserActivityHelperSensors? userActivity = null)
     {
         _clipboard = clipboard;
         _screenshot = screenshot;
+        _userActivity = userActivity;
     }
 
     public HelperStatus Apply(HelperPolicy policy)
     {
         var clipboard = _clipboard.Apply(policy);
+        _userActivity?.Apply(policy.UserActivity);
         var (hook, images, reason) = _screenshot.Apply(policy.Screenshot);
         var combined = clipboard.Reason is null ? reason : reason is null ? clipboard.Reason : clipboard.Reason + " " + reason;
         if (combined is not null && combined.Length > SessionHelperProtocol.MaxReasonChars)
@@ -575,6 +578,7 @@ public sealed class CompositeHelperSensors : IHelperSensors
 
     public async ValueTask DisposeAsync()
     {
+        if (_userActivity is not null) await _userActivity.DisposeAsync();
         await _screenshot.DisposeAsync();
         await _clipboard.DisposeAsync();
     }

@@ -101,6 +101,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly SemaphoreSlim _wake = new(0);
     private readonly ScreenshotPolicyState? _screenshotPolicy;
     private readonly Action<InteractiveSessionInfo>? _onHelperFailed;
+    private readonly UserActivityPolicyState? _userActivityPolicy;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -115,8 +116,11 @@ public sealed class SessionHelperSupervisor : BackgroundService
         ScreenshotPolicyState? screenshotPolicy = null,
         // Called when a helper ends unexpectedly (not a session ending) --
         // screenshot security reports blocking that is not in effect.
-        Action<InteractiveSessionInfo>? onHelperFailed = null)
+        Action<InteractiveSessionInfo>? onHelperFailed = null,
+        // monitor_user_activity: idle / foreground sensing in the helper.
+        UserActivityPolicyState? userActivityPolicy = null)
     {
+        _userActivityPolicy = userActivityPolicy;
         _logoffs = logoffs;
         _screenshotPolicy = screenshotPolicy;
         _onHelperFailed = onHelperFailed;
@@ -143,7 +147,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
             CaptureScreenText: _screenPolicy.Enabled,
             ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400),
             Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null,
-            Screenshot: _screenshotPolicy?.Current.ToHelperPolicy());
+            Screenshot: _screenshotPolicy?.Current.ToHelperPolicy(),
+            UserActivity: _userActivityPolicy?.Current.HelperPolicy);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -188,7 +193,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     internal async Task TickAsync(CancellationToken ct)
     {
         var policy = CurrentHelperPolicy();
-        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null;
+        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null;
         var now = UtcNow();
 
         while (_logoffs?.TryTake(out var loggedOff) == true)
@@ -206,7 +211,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         {
             if (_running.Count > 0)
             {
-                await StopAllAsync("no clipboard, screen-text or screenshot policy is enabled");
+                await StopAllAsync("no clipboard, screen-text, screenshot or user-activity policy is enabled");
             }
             _backoff.Clear();
             _ending.Clear();

@@ -95,6 +95,7 @@ builder.Services.AddWindowsService(options =>
 // Same lifetime, plus session-change (logoff) notifications for
 // SessionHelperSupervisor -- see SessionLogoffNotifications.
 builder.Services.AddSingleton<SessionLogoffNotifications>();
+builder.Services.AddSingleton<SessionChangeNotifications>();
 if (WindowsServiceHelpers.IsWindowsService())
 {
     builder.Services.AddSingleton<IHostLifetime, SessionAwareWindowsServiceLifetime>();
@@ -115,7 +116,13 @@ builder.Services.AddSingleton<PolicyStore>();
 builder.Services.AddSingleton<FileEventQueue>();
 builder.Services.AddSingleton<PiiScanEventQueue>();
 builder.Services.AddSingleton<FileClassificationQueue>();
-builder.Services.AddSingleton<BrowserUploadEventQueue>();
+builder.Services.AddSingleton<IProcessAttributor>(sp => new ProcessAttributor(
+    sp.GetRequiredService<IProcessInfoResolver>(), sp.GetRequiredService<UserActivityPolicyState>()));
+builder.Services.AddSingleton(sp => new BrowserUploadEventQueue(
+    secureFileStore: sp.GetRequiredService<ISecureFileStore>(), logger: sp.GetRequiredService<ILogger<BrowserUploadEventQueue>>())
+{
+    Attributor = sp.GetRequiredService<IProcessAttributor>(),
+});
 builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<AgentHealthCollector>();
@@ -138,7 +145,10 @@ builder.Services.AddHostedService<PrintEventUploader>();
 builder.Services.AddSingleton<UsbEventQueue>();
 builder.Services.AddSingleton<IUsbDeviceSource, WindowsUsbDeviceSource>();
 builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
-    sp.GetRequiredService<IUsbDeviceSource>(), sp.GetRequiredService<UsbEventQueue>(), new UsbDisabledDeviceStore(),
+    sp.GetRequiredService<IUsbDeviceSource>(),
+    // Console-user attribution is added only while monitor_user_activity is on.
+    new AttributingUsbEventSink(sp.GetRequiredService<UsbEventQueue>(), sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<IWindowsUserSessions>()),
+    new UsbDisabledDeviceStore(),
     () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>()));
 builder.Services.AddHostedService<UsbEventUploader>();
 // Bluetooth device security (monitor_bluetooth_devices /
@@ -163,7 +173,11 @@ builder.Services.AddSingleton(sp => new PhishingAnalyzer(sp.GetRequiredService<P
 // Email phishing: the same URL pipeline plus the CEAS-trained email model.
 builder.Services.AddSingleton(sp => new EmailPhishingAnalyzer(sp.GetRequiredService<PhishingAnalyzer>(), EmailMlModel.Shared));
 builder.Services.AddHostedService<EmailPhishingWorker>();
-builder.Services.AddSingleton<PhishingUrlEventQueue>();
+builder.Services.AddSingleton(sp => new PhishingUrlEventQueue(
+    secureFileStore: sp.GetRequiredService<ISecureFileStore>(), logger: sp.GetRequiredService<ILogger<PhishingUrlEventQueue>>())
+{
+    Attributor = sp.GetRequiredService<IProcessAttributor>(),
+});
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddSingleton<PolicyWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
@@ -202,15 +216,30 @@ builder.Services.AddSingleton<ScreenshotDetectionService>();
 builder.Services.AddSingleton<IProcessStartSource, WmiProcessStartSource>();
 builder.Services.AddHostedService<ScreenshotApplicationMonitor>();
 builder.Services.AddHostedService<ScreenshotEventUploader>();
+// User activity monitoring (monitor_user_activity): Windows session lifecycle
+// from the SCM and WTS, idle / foreground-application samples from the
+// per-session helper, encrypted queue and uploader. Metadata only.
+builder.Services.AddSingleton<UserActivityPolicyState>();
+builder.Services.AddSingleton<IWindowsUserSessions, WindowsUserSessions>();
+builder.Services.AddSingleton<UserActivityEventQueue>();
+builder.Services.AddSingleton<IUserSessionStateStore>(sp => new SecureUserSessionStateStore(
+    sp.GetRequiredService<ISecureFileStore>(), logger: sp.GetRequiredService<ILogger<UserActivityMonitor>>()));
+builder.Services.AddSingleton<IForegroundApplicationResolver>(sp => new ForegroundApplicationResolver(
+    sp.GetRequiredService<IProcessInfoResolver>(), sp.GetRequiredService<IExecutableIdentityResolver>()));
+builder.Services.AddSingleton<UserActivityMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<UserActivityMonitor>());
+builder.Services.AddHostedService<UserActivityEventUploader>();
 builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHelperMessageRouter(
-    sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>()));
+    sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>(),
+    sp.GetRequiredService<UserActivityMonitor>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
 builder.Services.AddHostedService(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
     sp.GetRequiredService<IInteractiveSessionSource>(), sp.GetRequiredService<IHelperInstanceFactory>(),
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
-    sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed));
+    sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
+    sp.GetRequiredService<UserActivityPolicyState>()));
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

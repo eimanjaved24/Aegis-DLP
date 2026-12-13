@@ -37,6 +37,18 @@ function normalizeUserId(raw) {
   return { userId: cleaned, identitySource: 'event', flags: [] };
 }
 
+// Windows account SID, as reported by the agent from a token. Service and
+// window-manager / font-driver accounts are never a person.
+const SID_RE = /^S-1-[0-9]{1,14}(-[0-9]{1,10}){1,15}$/;
+const SERVICE_SID_RE = /^S-1-5-(18|19|20)$|^S-1-5-(90|96)-/;
+
+// -> { sid, service }. sid null when absent or malformed.
+function normalizeSid(raw) {
+  if (typeof raw !== 'string' || !SID_RE.test(raw.trim())) return { sid: null, service: false };
+  const sid = raw.trim().toUpperCase();
+  return { sid, service: SERVICE_SID_RE.test(sid) };
+}
+
 // -> { deviceId, flags }. The endpoint id is kept as recorded; whether that
 // endpoint still exists is not checked here (history outlives the device).
 function normalizeDeviceId(raw) {
@@ -53,4 +65,4 @@ function canonicalUserIdForQuery(raw) {
   return r.userId;
 }
 
-module.exports = { normalizeUserId, normalizeDeviceId, canonicalUserIdForQuery, UUID_RE };
+module.exports = { normalizeUserId, normalizeDeviceId, normalizeSid, canonicalUserIdForQuery, UUID_RE };

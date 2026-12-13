@@ -105,7 +105,14 @@ public record PhishingUrlEventItem(
     [property: JsonPropertyName("email_model_version")] string? EmailModelVersion = null,
     [property: JsonPropertyName("email_url_count")] int? EmailUrlCount = null,
     // Static metadata only: never attachment contents.
-    [property: JsonPropertyName("email_attachments")] List<EmailAttachmentMetadata>? EmailAttachments = null);
+    [property: JsonPropertyName("email_attachments")] List<EmailAttachmentMetadata>? EmailAttachments = null,
+    // User attribution (manager migration 0058) for browser URL events: the
+    // owner of the browser process's token (process_token) or unresolved.
+    // Never set on email events. Omitted when null (older managers).
+    [property: JsonPropertyName("user_attribution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserAttribution = null,
+    [property: JsonPropertyName("user_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserName = null,
+    [property: JsonPropertyName("user_sid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserSid = null,
+    [property: JsonPropertyName("windows_session_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WindowsSessionId = null);
 
 public record EmailAttachmentMetadata(
     [property: JsonPropertyName("file_name")] string FileName,

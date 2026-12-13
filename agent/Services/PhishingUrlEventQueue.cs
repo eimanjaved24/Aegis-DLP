@@ -81,8 +81,17 @@ public class PhishingUrlEventQueue
         return _migrated;
     }
 
+    // User attribution from the browser process's token (monitor_user_activity,
+    // manager migration 0058). Browser URL events only -- an email event has
+    // no browser process and stays unattributed. Null: events carry none.
+    public IProcessAttributor? Attributor { get; init; }
+
     public void Enqueue(PhishingUrlEventItem item)
     {
+        if (item.UserAttribution is null && item.BrowserProcessId is > 0 && Attributor?.Attribute(item.BrowserProcessId.Value) is { } a)
+        {
+            item = item with { UserAttribution = a.Attribution, UserName = a.UserName, UserSid = a.UserSid, WindowsSessionId = a.SessionId };
+        }
         lock (_lock)
         {
             EnsureMigrated();

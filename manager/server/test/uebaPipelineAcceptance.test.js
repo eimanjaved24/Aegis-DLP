@@ -23,6 +23,7 @@ const svc = require('../src/lib/ueba/baseline/service');
 const { loadConfig } = require('../src/lib/ueba/baseline/config');
 const { refreshDueBaselines } = require('../src/lib/ueba/baseline/scheduler');
 const { syncAll } = require('../src/lib/ueba/sync');
+const { SOURCES } = require('../src/lib/ueba/constants');
 const { resolvePersistenceConfig } = require('../src/lib/ueba/persistenceConfig');
 const { loadAnomalyConfigFromEnv } = require('../src/lib/ueba/anomalyConfig');
 const { readDetectionJobSettings, createDetectionJob } = require('../src/lib/ueba/detection/scheduler');
@@ -101,7 +102,9 @@ async function usualHistory(first = '2026-09-20', last = '2026-10-01') {
 
 // sync_state exists from before the first event, so nothing is flagged pre-UEBA
 async function enableSync(enabledAt = '2026-08-01T00:00:00Z') {
-  for (const s of ['file_events', 'print_events', 'browser_upload_events', 'pii_scan_events', 'phishing_url_events', 'clipboard_events', 'screen_text_events']) {
+  // Every source the sync reads (from the constants, so a source added later --
+  // e.g. 0058's user_activity_events / usb_device_events -- is covered too).
+  for (const s of SOURCES) {
     // eslint-disable-next-line no-await-in-loop
     await db.query('insert into public.ueba_sync_state (source, enabled_at) values ($1, $2) on conflict (source) do nothing', [s, enabledAt]);
   }

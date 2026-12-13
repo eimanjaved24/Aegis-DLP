@@ -939,12 +939,17 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
 {
     private readonly ISessionHelperMessageHandler _clipboard;
     private readonly ScreenshotDetectionService _screenshots;
+    private readonly UserActivityMonitor? _userActivity;
 
-    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots)
+    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null)
     {
         _clipboard = clipboard;
         _screenshots = screenshots;
+        _userActivity = userActivity;
     }
+
+    public void OnUserActivitySample(InteractiveSessionInfo session, UserActivitySample message) =>
+        _userActivity?.OnSample(session, message);
 
     public Task OnClipboardChangedAsync(InteractiveSessionInfo session, ClipboardChanged message, ISessionHelperChannel channel, CancellationToken ct) =>
         _clipboard.OnClipboardChangedAsync(session, message, channel, ct);
@@ -965,6 +970,7 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
     {
         _clipboard.OnDisconnected(session);
         _screenshots.OnDisconnected(session);
+        _userActivity?.OnHelperDisconnected(session);
     }
 
     public Task OnScreenshotShortcutAsync(InteractiveSessionInfo session, ScreenshotShortcutObserved message, CancellationToken ct)

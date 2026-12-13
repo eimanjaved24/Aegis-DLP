@@ -22,6 +22,7 @@ import DesktopNotifier from './components/DesktopNotifier';
 import ReportsPage from './components/ReportsPage';
 import NotificationsPage from './components/NotificationsPage';
 import AuditLogsPage from './components/AuditLogsPage';
+import UebaPage from './components/UebaPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 // Audit log reads through GET /api/audit-logs, gated exactly like login
@@ -43,6 +44,9 @@ const REPORTS_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 // AlertCenter itself stays visible to every role on purpose, only the
 // toast side effect is restricted). Keep in sync with those.
 const NOTIFICATIONS_ROLES = new Set(['admin', 'super_admin']);
+// UEBA reads (routes/ueba*.js, routes/userSessions.js) are admin / auditor /
+// super_admin; read_only gets 403, so the tab is hidden for it.
+const UEBA_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 
 function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
@@ -90,6 +94,7 @@ function AppShell() {
     { id: 'screenshot-activity', label: 'Screenshot Activity' },
     { id: 'network', label: 'Network Monitoring' },
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
+    ...(UEBA_ROLES.has(role) ? [{ id: 'ueba', label: 'User Behaviour (UEBA)' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
@@ -124,6 +129,7 @@ function AppShell() {
       {tab === 'screenshot-activity' && <ScreenshotActivityPage />}
       {tab === 'network' && <NetworkMonitoringPage />}
       {tab === 'incidents' && <IncidentsPage />}
+      {tab === 'ueba' && UEBA_ROLES.has(role) && <UebaPage />}
       {tab === 'reports' && <ReportsPage />}
       {tab === 'notifications' && <NotificationsPage />}
       {tab === 'login-history' && <LoginHistoryPage />}

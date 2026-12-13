@@ -45,7 +45,10 @@ public record PolicyItem(
     [property: JsonPropertyName("network_config")] NetworkConfig? NetworkConfig = null,
     // Only populated for monitor_screenshots / block_screenshots (migration
     // 0056); null = every screenshot setting at its default.
-    [property: JsonPropertyName("screenshot_config")] ScreenshotConfig? ScreenshotConfig = null);
+    [property: JsonPropertyName("screenshot_config")] ScreenshotConfig? ScreenshotConfig = null,
+    // Only for type="monitor_user_activity" (migration 0058); null = every
+    // setting at its default. See UserActivitySettings.From.
+    [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.

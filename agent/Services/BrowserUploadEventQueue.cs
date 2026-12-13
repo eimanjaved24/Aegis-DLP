@@ -45,6 +45,10 @@ public class BrowserUploadEventQueue
 
     private string QueuePath => Path.Combine(_configDir, "browser-upload-events-queue.jsonl");
 
+    // User attribution from the browser process's token (monitor_user_activity,
+    // manager migration 0058). Null: events carry none.
+    public IProcessAttributor? Attributor { get; init; }
+
     // Set once migration of a legacy plaintext queue file has succeeded
     // (or wasn't needed). Only this process writes the queue file after
     // that, always encrypted, so it never needs re-checking.
@@ -85,6 +89,10 @@ public class BrowserUploadEventQueue
     // rest" means here. False if the queue is full.
     public bool Enqueue(BrowserUploadEventItem item)
     {
+        if (item.UserAttribution is null && Attributor?.Attribute(item.BrowserProcessId) is { } a)
+        {
+            item = item with { UserAttribution = a.Attribution, UserName = a.UserName, UserSid = a.UserSid, WindowsSessionId = a.SessionId };
+        }
         lock (_lock)
         {
             EnsureMigrated();

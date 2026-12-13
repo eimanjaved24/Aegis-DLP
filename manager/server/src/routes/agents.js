@@ -8,6 +8,11 @@ const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/pii
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
 const { validatePrintEventItem, toPrintRow } = require('../lib/printSecurity');
 const { validateUsbEventItem, toUsbRow } = require('../lib/usbSecurity');
+const {
+  validateUserActivityEventItem, toUserActivityRow, MAX_EVENTS_PER_BATCH: MAX_USER_ACTIVITY_EVENTS_PER_BATCH,
+  PROCESS_ATTRIBUTION_KEYS, USB_ATTRIBUTION_KEYS,
+  validateProcessAttribution, processAttributionColumns, validateUsbAttribution, usbAttributionColumns,
+} = require('../lib/userActivity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
@@ -24,6 +29,17 @@ const {
 } = require('../lib/textFindingEvents');
 
 const router = express.Router();
+
+// Splits the user-attribution fields (migration 0058) off an agent event so
+// a module validator that refuses unknown fields still sees the shape it
+// knows. Returns [rest, picked].
+function splitKeys(item, keys) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return [item, {}];
+  const rest = {};
+  const picked = {};
+  for (const [k, v] of Object.entries(item)) (keys.includes(k) ? picked : rest)[k] = v;
+  return [rest, picked];
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEARTBEAT_INTERVAL_SECONDS = Number(process.env.HEARTBEAT_INTERVAL_SECONDS || 30);
@@ -322,6 +338,9 @@ router.get('/policy', async (req, res) => {
       // (migration 0056); null = every screenshot setting at its default
       // (detection only, nothing enforced).
       screenshot_config: p.screenshot_config ?? null,
+      // Only meaningful for monitor_user_activity (migration 0058); null =
+      // every user activity setting at its default.
+      user_activity_config: p.user_activity_config ?? null,
     })),
     resolved_hash: resolvedHash,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
@@ -869,19 +888,59 @@ router.post('/usb-events', async (req, res) => {
   if (events.length > MAX_USB_EVENTS_PER_BATCH) {
     return res.status(400).json({ error: `events must not exceed ${MAX_USB_EVENTS_PER_BATCH} per batch` });
   }
+  const split = events.map((e) => splitKeys(e, USB_ATTRIBUTION_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateUsbEventItem(events[i], i);
+    const validationError = validateUsbEventItem(split[i][0], i) || validateUsbAttribution(split[i][1], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
-  // Oldest first, so the inventory trigger sees events in order.
-  const rows = events.map((item) => toUsbRow(endpoint.id, item))
+  // Oldest first, so the inventory trigger sees events in order. Attribution
+  // (0058) is the console-session user, or none -- see lib/userActivity.js.
+  const rows = split.map(([item, attribution]) => ({ ...toUsbRow(endpoint.id, item), ...usbAttributionColumns(attribution) }))
     .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
   const { error } = await supabase.from('usb_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
     console.error('[usb-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/user-activity-events -- monitor_user_activity (migration
+// 0058): Windows session lifecycle, input-idle transitions and per-hour
+// application foreground usage. Metadata only. Ingested once per event_id;
+// user_sessions is kept by a trigger. Older agents never call this.
+router.post('/user-activity-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_USER_ACTIVITY_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_USER_ACTIVITY_EVENTS_PER_BATCH} per batch` });
+  }
+  const now = Date.now();
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateUserActivityEventItem(events[i], i, now);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  // Oldest first, so the session trigger sees a batch in event order (it is
+  // order-tolerant anyway: state only moves forward in event time).
+  const rows = events.map((item) => toUserActivityRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('user_activity_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[user-activity-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
   return res.status(200).json({ ok: true, inserted: rows.length });
@@ -1037,17 +1096,23 @@ router.post('/browser-upload-events', async (req, res) => {
     return res.status(400).json({ error: `events must not exceed ${MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH} per batch` });
   }
 
+  // User attribution (0058): the browser process's own account, validated
+  // separately so the module validators keep their exact field lists.
+  const split = events.map((e) => splitKeys(e, PROCESS_ATTRIBUTION_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = isPhase1Event(events[i])
-      ? validatePhase1BrowserUploadEvent(events[i], i)
-      : validateBrowserUploadEventItem(events[i], i);
+    const [item, attribution] = split[i];
+    const validationError = (isPhase1Event(item)
+      ? validatePhase1BrowserUploadEvent(item, i)
+      : validateBrowserUploadEventItem(item, i)) || validateProcessAttribution(attribution, `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
-  const legacyRows = events.filter((e) => !isPhase1Event(e)).map((item) => toLegacyBrowserUploadRow(endpoint.id, item));
-  const phase1Rows = events.filter(isPhase1Event).map((item) => toBrowserUploadRow(endpoint.id, item));
+  const legacyRows = split.filter(([e]) => !isPhase1Event(e))
+    .map(([item, attribution]) => ({ ...toLegacyBrowserUploadRow(endpoint.id, item), ...processAttributionColumns(attribution) }));
+  const phase1Rows = split.filter(([e]) => isPhase1Event(e))
+    .map(([item, attribution]) => ({ ...toBrowserUploadRow(endpoint.id, item), ...processAttributionColumns(attribution) }));
 
   // Idempotent rows first: if they fail (e.g. a manager without migration
   // 0041), nothing is stored and the agent's retry can't duplicate the
@@ -1388,7 +1453,10 @@ router.post('/phishing-url-events', async (req, res) => {
   }
 
   for (let i = 0; i < events.length; i++) {
-    const validationError = validatePhishingUrlEventItem(events[i], i);
+    const validationError = validatePhishingUrlEventItem(events[i], i)
+      || validateProcessAttribution(events[i], `events[${i}]`)
+      || (events[i].source === 'email' && events[i].user_attribution === 'process_token'
+        ? `events[${i}]: email events are not attributed to a browser process` : null);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
@@ -1396,6 +1464,8 @@ router.post('/phishing-url-events', async (req, res) => {
 
   const rows = events.map((item) => ({
     endpoint_id: endpoint.id,
+    // The browser process's own account (0058), never the console user.
+    ...processAttributionColumns(item),
     host: item.host,
     match_type: item.match_type,
     blocklist_source: item.blocklist_source || null,

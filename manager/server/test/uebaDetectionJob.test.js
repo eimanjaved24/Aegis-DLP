@@ -19,7 +19,7 @@ const { resolvePersistenceConfig } = require('../src/lib/ueba/persistenceConfig'
 const { loadAnomalyConfigFromEnv } = require('../src/lib/ueba/anomalyConfig');
 const lock = require('../src/lib/ueba/detection/lock');
 const {
-  JOB, readDetectionJobSettings, validateDailyPersistence, createDetectionJob, startUebaDetectionJob,
+  JOB, readDetectionJobSettings, validateDailyPersistence, createDetectionJob, startUebaDetectionJob, withDailyPersistenceDefault,
 } = require('../src/lib/ueba/detection/scheduler');
 
 const ALICE = 'acme\\alice';
@@ -159,9 +159,24 @@ describe('startup', () => {
     assert.equal(sink.lines[0].event, 'disabled');
   });
 
-  test('enabled with the default 24 h persistence window: refuses to start and says why', () => {
+  test('enabled with NO persistence window set: starts with a seven-day window and says so', () => {
+    // Before 0058 work the library default (24 h, 3 anomalies) made the job
+    // refuse to start, so daily detection never ran out of the box.
+    const sink = logSink(); const timers = fakeTimers();
+    const job = startUebaDetectionJob(makeClient(), { env: { UEBA_DETECTION_JOB_ENABLED: 'true' }, log: sink.log, timers, runner: async () => okResult() });
+    assert.ok(job, 'the job starts');
+    assert.equal(timers.calls.length, 1);
+    const note = sink.lines.find((l) => l.event === 'note' && /seven-day persistence window/.test(l.fields.message));
+    assert.ok(note, 'the operator is told which window is in use');
+    assert.equal(note.fields.window_seconds, 604800);
+    assert.equal(withDailyPersistenceDefault({}).env.UEBA_PERSISTENCE_WINDOW_SECONDS, '604800');
+    assert.equal(withDailyPersistenceDefault({ UEBA_PERSISTENCE_WINDOW_SECONDS: '172801' }).defaulted, false);
+    job.stop();
+  });
+
+  test('enabled with an EXPLICIT 24 h persistence window: still refuses to start and says why', () => {
     const sink = logSink(); const timers = fakeTimers(); const client = spyClient();
-    const job = startUebaDetectionJob(client, { env: { UEBA_DETECTION_JOB_ENABLED: 'true' }, log: sink.log, timers });
+    const job = startUebaDetectionJob(client, { env: { UEBA_DETECTION_JOB_ENABLED: 'true', UEBA_PERSISTENCE_WINDOW_SECONDS: '86400' }, log: sink.log, timers });
     assert.equal(job, null);
     assert.equal(timers.calls.length, 0);
     assert.equal(client.calls.length, 0);
