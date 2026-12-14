@@ -39,6 +39,15 @@ test('composite route: auth, roles, MFA and real event rows', async () => {
     assert.deepStrictEqual([body.score, body.level, body.behaviour_status], [78, 'critical', 'insufficient_data']);
     const none = await (await get('admin', 'aal2', 'nobody')).json();
     assert.deepStrictEqual([none.status, none.score], ['insufficient_data', null]);
+    const device = (id, role = 'admin') => fetch(`http://127.0.0.1:${server.address().port}/api/ueba/risk/devices/${id}`,
+      { headers: { authorization: `Bearer ${jwt.sign({ sub: role, aal: 'aal2' }, 'test')}` } });
+    const d = await (await device(endpoint)).json();
+    assert.deepStrictEqual([d.score, d.level, d.attributed_users], [78, 'critical', ['alice']]);
+    const quiet = await (await device(await createEndpoint(db))).json();
+    assert.deepStrictEqual([quiet.status, quiet.score], ['insufficient_data', null]);
+    assert.strictEqual((await device(endpoint, 'read_only')).status, 403);
+    assert.strictEqual((await device('nope')).status, 400);
+    assert.strictEqual((await device('00000000-0000-4000-8000-000000000000')).status, 404);
   } finally {
     server.close();
     Object.assign(supabase, original);

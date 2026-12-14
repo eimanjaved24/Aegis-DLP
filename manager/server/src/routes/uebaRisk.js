@@ -24,6 +24,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { supabase } = require('../lib/supabaseClient');
 const readModel = require('../lib/ueba/api/readModel');
 const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
+const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
 const baselineService = require('../lib/ueba/baseline/service');
 
@@ -77,6 +78,9 @@ router.get('/ueba/risk/users/:userId', ...guard, handle('users/:userId', (req) =
 
 router.get('/ueba/risk/users/:userId/composite', ...guard, handle('users/:userId/composite', (req) =>
   getCompositeRisk(supabase, req.params.userId)));
+
+router.get('/ueba/risk/devices/:endpointId', ...guard, handle('devices/:endpointId', (req) =>
+  getDeviceRisk(supabase, req.params.endpointId)));
 
 router.get('/ueba/risk/users/:userId/history', ...guard, handle('users/:userId/history', (req) =>
   readModel.listRiskHistory(supabase, req.params.userId, req.query, new Date())));
