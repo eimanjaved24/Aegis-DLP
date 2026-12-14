@@ -1,14 +1,17 @@
 'use strict';
-const { scoreEvents, fromBluetoothRow } = require('./eventRisk');
+const { scoreEvents } = require('./eventRisk');
+const { toRiskEvent } = require('./eventRiskAdapters');
 
-// Scores ingested bluetooth rows. Idempotent (insert, ignore conflicts) and
+// Scores ingested rows. Idempotent (insert, ignore conflicts) and
 // never throws: a scoring failure must not reject the agent's events.
-async function recordBluetoothRisk(supabase, rows) {
+async function recordRisk(supabase, source, rows) {
   try {
     const events = new Map();
     for (const row of rows) {
-      if (!events.has(row.event_id)) events.set(row.event_id, { ...fromBluetoothRow({ ...row, id: row.event_id }) });
+      const event = toRiskEvent(source, row);
+      if (!events.has(event.id)) events.set(event.id, event);
     }
+    if (events.size === 0) return true;
     const list = [...events.values()];
     const records = scoreEvents(list).map((s) => ({
       source: s.source, source_event_id: s.event_id, endpoint_id: events.get(s.event_id).deviceId,
@@ -21,8 +24,9 @@ async function recordBluetoothRisk(supabase, rows) {
     if (error) throw new Error(error.message);
     return true;
   } catch (err) {
-    console.error('[event-risk] bluetooth scoring failed:', err.message);
+    console.error('[event-risk] scoring failed:', source, err.message);
     return false;
   }
 }
-module.exports = { recordBluetoothRisk };
+const recordBluetoothRisk = (supabase, rows) => recordRisk(supabase, 'bluetooth', rows);
+module.exports = { recordRisk, recordBluetoothRisk };

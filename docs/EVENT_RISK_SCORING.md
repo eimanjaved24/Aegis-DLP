@@ -24,3 +24,9 @@ No central event engine was found in this snapshot.
 - No retention pruning yet. Apply 0059 before deploying this code, or scoring
   logs an error for each batch.
 - Rollback: revert the route change, then drop the table and its trigger function.
+
+## Update: print, file, USB and browser upload ingest
+Severity rules are in `eventRiskAdapters.js`. Confidence is unknown (x0.7) except
+for browser uploads. File rows have no sensitivity link to PII findings yet.
+A print job can produce several events; later aggregation must group by `job_key`.
+Still not fed: PII, clipboard, phishing, screenshot, network, application, session.

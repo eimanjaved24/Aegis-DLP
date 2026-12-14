@@ -14,7 +14,7 @@ const {
   validateProcessAttribution, processAttributionColumns, validateUsbAttribution, usbAttributionColumns,
 } = require('../lib/userActivity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
-const { recordBluetoothRisk } = require('../lib/ueba/risk/eventRiskStore');
+const { recordBluetoothRisk, recordRisk } = require('../lib/ueba/risk/eventRiskStore');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
@@ -562,6 +562,7 @@ router.post('/file-events', async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
 
+  await recordRisk(supabase, 'file', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -867,6 +868,7 @@ router.post('/print-events', async (req, res) => {
     }
   }
 
+  await recordRisk(supabase, 'print', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -906,6 +908,7 @@ router.post('/usb-events', async (req, res) => {
     console.error('[usb-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
+  await recordRisk(supabase, 'usb', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1134,6 +1137,7 @@ router.post('/browser-upload-events', async (req, res) => {
     }
   }
 
+  await recordRisk(supabase, 'browser_upload', [...phase1Rows, ...legacyRows]);
   return res.status(200).json({ ok: true, inserted: events.length });
 });
 
