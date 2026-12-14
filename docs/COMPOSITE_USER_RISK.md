@@ -14,3 +14,8 @@ Defaults are uncalibrated.
 ## Not done
 No user attribution on event scores, no database, API or incident input yet.
 Overlap between anomalies and their events is damped, not removed.
+
+## API (supersedes "no database, API" above)
+`GET /api/ueba/risk/users/:userId/composite` (admin, auditor, super_admin; MFA
+rules as other UEBA routes). Calculated on request from the stored behaviour
+score and up to 1000 recent event scores. No history, settings or incident input.
