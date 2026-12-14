@@ -14,6 +14,7 @@ const {
   validateProcessAttribution, processAttributionColumns, validateUsbAttribution, usbAttributionColumns,
 } = require('../lib/userActivity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
+const { recordBluetoothRisk } = require('../lib/ueba/risk/eventRiskStore');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
@@ -980,6 +981,7 @@ router.post('/bluetooth-events', async (req, res) => {
     console.error('[bluetooth-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
+  await recordBluetoothRisk(supabase, rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 

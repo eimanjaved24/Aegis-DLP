@@ -16,3 +16,11 @@ other sources, composite/session/device risk, escalation, or dashboard.
 Events carry endpoint_id but no user id, so user attribution needs a join
 against the session data (migration 0058) that does not exist yet.
 No central event engine was found in this snapshot.
+
+## Update: persistence and Bluetooth ingest (supersedes "not wired" above)
+- Migration `0059_event_risk_scores.sql`: immutable rows, one per event and config hash.
+- `POST /api/agents/bluetooth-events` now scores what it ingests. A scoring
+  failure is logged and does not reject events. There is no retry or backfill yet.
+- No retention pruning yet. Apply 0059 before deploying this code, or scoring
+  logs an error for each batch.
+- Rollback: revert the route change, then drop the table and its trigger function.
