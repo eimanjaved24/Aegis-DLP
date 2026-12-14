@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -45,6 +46,19 @@ public sealed class BluetoothDeviceState
     public string LastReason { get; set; } = BluetoothDecisionReasons.DefaultAllow;
     public string? LastRule { get; set; }
     public string LastRemediationAction { get; set; } = BluetoothRemediations.None;
+    // Provenance of the last decision (0060): set only for a versioned policy.
+    public string? LastDecisionId { get; set; }
+    public int? LastPolicyVersion { get; set; }
+    public string? LastPolicyContentHash { get; set; }
+
+    internal void RecordDecision(PolicyDecision<BluetoothDecision> verdict, BluetoothDecision d)
+    {
+        (LastAction, LastReason, LastRule) = (d.Action, d.Reason, d.MatchedRule);
+        var versioned = verdict.Provenance.PolicyVersion is not null;
+        LastDecisionId = versioned ? verdict.DecisionId : null;
+        LastPolicyVersion = versioned ? verdict.Provenance.PolicyVersion : null;
+        LastPolicyContentHash = versioned ? verdict.Provenance.ContentHash : null;
+    }
 }
 
 public sealed class BluetoothStateStore
@@ -121,9 +135,12 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
     private bool _firstScan = true;
     private int _sequence;
 
+    private readonly IPolicyEvaluationService _evaluator;
+
     public BluetoothDeviceMonitor(IBluetoothDeviceSource source, IBluetoothEventSink sink, BluetoothStateStore store, ILogger<BluetoothDeviceMonitor> logger,
-        TimeSpan? rescanInterval = null, bool runThread = true, Func<DateTimeOffset>? clock = null)
+        TimeSpan? rescanInterval = null, bool runThread = true, Func<DateTimeOffset>? clock = null, IPolicyEvaluationService? evaluator = null)
     {
+        _evaluator = evaluator ?? PolicyEvaluationService.Shared;
         _source = source;
         _sink = sink;
         _store = store;
@@ -248,7 +265,13 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
 
         foreach (var d in devices.Values)
         {
-            var decision = BluetoothPolicyEvaluator.Evaluate(snapshot, d);
+            var verdict = _evaluator.Evaluate(BluetoothPolicyRuleSet.Instance, snapshot, d);
+            if (verdict.Detail is not { } decision)
+            {
+                // Fail-static (BluetoothPolicyRuleSet.OnEvaluationFailure).
+                _logger.LogError("[BT] Policy evaluation failed for {Device}: {Detail}. Current state kept; retried next scan.", d.DeviceKey, verdict.Explanation);
+                continue;
+            }
             var decisionKey = $"{decision.Action}|{decision.Reason}|{decision.MatchedRule}|{snapshot.EnforcementActive}|{snapshot.Settings.Remediation}";
             if (!_state.TryGetValue(d.DeviceKey, out var st) || !st.Present)
             {
@@ -260,7 +283,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                 Update(st, d, now, changed: true);
                 var (status, detail, action) = Enforce(d, decision, snapshot, st, now);
                 st.DecisionKey = decisionKey;
-                (st.LastAction, st.LastReason, st.LastRule) = (decision.Action, decision.Reason, decision.MatchedRule);
+                st.RecordDecision(verdict, decision);
                 st.Enforcement = status;
                 st.LastRemediationAction = action;
                 Emit(type, d, st, snapshot, decision, status, detail, prev, reconciling && _hadState, seenBefore, now, action);
@@ -280,7 +303,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             {
                 var decisionChanged = decisionKey != st.DecisionKey;
                 st.DecisionKey = decisionKey;
-                (st.LastAction, st.LastReason, st.LastRule) = (decision.Action, decision.Reason, decision.MatchedRule);
+                st.RecordDecision(verdict, decision);
                 string status; string? detail; string action;
                 if (!snapshot.Settings.ApplyToPairedDevices && shouldRemediate && !agentDisabled && !reconciling && decisionChanged)
                     (status, detail, action) = (BluetoothEnforcementStatuses.NotRequested,
@@ -467,7 +490,12 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             stage, remediationAction, enforcement, Truncate(detail, 300),
             risk.Score, risk.Band, risk.Factors.Select(f => new BluetoothRiskFactorItem(f.Code, f.Points, Truncate(f.Description, 160)!)).ToList(),
             type != BluetoothEventTypes.Removed && BluetoothRiskScorer.ShouldAlert(decision, enforcement, risk, snapshot)
-                || type == BluetoothEventTypes.Removed && enforcement == BluetoothEnforcementStatuses.RemediatedConfirmed);
+                || type == BluetoothEventTypes.Removed && enforcement == BluetoothEnforcementStatuses.RemediatedConfirmed)
+        {
+            PolicyDecisionId = st.LastDecisionId,
+            PolicyVersion = st.LastDecisionId is null ? null : st.LastPolicyVersion,
+            PolicyContentHash = st.LastDecisionId is null ? null : st.LastPolicyContentHash,
+        };
         try
         {
             _sink.Enqueue(item);

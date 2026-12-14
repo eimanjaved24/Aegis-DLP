@@ -48,7 +48,12 @@ public record PolicyItem(
     [property: JsonPropertyName("screenshot_config")] ScreenshotConfig? ScreenshotConfig = null,
     // Only for type="monitor_user_activity" (migration 0058); null = every
     // setting at its default. See UserActivitySettings.From.
-    [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null);
+    [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null,
+    // Manager migration 0059: the policy's version number and its content
+    // hash (sha256 of its behaviour fields). Null from an older manager.
+    // Carried into decisions as provenance (Services/Policy/PolicyEvaluation.cs).
+    [property: JsonPropertyName("version")] int? Version = null,
+    [property: JsonPropertyName("content_hash")] string? ContentHash = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.
@@ -174,7 +179,10 @@ public record UsbConfig(
 public record PolicyResponse(
     [property: JsonPropertyName("policies")] List<PolicyItem> Policies,
     [property: JsonPropertyName("resolved_hash")] string ResolvedHash,
-    [property: JsonPropertyName("poll_interval_seconds")] int PollIntervalSeconds);
+    [property: JsonPropertyName("poll_interval_seconds")] int PollIntervalSeconds,
+    // Format of resolved_hash (2 since migration 0059). Informational: the
+    // hash is compared as an opaque string, so a format change re-applies once.
+    [property: JsonPropertyName("hash_version")] int? HashVersion = null);
 
 public record PolicyAckRequest(
     [property: JsonPropertyName("policy_ids")] List<string> PolicyIds,

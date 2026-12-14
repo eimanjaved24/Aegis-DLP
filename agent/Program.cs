@@ -2,6 +2,7 @@ using EndpointDlp.Agent;
 using EndpointDlp.Agent.Logging;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Policy;
 using EndpointDlp.Agent.Services;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
@@ -134,7 +135,8 @@ builder.Services.AddSingleton<PrintEventQueue>();
 builder.Services.AddSingleton<PrintPolicyState>();
 builder.Services.AddSingleton<IPrintSpooler, WindowsPrintSpooler>();
 builder.Services.AddSingleton(sp => new PrintJobProcessor(
-    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>()));
+    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>(),
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
 builder.Services.AddSingleton<IPrintMonitor>(sp => new PrintJobMonitor(
     sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintJobProcessor>(), sp.GetRequiredService<PrintPolicyState>(),
     sp.GetRequiredService<ILogger<PrintJobMonitor>>()));
@@ -142,6 +144,9 @@ builder.Services.AddHostedService<PrintEventUploader>();
 // USB device security (monitor_usb_devices / block_usb_devices; legacy
 // block_usb_storage stays on IUsbEnforcer): device inventory, per-device
 // policy and enforcement, and the always-on event uploader.
+// Central policy evaluator (docs/CENTRAL_POLICY_EVALUATOR.md): stateless;
+// modules register their rule sets with it per call.
+builder.Services.AddSingleton<IPolicyEvaluationService>(PolicyEvaluationService.Shared);
 builder.Services.AddSingleton<UsbEventQueue>();
 builder.Services.AddSingleton<IUsbDeviceSource, WindowsUsbDeviceSource>();
 builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
@@ -149,7 +154,8 @@ builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
     // Console-user attribution is added only while monitor_user_activity is on.
     new AttributingUsbEventSink(sp.GetRequiredService<UsbEventQueue>(), sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<IWindowsUserSessions>()),
     new UsbDisabledDeviceStore(),
-    () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>()));
+    () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>(),
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
 builder.Services.AddHostedService<UsbEventUploader>();
 // Bluetooth device security (monitor_bluetooth_devices /
 // block_bluetooth_devices): paired-device inventory, policy, risk and
@@ -158,7 +164,7 @@ builder.Services.AddSingleton<BluetoothEventQueue>();
 builder.Services.AddSingleton<IBluetoothDeviceSource, WindowsBluetoothDeviceSource>();
 builder.Services.AddSingleton<IBluetoothDeviceMonitor>(sp => new BluetoothDeviceMonitor(
     sp.GetRequiredService<IBluetoothDeviceSource>(), sp.GetRequiredService<BluetoothEventQueue>(), new BluetoothStateStore(),
-    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>()));
+    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>(), evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
 builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();

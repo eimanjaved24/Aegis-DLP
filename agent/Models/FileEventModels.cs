@@ -95,7 +95,14 @@ public record PrintEventItem(
     [property: JsonPropertyName("risk_band")] string? RiskBand = null,
     [property: JsonPropertyName("risk_reasons")] List<PrintRiskReasonItem>? RiskReasons = null,
     [property: JsonPropertyName("submitted_at")] string? SubmittedAt = null,
-    [property: JsonPropertyName("observed_at")] string? ObservedAt = null);
+    [property: JsonPropertyName("observed_at")] string? ObservedAt = null)
+{
+    // Decision provenance (manager migration 0060; docs/CENTRAL_POLICY_EVALUATOR.md).
+    // Only sent when the manager supplied a policy version.
+    [JsonPropertyName("policy_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PolicyVersion { get; init; }
+    [JsonPropertyName("policy_content_hash"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyContentHash { get; init; }
+    [JsonPropertyName("policy_decision_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyDecisionId { get; init; }
+}
 
 public record PrintPrinterMeta(
     [property: JsonPropertyName("printer_id")] string PrinterId,

@@ -3,6 +3,8 @@ const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { contentHashOf, RESOLVED_HASH_VERSION } = require('../lib/policyHash');
+const { PROVENANCE_KEYS, validatePolicyProvenance, provenanceColumns } = require('../lib/policyProvenance');
 const { recordHeartbeat: recordUebaLiveness } = require('../lib/ueba/liveness');
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
@@ -300,6 +302,10 @@ router.get('/policy', async (req, res) => {
       type: p.type,
       enabled: p.enabled,
       updated_at: p.updated_at,
+      // Provenance for the agent's policy decisions (migration 0059): the
+      // policy's version number and its content hash. Older agents ignore them.
+      version: Number.isInteger(p.version) ? p.version : null,
+      content_hash: contentHashOf(p),
       // Only meaningful for block_file_copy (null for every other type) --
       // included unconditionally since it's harmless for types that don't
       // use it, same as this route omits target_type/target_id, which the
@@ -343,6 +349,9 @@ router.get('/policy', async (req, res) => {
       user_activity_config: p.user_activity_config ?? null,
     })),
     resolved_hash: resolvedHash,
+    // Format of resolved_hash (lib/policyHash.js). Agents treat the hash as
+    // opaque; the first poll after the switch from v1 re-applies once.
+    hash_version: RESOLVED_HASH_VERSION,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
   });
 });
@@ -840,14 +849,16 @@ router.post('/print-events', async (req, res) => {
     return res.status(400).json({ error: `events must not exceed ${MAX_PRINT_EVENTS_PER_BATCH} per batch` });
   }
 
+  // Decision provenance (0060) is validated apart from the event itself.
+  const split = events.map((e) => splitKeys(e, PROVENANCE_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = validatePrintEventItem(events[i], i);
+    const validationError = validatePrintEventItem(split[i][0], i) || validatePolicyProvenance(split[i][1], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
-  const rows = events.map((item) => toPrintRow(endpoint.id, item));
+  const rows = split.map(([item, provenance]) => ({ ...toPrintRow(endpoint.id, item), ...provenanceColumns(provenance) }));
   const legacyRows = rows.filter((r) => !r.event_id);
   const securityRows = rows.filter((r) => r.event_id);
 
@@ -888,9 +899,16 @@ router.post('/usb-events', async (req, res) => {
   if (events.length > MAX_USB_EVENTS_PER_BATCH) {
     return res.status(400).json({ error: `events must not exceed ${MAX_USB_EVENTS_PER_BATCH} per batch` });
   }
-  const split = events.map((e) => splitKeys(e, USB_ATTRIBUTION_KEYS));
+  // Attribution (0058) and decision provenance (0060) are validated apart
+  // from the USB event itself.
+  const split = events.map((e) => {
+    const [rest, attribution] = splitKeys(e, USB_ATTRIBUTION_KEYS);
+    const [item, provenance] = splitKeys(rest, PROVENANCE_KEYS);
+    return [item, attribution, provenance];
+  });
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateUsbEventItem(split[i][0], i) || validateUsbAttribution(split[i][1], `events[${i}]`);
+    const validationError = validateUsbEventItem(split[i][0], i) || validateUsbAttribution(split[i][1], `events[${i}]`)
+      || validatePolicyProvenance(split[i][2], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
@@ -898,7 +916,9 @@ router.post('/usb-events', async (req, res) => {
 
   // Oldest first, so the inventory trigger sees events in order. Attribution
   // (0058) is the console-session user, or none -- see lib/userActivity.js.
-  const rows = split.map(([item, attribution]) => ({ ...toUsbRow(endpoint.id, item), ...usbAttributionColumns(attribution) }))
+  const rows = split.map(([item, attribution, provenance]) => ({
+    ...toUsbRow(endpoint.id, item), ...usbAttributionColumns(attribution), ...provenanceColumns(provenance),
+  }))
     .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
   const { error } = await supabase.from('usb_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
@@ -965,15 +985,17 @@ router.post('/bluetooth-events', async (req, res) => {
   if (events.length > MAX_BLUETOOTH_EVENTS_PER_BATCH) {
     return res.status(400).json({ error: `events must not exceed ${MAX_BLUETOOTH_EVENTS_PER_BATCH} per batch` });
   }
+  // Decision provenance (0060) is validated apart from the event itself.
+  const split = events.map((e) => splitKeys(e, PROVENANCE_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateBluetoothEventItem(events[i], i);
+    const validationError = validateBluetoothEventItem(split[i][0], i) || validatePolicyProvenance(split[i][1], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
   // Oldest first, so the inventory trigger sees events in order.
-  const rows = events.map((item) => toBluetoothRow(endpoint.id, item))
+  const rows = split.map(([item, provenance]) => ({ ...toBluetoothRow(endpoint.id, item), ...provenanceColumns(provenance) }))
     .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
   const { error } = await supabase.from('bluetooth_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {

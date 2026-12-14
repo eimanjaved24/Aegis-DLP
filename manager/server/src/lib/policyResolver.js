@@ -1,4 +1,4 @@
-const crypto = require('crypto');
+const { computeEffectiveSetHash } = require('./policyHash');
 
 // Precedence when an endpoint matches multiple policies of the same type:
 // device-targeted beats group-targeted beats all-targeted. See migration
@@ -95,19 +95,14 @@ function resolveEffectivePolicies(allPolicies, endpoint) {
   return winners;
 }
 
-// Stable hash over the effective (winning) policy set -- what the agent
-// echoes back on ack, and what sync-status compares against to tell
-// "synced" from "pending". Order-independent (sorted by type) so the same
-// effective set always hashes the same regardless of query order. No
-// exclusion-specific logic needed here: `winners` already reflects the
-// corrected (exclusion-aware, per-tier) resolution by the time it gets
-// here, same as it reflected the old (buggy) resolution before -- this
-// function has always just hashed whatever winners it's handed.
+// Effective-set hash: what the agent echoes back on ack and what sync-status
+// compares against. Since migration 0059 this is hash version 2, over each
+// winner's CONTENT hash (lib/policyHash.js): it changes when what an endpoint
+// enforces changes, and not when a save only bumps updated_at. Order-
+// independent. `winners` already reflects the exclusion-aware, per-tier
+// resolution above.
 function computeResolvedHash(winners) {
-  const normalized = winners
-    .map((p) => ({ id: p.id, type: p.type, enabled: p.enabled, updated_at: p.updated_at }))
-    .sort((a, b) => a.type.localeCompare(b.type));
-  return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+  return computeEffectiveSetHash(winners);
 }
 
 module.exports = {

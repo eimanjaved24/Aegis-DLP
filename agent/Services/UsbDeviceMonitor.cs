@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -88,6 +89,7 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
     private readonly ILogger _logger;
     private readonly TimeSpan _rescanInterval;
     private readonly string _machine = Environment.MachineName;
+    private readonly IPolicyEvaluationService _evaluator;
 
     private readonly object _lifecycle = new();
     private readonly AutoResetEvent _wake = new(false);
@@ -114,12 +116,14 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
         public required string Enforcement;
         public string Scope = UsbEnforcementScopes.None;
         public UsbDecision? Decision;
+        public PolicyDecision<UsbDecision>? Verdict; // the evaluator's envelope of Decision (id, provenance)
         public UsbPolicySnapshot? Snapshot; // the policy the decision and enforcement were made under
     }
 
     public UsbDeviceMonitor(IUsbDeviceSource source, IUsbEventSink sink, UsbDisabledDeviceStore disabledStore, Func<bool> legacyDriverDisabled,
-        ILogger<UsbDeviceMonitor> logger, TimeSpan? rescanInterval = null, bool runThread = true)
+        ILogger<UsbDeviceMonitor> logger, TimeSpan? rescanInterval = null, bool runThread = true, IPolicyEvaluationService? evaluator = null)
     {
+        _evaluator = evaluator ?? PolicyEvaluationService.Shared;
         _source = source;
         _sink = sink;
         _disabledStore = disabledStore;
@@ -243,13 +247,22 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
         var modeKey = $"{snapshot.EnforcementActive}|{snapshot.LegacyBlockUsbStorage}";
         foreach (var d in devices)
         {
-            var decision = Evaluate(snapshot, d);
+            var verdict = _evaluator.Evaluate(UsbPolicyRuleSet.Instance, snapshot, d);
+            if (verdict.Detail is not { } decision)
+            {
+                // Fail-static (UsbPolicyRuleSet.OnEvaluationFailure): no new
+                // decision; a tracked device keeps its decision and enforcement,
+                // a new one is picked up again on the next scan.
+                _logger.LogError("[USB] Policy evaluation failed for {Device}: {Detail}. Current state kept; retried next scan.", d.DeviceKey, verdict.Explanation);
+                if (_tracked.TryGetValue(d.InstanceId, out var kept)) kept.Device = d;
+                continue;
+            }
             var decisionKey = $"{decision.Action}|{decision.Reason}|{decision.MatchedRule}";
             if (!_tracked.TryGetValue(d.InstanceId, out var t))
             {
                 // New connection (or present when monitoring started).
                 var (status, detail, scope) = Enforce(d, decision, snapshot, connected: true);
-                t = new Tracked { Device = d, ConnectionId = Guid.NewGuid().ToString(), DecisionKey = decisionKey, ModeKey = modeKey, Enforcement = status, Scope = scope, Decision = decision, Snapshot = snapshot };
+                t = new Tracked { Device = d, ConnectionId = Guid.NewGuid().ToString(), DecisionKey = decisionKey, ModeKey = modeKey, Enforcement = status, Scope = scope, Decision = decision, Verdict = verdict, Snapshot = snapshot };
                 _tracked[d.InstanceId] = t;
                 Emit(_firstScan ? UsbEventTypes.Discovered : UsbEventTypes.Connected, t, snapshot, decision, status, detail, scope, keyOf, atArrival: !_firstScan);
                 continue;
@@ -271,6 +284,7 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
                     // Admin chose not to apply new blocks to devices already
                     // connected: report the decision, act on the next connect.
                     t.Decision = decision;
+                    t.Verdict = verdict;
                     t.Snapshot = snapshot;
                     Emit(UsbEventTypes.PolicyApplied, t, snapshot, decision, UsbEnforcementStatuses.NotRequested,
                         "not applied to an already-connected device (apply_to_connected_devices is off)", UsbEnforcementScopes.None, keyOf, atArrival: false);
@@ -281,6 +295,7 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
                 t.Enforcement = status;
                 t.Scope = scope;
                 t.Decision = decision;
+                t.Verdict = verdict;
                 t.Snapshot = snapshot;
                 if (decisionChanged || statusChanged)
                     Emit(UsbEventTypes.PolicyApplied, t, snapshot, decision, status, detail, scope, keyOf, atArrival: false);
@@ -440,7 +455,12 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
             Truncate(detail, 300),
             scope,
             UsbEnforcementPlanner.MountPrevention(d, enforcement, atArrival),
-            UsbEnforcementPlanner.ChargingStatus(enforcement));
+            UsbEnforcementPlanner.ChargingStatus(enforcement))
+        {
+            PolicyVersion = Provenance(t)?.PolicyVersion,
+            PolicyContentHash = Provenance(t)?.ContentHash,
+            PolicyDecisionId = Provenance(t) is null ? null : t.Verdict!.DecisionId,
+        };
         try
         {
             _sink.Enqueue(item);
@@ -450,6 +470,11 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
             _logger.LogError(ex, "[USB] Failed to queue the {Type} event for {Device}.", eventType, d.DeviceKey);
         }
     }
+
+    // Provenance is reported only when the manager gave the policy a version
+    // (0059+), which is also when it accepts these event fields (0060).
+    private static PolicyProvenance? Provenance(Tracked t) =>
+        t.Verdict?.Provenance is { PolicyVersion: not null } p ? p : null;
 
     internal static UsbDeviceMeta MetaOf(UsbDevice d, IReadOnlyDictionary<string, string> keyOf) => new(
         d.VendorId, d.ProductId, d.Revision, d.SerialStatus, d.SerialHash, d.SerialSuffix, d.DeviceClass, d.Classes.ToList(),

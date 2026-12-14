@@ -114,6 +114,26 @@ export function deletePolicy(id) {
   return request(`/api/policies/${id}`, { method: 'DELETE' });
 }
 
+// Policy version history (migration 0059).
+export function fetchPolicyVersions(id) {
+  return request(`/api/policies/${id}/versions`);
+}
+
+export function fetchPolicyVersion(id, version) {
+  return request(`/api/policies/${id}/versions/${version}`);
+}
+
+export function comparePolicyVersions(id, from, to) {
+  return request(`/api/policies/${id}/versions/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+}
+
+export function rollbackPolicy(id, version, changeNote) {
+  return request(`/api/policies/${id}/rollback`, {
+    method: 'POST',
+    body: JSON.stringify({ version, change_note: changeNote || undefined }),
+  });
+}
+
 export function fetchPolicySyncStatus(id) {
   return request(`/api/policies/${id}/sync-status`);
 }

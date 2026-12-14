@@ -95,6 +95,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const isEdit = Boolean(policy);
 
   const [name, setName] = useState(policy?.name || '');
+  // Optional reason, kept on the policy version this save creates (0059).
+  const [changeNote, setChangeNote] = useState('');
   const [type, setType] = useState(policy?.type || POLICY_TYPES[0].value);
   const [enabled, setEnabled] = useState(policy ? policy.enabled : true);
   const unavailable = Object.prototype.hasOwnProperty.call(UNAVAILABLE_TYPES, type);
@@ -499,6 +501,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       screenshot_config: screenshotConfig,
       user_activity_config: userActivityConfig,
     };
+    if (changeNote.trim()) payload.change_note = changeNote.trim();
 
     try {
       if (isEdit) {
@@ -994,6 +997,17 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
             Endpoints in this group are skipped by this policy no matter how the target above matches them --
             e.g. "All endpoints" target + "IT" excluded means everyone except IT.
           </p>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-sm font-medium text-slate-700">Reason for change (optional)</label>
+          <input
+            value={changeNote}
+            maxLength={500}
+            onChange={(e) => setChangeNote(e.target.value)}
+            placeholder="Recorded in the policy's version history"
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          />
         </div>
 
         {error && <p className="text-sm text-red-600">{error}</p>}
