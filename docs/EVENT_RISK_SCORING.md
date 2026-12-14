@@ -41,3 +41,8 @@ Still not fed: PII, clipboard, phishing, screenshot, network, application, sessi
 
 Rows scored under v1 are kept. A redelivered event gets an extra v2 row, so
 aggregation must use one row (latest version) per event.
+
+## Attribution (migration 0060)
+Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
+(print job or USB connection). Bluetooth is unattributed. Rows stored before
+0060 stay without a user. Apply 0059 and 0060 before deploying this code.
