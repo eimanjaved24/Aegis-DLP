@@ -3,7 +3,7 @@
 'use strict';
 const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
-const EVENT_RISK_VERSION = 1;
+const EVENT_RISK_VERSION = 2; // 2: enforcement-aware print/USB rules
 const SOURCES = ['pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing',
   'screenshot', 'bluetooth', 'network', 'application', 'session'];
 

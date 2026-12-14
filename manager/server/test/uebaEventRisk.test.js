@@ -13,7 +13,7 @@ test('severity order and informational cap', () => {
 test('weights, sensitivity, confidence, version', () => {
   const x = r.scoreEvent(ev({ sensitivity: 'confidential' }));
   assert.strictEqual(x.score, 94); // 65 * 1.2 * 1.2
-  assert.strictEqual(x.formula_version, 1);
+  assert.strictEqual(x.formula_version, 2);
   assert.ok(r.scoreEvent(ev({ confidence: 'low' })).score < r.scoreEvent(ev()).score);
   assert.notStrictEqual(r.scoreEvent(ev(), r.resolveEventConfig({ sourceWeights: { usb: 1 } })).config_hash, x.config_hash);
 });

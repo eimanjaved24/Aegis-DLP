@@ -30,3 +30,14 @@ Severity rules are in `eventRiskAdapters.js`. Confidence is unknown (x0.7) excep
 for browser uploads. File rows have no sensitivity link to PII findings yet.
 A print job can produce several events; later aggregation must group by `job_key`.
 Still not fed: PII, clipboard, phishing, screenshot, network, application, session.
+
+## Formula v2: enforcement-aware rules (supersedes the print and USB rules above)
+| Event | Severity, confidence | Score |
+|---|---|---|
+| Print blocked, sensitive / other | high / medium, confirmed | 65 / 40 |
+| Print attempted (block failed), sensitive / other | critical / high, confirmed | 85 / 65 |
+| USB block enforced | medium, confirmed | 48 |
+| USB block failed or unconfirmed | high, confirmed | 78 |
+
+Rows scored under v1 are kept. A redelivered event gets an extra v2 row, so
+aggregation must use one row (latest version) per event.
