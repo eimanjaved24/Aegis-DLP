@@ -209,6 +209,12 @@ public sealed class PipeHelperInstance : IHelperInstance
         }
     }
 
+    public async Task<UserNotificationResult?> NotifyAsync(UserNotification notification, TimeSpan timeout, CancellationToken ct)
+    {
+        var connection = Volatile.Read(ref _connection);
+        return connection is null ? null : await connection.NotifyAsync(notification, timeout, ct);
+    }
+
     public async Task StopAsync(CancellationToken ct)
     {
         var connection = Volatile.Read(ref _connection);

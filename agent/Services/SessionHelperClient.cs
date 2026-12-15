@@ -66,13 +66,34 @@ public sealed class SessionHelperClient : ISessionHelperChannel
         }
     }
 
+    private static async Task ReportNotificationAsync(ISessionHelperChannel client, IUserNotificationPresenter presenter, UserNotification n, CancellationToken ct)
+    {
+        UserNotificationResult result;
+        try
+        {
+            result = await presenter.ShowAsync(n, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            result = new UserNotificationResult(n.NotificationId, false, UserNotificationFailures.DisplayFailed);
+        }
+        try
+        {
+            await client.SendAsync(result, ct);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
     public static async Task<int> RunAsync(
         string pipeName,
         int expectedServerSessionId,
         Func<ISessionHelperChannel, IHelperSensors> createSensors,
         CancellationToken ct,
         TimeSpan? connectTimeout = null,
-        Task? sessionEnding = null)
+        Task? sessionEnding = null,
+        IUserNotificationPresenter? presenter = null)
     {
         if (!SessionHelperPipe.IsValidPipeName(pipeName))
         {
@@ -137,6 +158,12 @@ public sealed class SessionHelperClient : ISessionHelperChannel
                         break;
                     case ScreenshotClipboardAction action:
                         sensors.OnScreenshotClipboardAction(action);
+                        break;
+                    case UserNotification notification:
+                        // Shown off the read loop (a dialog stays open until
+                        // the user closes it); the report is sent once the
+                        // dialog is confirmed on screen or known to have failed.
+                        _ = ReportNotificationAsync(client, presenter ?? UserNotificationPresenters.Default, notification, ct);
                         break;
                 }
             }

@@ -55,6 +55,7 @@ public static class SessionHelperProtocol
         [ScreenshotClipboardImage.TypeName] = typeof(ScreenshotClipboardImage),
         [ScreenshotClipboardCleared.TypeName] = typeof(ScreenshotClipboardCleared),
         [UserActivitySample.TypeName] = typeof(UserActivitySample),
+        [UserNotificationResult.TypeName] = typeof(UserNotificationResult),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -63,6 +64,7 @@ public static class SessionHelperProtocol
         [ClipboardVerdict.TypeName] = typeof(ClipboardVerdict),
         [HelperShutdown.TypeName] = typeof(HelperShutdown),
         [ScreenshotClipboardAction.TypeName] = typeof(ScreenshotClipboardAction),
+        [UserNotification.TypeName] = typeof(UserNotification),
     };
 
     public enum Direction { HelperToService, ServiceToHelper }
@@ -574,6 +576,59 @@ public sealed record ScreenshotClipboardAction(uint Sequence) : HelperMessage
     public const string TypeName = "screenshot_clipboard_action";
     [JsonIgnore] public override string Type => TypeName;
     public override string? Validate() => Sequence == 0 ? "sequence is required" : null;
+}
+
+// --- user notifications (Central Enforcement Engine: warn / notify) -----
+// The service asks the helper to show one warning in its own session; the
+// helper answers with what actually happened. Displayed is true only when
+// the helper found the dialog's window on screen -- a message that was sent
+// but not seen is never reported as seen. Text is plain, length-bounded and
+// written by the service (never file, clipboard or screen content).
+public static class UserNotificationSeverities
+{
+    public const string Info = "info";
+    public const string Warning = "warning";
+    public const string Critical = "critical";
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal) { Info, Warning, Critical };
+}
+
+public static class UserNotificationFailures
+{
+    public const string Busy = "busy";                       // too many dialogs already open
+    public const string WindowNotShown = "window_not_shown"; // no dialog window appeared in time
+    public const string DisplayFailed = "display_failed";    // the dialog call failed
+    public const string NotSupported = "not_supported";      // helper build without a display
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal) { Busy, WindowNotShown, DisplayFailed, NotSupported };
+}
+
+public sealed record UserNotification(string NotificationId, string Title, string Message, string Severity) : HelperMessage
+{
+    public const string TypeName = "user_notification";
+    public const int MaxTitleChars = 120;
+    public const int MaxMessageChars = 600;
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        !UserNotificationResult.IsValidId(NotificationId) ? "invalid notification id"
+        : !UserNotificationSeverities.All.Contains(Severity) ? "unknown severity"
+        : SessionHelperProtocol.CheckText(Title, MaxTitleChars, "title", true)
+          ?? SessionHelperProtocol.CheckText(Message, MaxMessageChars, "message", true)
+          ?? (Title.Length == 0 || Message.Length == 0 || Title.Any(char.IsControl) || Message.Any(c => char.IsControl(c) && c != '\n')
+              ? "title and message must be non-empty plain text" : null);
+}
+
+public sealed record UserNotificationResult(string NotificationId, bool Displayed, string? FailureReason) : HelperMessage
+{
+    public const string TypeName = "user_notification_result";
+    [JsonIgnore] public override string Type => TypeName;
+
+    public static bool IsValidId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.Length <= 64 && id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
+
+    public override string? Validate() =>
+        !IsValidId(NotificationId) ? "invalid notification id"
+        : Displayed && FailureReason is not null ? "a displayed notification has no failure reason"
+        : !Displayed && (FailureReason is null || !UserNotificationFailures.All.Contains(FailureReason)) ? "unknown failure reason"
+        : null;
 }
 
 public sealed record HelperShutdown() : HelperMessage

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
@@ -131,24 +132,38 @@ router.delete('/endpoints/:id', requireRole(['admin', 'super_admin']), async (re
   return res.status(204).end();
 });
 
-const VALID_COMMAND_TYPES = new Set([
-  'restart_agent', 'refresh_policy', 'collect_logs',
-  'force_scan', 'lock_workstation', 'restart_endpoint', 'shutdown_endpoint',
-]);
+const {
+  ENFORCEMENT_COMMANDS, ADMIN_COMMANDS, validateEnforcementCommand, commandMac,
+} = require('../lib/enforcement');
+
+const VALID_COMMAND_TYPES = new Set([...ADMIN_COMMANDS, ...ENFORCEMENT_COMMANDS]);
+const ENFORCEMENT_COMMAND_SET = new Set(ENFORCEMENT_COMMANDS);
 
 // POST /api/endpoints/:id/commands
-// admin/super_admin only. Creates a pending remote_commands row. Single-
-// endpoint only for v1. Confirmation for restart_endpoint/
-// shutdown_endpoint is a frontend concern (a modal before this call is
-// even made) -- this route accepts any valid command_type from an
-// admin+ caller regardless.
+// admin/super_admin only (requireRole: MFA (aal2) for both). Creates a
+// pending remote_commands row for ONE endpoint -- no bulk or scheduled
+// commands. The original admin commands (restart_agent ... shutdown_endpoint)
+// are unchanged: their confirmation is a console concern.
+//
+// Enforcement commands (quarantine_file, restore_quarantined_file,
+// kill_process, disable_device, enable_device, notify_user) additionally get
+// (lib/enforcement.js, docs/REMOTE_ENFORCEMENT_COMMANDS.md):
+//   * exact, validated parameters; destructive ones (quarantine, kill,
+//     disable) require confirm_target to repeat the target;
+//   * an expiry (default 15 min, max 24 h) the agent and manager enforce;
+//   * an optional idempotency key (same key = the same command back);
+//   * an integrity code (HMAC keyed by the endpoint's token hash) the agent
+//     verifies before acting.
+// Every command's creation and status change is recorded in
+// remote_command_events by a database trigger.
 router.post('/endpoints/:id/commands', requireRole(['admin', 'super_admin']), async (req, res) => {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
     return res.status(400).json({ error: 'invalid endpoint id' });
   }
 
-  const { command_type: commandType } = req.body || {};
+  const body = req.body || {};
+  const { command_type: commandType } = body;
   if (!commandType || !VALID_COMMAND_TYPES.has(commandType)) {
     return res.status(400).json({ error: `command_type must be one of: ${[...VALID_COMMAND_TYPES].join(', ')}` });
   }
@@ -167,24 +182,119 @@ router.post('/endpoints/:id/commands', requireRole(['admin', 'super_admin']), as
     return res.status(404).json({ error: 'endpoint not found' });
   }
 
+  if (!ENFORCEMENT_COMMAND_SET.has(commandType)) {
+    const { data, error } = await supabase
+      .from('remote_commands')
+      .insert({
+        endpoint_id: id,
+        command_type: commandType,
+        requested_by: req.user.id,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      console.error('[endpoints] command create failed:', error.message);
+      return res.status(500).json({ error: 'failed to create command' });
+    }
+
+    return res.status(201).json(data);
+  }
+
+  const checked = validateEnforcementCommand(commandType, body);
+  if (checked.error) {
+    return res.status(checked.code === 'confirmation_required' ? 428 : 400).json({ error: checked.error, code: checked.code });
+  }
+
+  if (checked.idempotencyKey) {
+    const { data: existing, error: existingError } = await supabase
+      .from('remote_commands')
+      .select('*')
+      .eq('endpoint_id', id)
+      .eq('idempotency_key', checked.idempotencyKey)
+      .maybeSingle();
+    if (existingError) {
+      console.error('[endpoints] idempotency lookup failed:', existingError.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+    if (existing) {
+      const same = existing.command_type === commandType
+        && JSON.stringify(Object.entries(existing.parameters || {}).sort()) === JSON.stringify(Object.entries(checked.parameters).sort());
+      return same
+        ? res.status(200).json(existing)
+        : res.status(409).json({ error: 'idempotency_key was already used for a different command' });
+    }
+  }
+
+  // The integrity key is the endpoint's token hash (service-role only).
+  const { data: secret, error: secretError } = await supabase
+    .from('endpoint_secrets')
+    .select('api_token_hash')
+    .eq('endpoint_id', id)
+    .maybeSingle();
+  if (secretError) {
+    console.error('[endpoints] command key lookup failed:', secretError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!secret?.api_token_hash) {
+    return res.status(409).json({ error: 'the endpoint has no enrolled agent credentials; enforcement commands cannot be sent' });
+  }
+
+  const row = {
+    id: crypto.randomUUID(),
+    endpoint_id: endpoint.id, // as stored (lowercase): the integrity code covers it
+    command_type: commandType,
+    requested_by: req.user.id,
+    requested_role: req.user.role || null,
+    parameters: checked.parameters,
+    expires_at: checked.expiresAt.toISOString(),
+    idempotency_key: checked.idempotencyKey,
+    reason: checked.reason,
+  };
+  row.integrity_mac = commandMac(row, secret.api_token_hash);
+
   const { data, error } = await supabase
     .from('remote_commands')
-    .insert({
-      endpoint_id: id,
-      command_type: commandType,
-      requested_by: req.user.id,
-    })
+    .insert(row)
     .select()
     .single();
 
   if (error) {
-    console.error('[endpoints] command create failed:', error.message);
+    if (error.code === '23505') {
+      return res.status(409).json({ error: 'idempotency_key was already used' });
+    }
+    console.error('[endpoints] enforcement command create failed:', error.message);
     return res.status(500).json({ error: 'failed to create command' });
   }
 
   return res.status(201).json(data);
 });
-const crypto = require('crypto');
+
+// POST /api/endpoints/:id/commands/:commandId/cancel
+// admin/super_admin. Only a command the agent has not picked up yet
+// (pending) can be cancelled; once acknowledged it may already be running.
+router.post('/endpoints/:id/commands/:commandId/cancel', requireRole(['admin', 'super_admin']), async (req, res) => {
+  const { id, commandId } = req.params;
+  if (!UUID_RE.test(id) || !UUID_RE.test(commandId)) {
+    return res.status(400).json({ error: 'invalid id' });
+  }
+  const { data, error } = await supabase
+    .from('remote_commands')
+    .update({ status: 'cancelled', cancelled_by: req.user.id, cancelled_at: new Date().toISOString(), result_code: 'cancelled' })
+    .eq('id', commandId)
+    .eq('endpoint_id', id)
+    .eq('status', 'pending')
+    .select()
+    .maybeSingle();
+  if (error) {
+    console.error('[endpoints] command cancel failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!data) {
+    return res.status(409).json({ error: 'only a pending command of this endpoint can be cancelled' });
+  }
+  return res.status(200).json(data);
+});
 const { hashApiToken } = require('../lib/token'); // reuse the existing sha256 helper, same hashing as agent API tokens
 
 // POST /api/endpoints/:id/uninstall-token

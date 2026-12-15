@@ -32,6 +32,7 @@ const uebaWorkingHoursRouter = require('./routes/uebaWorkingHours');
 const uebaRiskRouter = require('./routes/uebaRisk');
 const userSessionsRouter = require('./routes/userSessions');
 const uebaAlertsRouter = require('./routes/uebaAlerts');
+const enforcementRouter = require('./routes/enforcement');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startNetworkRetention } = require('./lib/networkRetention');
@@ -101,6 +102,7 @@ app.use('/api', uebaWorkingHoursRouter);
 app.use('/api', uebaRiskRouter);
 app.use('/api', userSessionsRouter);
 app.use('/api', uebaAlertsRouter);
+app.use('/api', enforcementRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });

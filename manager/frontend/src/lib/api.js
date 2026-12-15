@@ -499,3 +499,32 @@ export const fetchUebaSessions = (query) => uebaGet('/api/ueba/sessions', query)
 export function transitionUebaAlert(id, action, body = {}) {
   return request(`/api/ueba/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) });
 }
+
+// Enforcement Center (routes/enforcement.js; admin/auditor/super_admin).
+export function fetchEnforcementResults(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(filters)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  }
+  return request(`/api/enforcement/results?${params.toString()}`);
+}
+export function fetchEnforcementSummary(days = 7) {
+  return request(`/api/enforcement/summary?days=${encodeURIComponent(days)}`);
+}
+export function fetchEnforcementResult(id) {
+  return request(`/api/enforcement/results/${encodeURIComponent(id)}`);
+}
+export function fetchEnforcementCommands(endpointId) {
+  return request(`/api/enforcement/commands${endpointId ? `?endpoint_id=${encodeURIComponent(endpointId)}` : ''}`);
+}
+export function fetchEnforcementCommandHistory(id) {
+  return request(`/api/enforcement/commands/${encodeURIComponent(id)}/history`);
+}
+// Remote enforcement command (admin/super_admin with MFA). body:
+// { command_type, parameters, confirm_target?, reason?, expires_in_minutes?, idempotency_key? }
+export function issueEnforcementCommand(endpointId, body) {
+  return request(`/api/endpoints/${endpointId}/commands`, { method: 'POST', body: JSON.stringify(body) });
+}
+export function cancelCommand(endpointId, commandId) {
+  return request(`/api/endpoints/${endpointId}/commands/${commandId}/cancel`, { method: 'POST' });
+}

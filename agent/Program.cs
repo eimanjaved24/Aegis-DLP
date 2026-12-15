@@ -2,6 +2,7 @@ using EndpointDlp.Agent;
 using EndpointDlp.Agent.Logging;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Enforcement;
 using EndpointDlp.Agent.Services.Policy;
 using EndpointDlp.Agent.Services;
 using Microsoft.Extensions.Hosting.WindowsServices;
@@ -128,6 +129,39 @@ builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<AgentHealthCollector>();
 builder.Services.AddHostedService<RemoteCommandWorker>();
+// Central Enforcement Engine (docs/CENTRAL_ENFORCEMENT_ENGINE.md): one
+// dispatcher for every enforcement action, its adapters, and the structured
+// result log (queued locally, uploaded to /api/agents/enforcement-results).
+// Module adapters (USB, Bluetooth, print) are registered by their modules.
+builder.Services.AddSingleton(sp => new EnforcementResultQueue(logger: sp.GetRequiredService<ILogger<EnforcementResultQueue>>()));
+builder.Services.AddSingleton(sp =>
+{
+    var q = new FileQuarantineService(logger: sp.GetRequiredService<ILogger<FileQuarantineService>>());
+    try
+    {
+        q.RecoverInterrupted();
+    }
+    catch (Exception ex)
+    {
+        sp.GetRequiredService<ILogger<FileQuarantineService>>().LogError(ex, "[QUARANTINE] Recovery of interrupted operations failed.");
+    }
+    return q;
+});
+builder.Services.AddSingleton(sp => new ProcessEnforcementService(logger: sp.GetRequiredService<ILogger<ProcessEnforcementService>>()));
+builder.Services.AddSingleton(sp => new UserNotificationService(
+    new HelperNotificationTargets(() => sp.GetRequiredService<SessionHelperSupervisor>(), sp.GetRequiredService<IWindowsUserSessions>()),
+    logger: sp.GetRequiredService<ILogger<UserNotificationService>>()));
+builder.Services.AddSingleton<IEnforcementEngine>(sp =>
+{
+    var engine = new EnforcementEngine(sp.GetRequiredService<ILogger<EnforcementEngine>>());
+    engine.AddSink(sp.GetRequiredService<EnforcementResultQueue>());
+    engine.Register(new AllowAdapter());
+    engine.Register(new FileQuarantineAdapter(sp.GetRequiredService<FileQuarantineService>()));
+    engine.Register(new ProcessEnforcementAdapter(sp.GetRequiredService<ProcessEnforcementService>()));
+    engine.Register(new UserNotificationAdapter(sp.GetRequiredService<UserNotificationService>()));
+    return engine;
+});
+builder.Services.AddHostedService<EnforcementResultUploader>();
 // Print security (monitor_printing / block_sensitive_printing / legacy
 // block_printing): spooler access, per-job decisions, the job monitor and
 // the always-on event uploader.
@@ -136,7 +170,7 @@ builder.Services.AddSingleton<PrintPolicyState>();
 builder.Services.AddSingleton<IPrintSpooler, WindowsPrintSpooler>();
 builder.Services.AddSingleton(sp => new PrintJobProcessor(
     sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>(),
-    evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>(), enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddSingleton<IPrintMonitor>(sp => new PrintJobMonitor(
     sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintJobProcessor>(), sp.GetRequiredService<PrintPolicyState>(),
     sp.GetRequiredService<ILogger<PrintJobMonitor>>()));
@@ -155,7 +189,7 @@ builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
     new AttributingUsbEventSink(sp.GetRequiredService<UsbEventQueue>(), sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<IWindowsUserSessions>()),
     new UsbDisabledDeviceStore(),
     () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>(),
-    evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>(), enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddHostedService<UsbEventUploader>();
 // Bluetooth device security (monitor_bluetooth_devices /
 // block_bluetooth_devices): paired-device inventory, policy, risk and
@@ -164,7 +198,8 @@ builder.Services.AddSingleton<BluetoothEventQueue>();
 builder.Services.AddSingleton<IBluetoothDeviceSource, WindowsBluetoothDeviceSource>();
 builder.Services.AddSingleton<IBluetoothDeviceMonitor>(sp => new BluetoothDeviceMonitor(
     sp.GetRequiredService<IBluetoothDeviceSource>(), sp.GetRequiredService<BluetoothEventQueue>(), new BluetoothStateStore(),
-    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>(), evaluator: sp.GetRequiredService<IPolicyEvaluationService>()));
+    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>(), evaluator: sp.GetRequiredService<IPolicyEvaluationService>(),
+    enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton<ClipboardPolicyState>();
@@ -239,13 +274,14 @@ builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHel
     sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>(),
     sp.GetRequiredService<UserActivityMonitor>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
-builder.Services.AddHostedService(sp => new SessionHelperSupervisor(
+builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
     sp.GetRequiredService<IInteractiveSessionSource>(), sp.GetRequiredService<IHelperInstanceFactory>(),
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
     sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
     sp.GetRequiredService<UserActivityPolicyState>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionHelperSupervisor>());
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

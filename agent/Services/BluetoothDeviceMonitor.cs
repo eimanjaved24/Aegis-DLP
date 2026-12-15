@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Enforcement;
 using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
@@ -136,11 +137,23 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
     private int _sequence;
 
     private readonly IPolicyEvaluationService _evaluator;
+    private readonly IEnforcementEngine _enforcement;
 
     public BluetoothDeviceMonitor(IBluetoothDeviceSource source, IBluetoothEventSink sink, BluetoothStateStore store, ILogger<BluetoothDeviceMonitor> logger,
-        TimeSpan? rescanInterval = null, bool runThread = true, Func<DateTimeOffset>? clock = null, IPolicyEvaluationService? evaluator = null)
+        TimeSpan? rescanInterval = null, bool runThread = true, Func<DateTimeOffset>? clock = null, IPolicyEvaluationService? evaluator = null,
+        IEnforcementEngine? enforcement = null)
     {
         _evaluator = evaluator ?? PolicyEvaluationService.Shared;
+        // Remediation runs through the Central Enforcement Engine: the same
+        // Windows calls as before, dispatched, timed and recorded there.
+        _enforcement = enforcement ?? new EnforcementEngine();
+        _enforcement.Register(new DeviceNodeAdapter("bluetooth-device-node", EnforcementTargetTypes.BluetoothDeviceNode,
+            id => { var r = source.DisableNode(id); return (r.Success, r.Detail); },
+            id => { var r = source.EnableNode(id); return (r.Success, r.Detail); },
+            id => source.NodeStatus(id)));
+        _enforcement.Register(new BluetoothPairingAdapter(
+            address => { var r = source.RemovePairing(address); return (r.Success, r.Detail); },
+            request => request.Parameters.TryGetValue("device_key", out var key) && VerifyUnpaired(key)));
         _source = source;
         _sink = sink;
         _store = store;
@@ -281,7 +294,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                 var type = reconciling && !_hadState ? BluetoothEventTypes.Discovered : BluetoothEventTypes.Paired;
                 var prev = seenBefore ? new BluetoothStateMeta(st.Paired, st.Connected, st.Categories) : null;
                 Update(st, d, now, changed: true);
-                var (status, detail, action) = Enforce(d, decision, snapshot, st, now);
+                var (status, detail, action) = Enforce(d, decision, snapshot, st, now, verdict);
                 st.DecisionKey = decisionKey;
                 st.RecordDecision(verdict, decision);
                 st.Enforcement = status;
@@ -309,7 +322,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                     (status, detail, action) = (BluetoothEnforcementStatuses.NotRequested,
                         "not applied to an already-paired device (apply_to_paired_devices is off)", BluetoothRemediations.None);
                 else
-                    (status, detail, action) = Enforce(d, decision, snapshot, st, now);
+                    (status, detail, action) = Enforce(d, decision, snapshot, st, now, verdict);
                 var statusChanged = status != st.Enforcement;
                 st.Enforcement = status;
                 st.LastRemediationAction = action;
@@ -349,7 +362,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
     // Post-pairing remediation (never pre-pairing prevention), or undoing a
     // previous remediation the policy no longer asks for.
     private (string Status, string? Detail, string Action) Enforce(BluetoothDevice d, BluetoothDecision decision, BluetoothPolicySnapshot snapshot,
-        BluetoothDeviceState st, string now)
+        BluetoothDeviceState st, string now, PolicyDecision<BluetoothDecision> verdict)
     {
         var none = BluetoothRemediations.None;
         if (!(snapshot.EnforcementActive && decision.Action == BluetoothActions.Block))
@@ -379,8 +392,9 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         {
             if (d.Record.Address is null)
                 return (BluetoothEnforcementStatuses.RemediationUnsupported, "no Bluetooth address to remove the pairing by", mode);
-            result = _source.RemovePairing(d.Record.Address);
-            verified = result.Success && VerifyUnpaired(d.DeviceKey);
+            var r = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
+            result = new BluetoothControlResult(Done(r), r.Explanation);
+            verified = result.Success && r.Verified;
             if (verified) st.RemovedByAgent = true;
         }
         else
@@ -389,8 +403,9 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                 return (BluetoothEnforcementStatuses.RemediationUnsupported, "Windows exposes no device node for this device", mode);
             if (d.Record.IsDisabled)
                 return (BluetoothEnforcementStatuses.AlreadyRemediated, "device node already disabled (not by the agent); left as is", mode);
-            result = _source.DisableNode(d.Record.InstanceId);
-            verified = result.Success && _source.NodeStatus(d.Record.InstanceId).Disabled;
+            var r = _enforcement.Execute(Request(EnforcementActions.DisableDevice, EnforcementTargetTypes.BluetoothDeviceNode, d.Record.InstanceId, d.DeviceKey, verdict, decision.Reason));
+            result = new BluetoothControlResult(Done(r), r.Explanation);
+            verified = result.Success && r.Verified;
             if (result.Success) st.AgentDisabledNode = d.Record.InstanceId;
         }
 
@@ -413,6 +428,28 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             mode == BluetoothRemediations.RemovePairing ? "pairing removed after it was made (post-pairing remediation)" : "device node disabled after pairing (post-pairing remediation)", mode);
     }
 
+    private static bool Done(EnforcementResult r) =>
+        r.Attempted && r.Status is EnforcementStatuses.Succeeded or EnforcementStatuses.PartiallySucceeded;
+
+    // Policy-driven when the decision is known; agent_lifecycle when the
+    // agent undoes its own earlier disable.
+    private EnforcementRequest Request(string action, string targetType, string targetId, string? deviceKey,
+        PolicyDecision<BluetoothDecision>? verdict, string reason) => new()
+    {
+        RequestId = Guid.NewGuid().ToString(),
+        Origin = verdict is null ? EnforcementOrigins.AgentLifecycle : EnforcementOrigins.LocalPolicy,
+        SourceModule = "bluetooth",
+        Action = action,
+        TargetType = targetType,
+        TargetId = targetId,
+        Policy = verdict is null ? new EnforcementPolicyRef(ReasonCode: reason) : new EnforcementPolicyRef(
+            verdict.DecisionId, verdict.Provenance.PolicyId, verdict.Provenance.PolicyVersion,
+            verdict.Provenance.PolicyVersion is null ? null : verdict.Provenance.ContentHash, reason),
+        ReasonCode = reason,
+        RequestedAt = _clock(),
+        Parameters = deviceKey is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["device_key"] = deviceKey },
+    };
+
     private bool VerifyUnpaired(string deviceKey)
     {
         for (var i = 0; i < 3; i++)
@@ -431,8 +468,8 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         if (!status.Present) return (BluetoothEnforcementStatuses.NotRequested, null, BluetoothRemediations.None); // restored when it comes back
         if (status.Disabled)
         {
-            var r = _source.EnableNode(node);
-            if (!r.Success) return (BluetoothEnforcementStatuses.RestoreFailed, Truncate(r.Detail, 300), BluetoothRemediations.DisableDevice);
+            var r = _enforcement.Execute(Request(EnforcementActions.EnableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, null, null, "restore_agent_disabled"));
+            if (!Done(r)) return (BluetoothEnforcementStatuses.RestoreFailed, Truncate(r.Explanation, 300), BluetoothRemediations.DisableDevice);
         }
         st.AgentDisabledNode = null;
         st.FailedAttempts = 0;

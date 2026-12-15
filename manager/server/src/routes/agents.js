@@ -1,4 +1,7 @@
 const express = require('express');
+const {
+  validateEnforcementResult, toEnforcementResultRow, isValidAckStatus, COMMAND_STATUSES, FINAL_COMMAND_STATUSES,
+} = require('../lib/enforcement');
 const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
@@ -1602,12 +1605,25 @@ router.post('/screen-text-events', (req, res) =>
     toRow: toScreenTextRow,
   }));
 
-const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
-
-// GET /api/agents/commands -- UNCHANGED from main.
+// GET /api/agents/commands
+// Pending commands for this endpoint, oldest first. Enforcement commands
+// past their expiry are marked expired first (and never handed out); the
+// agent checks expiry, endpoint and integrity again before acting.
 router.get('/commands', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
+
+  const nowIso = new Date().toISOString();
+  const { error: expireError } = await supabase
+    .from('remote_commands')
+    .update({ status: 'expired', result_code: 'expired', result: 'expired before the agent picked it up' })
+    .eq('endpoint_id', endpoint.id)
+    .eq('status', 'pending')
+    .lt('expires_at', nowIso);
+  if (expireError) {
+    console.error('[commands] expiry sweep failed:', expireError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
 
   const { data, error } = await supabase
     .from('remote_commands')
@@ -1624,7 +1640,15 @@ router.get('/commands', async (req, res) => {
   return res.status(200).json({ commands: data || [] });
 });
 
-// POST /api/agents/commands/:id/ack -- UNCHANGED from main.
+// POST /api/agents/commands/:id/ack
+// Status report for one of this endpoint's commands. Lifecycle (enforced by
+// the remote_commands_guard trigger, 0061):
+//   pending -> acknowledged -> [accepted -> executing ->] completed | failed |
+//   partially_succeeded   (and expired / cancelled before execution).
+// Acknowledged only means the agent received it. Re-sending the current
+// status is a no-op (idempotent); a finished command never changes.
+// enforcement_result (enforcement commands, on completion): the structured
+// result, stored in enforcement_results and linked to the command.
 router.post('/commands/:id/ack', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -1634,17 +1658,58 @@ router.post('/commands/:id/ack', async (req, res) => {
     return res.status(400).json({ error: 'invalid command id' });
   }
 
-  const { status, result } = req.body || {};
-  if (!status || !VALID_COMMAND_STATUSES.has(status) || status === 'pending') {
-    return res.status(400).json({ error: 'status must be one of: acknowledged, completed, failed' });
+  const { status, result, enforcement_result: enforcementResult } = req.body || {};
+  if (!status || !isValidAckStatus(status)) {
+    return res.status(400).json({ error: `status must be one of: ${COMMAND_STATUSES.filter((s) => s !== 'pending').join(', ')}` });
   }
-  if (result !== undefined && result !== null && typeof result !== 'string') {
-    return res.status(400).json({ error: 'result must be a string or null' });
+  if (result !== undefined && result !== null && (typeof result !== 'string' || result.length > 4000)) {
+    return res.status(400).json({ error: 'result must be a string (at most 4000 characters) or null' });
+  }
+  if (enforcementResult !== undefined && enforcementResult !== null) {
+    const invalid = validateEnforcementResult(enforcementResult);
+    if (invalid) return res.status(400).json({ error: `enforcement_result: ${invalid}` });
+    if (enforcementResult.remote_command_id !== id) {
+      return res.status(400).json({ error: 'enforcement_result must belong to this command' });
+    }
+    if (!FINAL_COMMAND_STATUSES.has(status)) {
+      return res.status(400).json({ error: 'enforcement_result is only accepted with a final status' });
+    }
+  }
+
+  const { data: current, error: currentError } = await supabase
+    .from('remote_commands')
+    .select('*')
+    .eq('id', id)
+    .eq('endpoint_id', endpoint.id)
+    .maybeSingle();
+  if (currentError) {
+    console.error('[commands] ack lookup failed:', currentError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!current) {
+    return res.status(404).json({ error: 'command not found for this endpoint' });
+  }
+  if (current.status === status && FINAL_COMMAND_STATUSES.has(status)) {
+    return res.status(200).json(current); // a repeated final report: nothing changes
+  }
+
+  if (enforcementResult) {
+    const { error: resultError } = await supabase
+      .from('enforcement_results')
+      .upsert(toEnforcementResultRow(enforcementResult, endpoint.id), { onConflict: 'id', ignoreDuplicates: true });
+    if (resultError) {
+      console.error('[commands] enforcement result store failed:', resultError.message);
+      return res.status(resultError.code === '23514' || resultError.code === '23503' ? 400 : 500).json({ error: 'could not store the enforcement result' });
+    }
   }
 
   const update = { status };
   if (result !== undefined) {
     update.result = result;
+  }
+  if (enforcementResult) {
+    update.enforcement_result_id = enforcementResult.result_id;
+    update.result_code = enforcementResult.result_code;
   }
 
   const { data, error } = await supabase
@@ -1656,6 +1721,9 @@ router.post('/commands/:id/ack', async (req, res) => {
     .maybeSingle();
 
   if (error) {
+    if (error.code === '23514') {
+      return res.status(409).json({ error: `command status ${current.status} cannot change to ${status}` });
+    }
     console.error('[commands] ack failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
@@ -1664,6 +1732,52 @@ router.post('/commands/:id/ack', async (req, res) => {
   }
 
   return res.status(200).json(data);
+});
+
+// POST /api/agents/enforcement-results
+// Batch of structured results from the agent's Central Enforcement Engine
+// (policy-driven, module-reported, agent-lifecycle and remote). Idempotent
+// on the agent's result id. A result naming a remote command that is not
+// this endpoint's is refused.
+router.post('/enforcement-results', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const results = req.body?.results;
+  if (!Array.isArray(results) || results.length === 0 || results.length > 200) {
+    return res.status(400).json({ error: 'results must be a non-empty array of at most 200 results' });
+  }
+  for (let i = 0; i < results.length; i += 1) {
+    const invalid = validateEnforcementResult(results[i]);
+    if (invalid) return res.status(400).json({ error: `results[${i}]: ${invalid}` });
+  }
+
+  const commandIds = [...new Set(results.map((r) => r.remote_command_id).filter(Boolean))];
+  if (commandIds.length > 0) {
+    const { data: owned, error: ownedError } = await supabase
+      .from('remote_commands')
+      .select('id')
+      .eq('endpoint_id', endpoint.id)
+      .in('id', commandIds);
+    if (ownedError) {
+      console.error('[enforcement-results] command lookup failed:', ownedError.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+    const ownedIds = new Set((owned || []).map((c) => c.id));
+    const foreign = commandIds.find((c) => !ownedIds.has(c));
+    if (foreign) return res.status(400).json({ error: 'a result names a remote command of another endpoint' });
+  }
+
+  const rows = results.map((r) => toEnforcementResultRow(r, endpoint.id));
+  const { data, error } = await supabase
+    .from('enforcement_results')
+    .upsert(rows, { onConflict: 'id', ignoreDuplicates: true })
+    .select('id');
+  if (error) {
+    console.error('[enforcement-results] insert failed:', error.message);
+    return res.status(error.code === '23514' || error.code === '23503' ? 400 : 500).json({ error: 'could not store enforcement results' });
+  }
+  return res.status(200).json({ inserted: (data || []).length });
 });
 
 // POST /api/agents/uninstall-token/verify

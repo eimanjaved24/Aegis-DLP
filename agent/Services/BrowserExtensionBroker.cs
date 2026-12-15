@@ -62,7 +62,7 @@ public sealed class BrowserExtensionBroker : BackgroundService
 
     public BrowserExtensionBroker(
         ILogger<BrowserExtensionBroker> logger, PolicyStore policyStore, ConfigStore configStore, ManagerApiClient api,
-        BrowserUploadEventQueue queue, IOptionsMonitor<AgentOptions> options)
+        BrowserUploadEventQueue queue, IOptionsMonitor<AgentOptions> options, Enforcement.IEnforcementEngine? enforcement = null)
     {
         _logger = logger;
         _policyStore = policyStore;
@@ -73,7 +73,10 @@ public sealed class BrowserExtensionBroker : BackgroundService
         var analyzer = new BrowserUploadFileAnalyzer(BrowserUploadObservationProcessor.LimitsFrom(options.CurrentValue));
         _engine = new BrowserUploadDecisionEngine(analyzer);
         _tracker = new BrowserUploadAttemptTracker(_engine, analyzer, item => _queue.Enqueue(item),
-            reportFullPath: options.CurrentValue.BrowserUploadReportFullPath);
+            reportFullPath: options.CurrentValue.BrowserUploadReportFullPath)
+        {
+            EnforcementEngine = enforcement,
+        };
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

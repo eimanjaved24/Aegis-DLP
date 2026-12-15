@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Services.Enforcement;
 using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
@@ -48,11 +49,16 @@ public sealed class PrintJobProcessor
     private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _recentSensitive = new(StringComparer.Ordinal);
 
     private readonly IPolicyEvaluationService _evaluator;
+    private readonly IEnforcementEngine _enforcement;
 
     public PrintJobProcessor(IPrintSpooler spooler, IPrintEventSink sink, ILogger logger, Func<DateTimeOffset>? now = null, TimeSpan? pollInterval = null,
-        IPolicyEvaluationService? evaluator = null)
+        IPolicyEvaluationService? evaluator = null, IEnforcementEngine? enforcement = null)
     {
         _evaluator = evaluator ?? PolicyEvaluationService.Shared;
+        // Job deletion runs through the Central Enforcement Engine: Enforce()
+        // below is the adapter's operation, unchanged.
+        _enforcement = enforcement ?? new EnforcementEngine();
+        _enforcement.Register(new PrintJobAdapter(operand => Enforce((PendingPrintJob)operand)));
         _spooler = spooler;
         _sink = sink;
         _logger = logger;
@@ -144,7 +150,7 @@ public sealed class PrintJobProcessor
         bool possibleLeakage;
         if (enforce)
         {
-            (enforcementResult, enforcementDetail, possibleLeakage) = Enforce(pending);
+            (enforcementResult, enforcementDetail, possibleLeakage) = EnforceThroughEngine(pending, verdictEnvelope);
         }
         else
         {
@@ -300,6 +306,33 @@ public sealed class PrintJobProcessor
         return started
             ? (PrintEnforcementResults.TooLate, "deleted, but the job had already started printing -- some output may have reached the printer", true)
             : (PrintEnforcementResults.Succeeded, pending.HoldResult == PrintHoldResults.Deleted ? "paused on arrival, then deleted" : "deleted", false);
+    }
+
+    private (string Result, string? Detail, bool PossibleLeakage) EnforceThroughEngine(PendingPrintJob pending, PolicyDecision<PrintDecision> verdict)
+    {
+        var p = verdict.Provenance;
+        var result = _enforcement.Execute(new EnforcementRequest
+        {
+            RequestId = Guid.NewGuid().ToString(),
+            Origin = EnforcementOrigins.LocalPolicy,
+            SourceModule = "print",
+            Action = EnforcementActions.Block,
+            TargetType = EnforcementTargetTypes.PrintJob,
+            TargetId = string.Create(CultureInfo.InvariantCulture, $"{pending.Printer.Name}|{pending.Job.JobId}"),
+            Policy = new EnforcementPolicyRef(verdict.DecisionId, p.PolicyId, p.PolicyVersion, p.PolicyVersion is null ? null : p.ContentHash, verdict.Detail?.Reason),
+            ReasonCode = verdict.Detail?.Reason,
+            RequestedAt = _now(),
+            LocalOperand = pending,
+        });
+        if (result.Data.TryGetValue(PrintJobAdapter.ResultKey, out var code))
+        {
+            result.Data.TryGetValue(PrintJobAdapter.DetailKey, out var detail);
+            return (code, detail, result.Data.TryGetValue(PrintJobAdapter.LeakageKey, out var leak) && leak == "true");
+        }
+        // The engine did not run the adapter (rejected / unsupported / timed
+        // out): never a silent block -- release the held job and say so.
+        Release(pending);
+        return (PrintEnforcementResults.Failed, "enforcement engine: " + result.ResultCode + " -- " + result.Explanation, true);
     }
 
     private int RecentSensitive(string user)

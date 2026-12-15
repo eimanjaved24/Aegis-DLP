@@ -20,6 +20,11 @@ public interface IHelperInstance
 
     Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct);
 
+    // Shows a user notification in this helper's session (null = no answer:
+    // not connected, or no report in time). Default for helpers without it.
+    Task<UserNotificationResult?> NotifyAsync(UserNotification notification, TimeSpan timeout, CancellationToken ct) =>
+        Task.FromResult<UserNotificationResult?>(null);
+
     // Asks the helper to shut down, then terminates it if it doesn't.
     // After this returns the helper process is gone.
     Task StopAsync(CancellationToken ct);
@@ -138,6 +143,12 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     internal IReadOnlyCollection<int> RunningSessions => _running.Keys;
 
+    // Thread-safe view of the running helpers for other services (user
+    // notifications); refreshed after every tick and stop.
+    private IHelperInstance[] _published = Array.Empty<IHelperInstance>();
+    public IReadOnlyList<IHelperInstance> RunningHelpers => Volatile.Read(ref _published);
+    private void Publish() => Volatile.Write(ref _published, _running.Values.Select(v => v.Instance).ToArray());
+
     public HelperPolicy CurrentHelperPolicy()
     {
         var clipboard = _clipboardPolicy.Current;
@@ -192,8 +203,24 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     internal async Task TickAsync(CancellationToken ct)
     {
+        try
+        {
+            await TickCoreAsync(ct);
+        }
+        finally
+        {
+            Publish();
+        }
+    }
+
+    private async Task TickCoreAsync(CancellationToken ct)
+    {
         var policy = CurrentHelperPolicy();
-        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null;
+        // KeepSessionHelperForNotifications: also run helpers (with every
+        // sensor off) so user warnings can be shown without any of the
+        // helper-based policies; off by default.
+        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null
+            || _options.CurrentValue.KeepSessionHelperForNotifications;
         var now = UtcNow();
 
         while (_logoffs?.TryTake(out var loggedOff) == true)
@@ -338,6 +365,18 @@ public sealed class SessionHelperSupervisor : BackgroundService
     }
 
     internal async Task StopAllAsync(string reason)
+    {
+        try
+        {
+            await StopAllCoreAsync(reason);
+        }
+        finally
+        {
+            Publish();
+        }
+    }
+
+    private async Task StopAllCoreAsync(string reason)
     {
         foreach (var sessionId in _running.Keys.ToList())
         {

@@ -59,6 +59,7 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
     private readonly ISessionHelperMessageHandler _handler;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<UserNotificationResult>> _notifications = new(StringComparer.Ordinal);
     private readonly Func<DateTime> _utcNow;
     private readonly TimeSpan _helloTimeout;
 
@@ -134,6 +135,32 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
     {
         Volatile.Write(ref _policy, policy);
         await SendAsync(policy, ct);
+    }
+
+    // Sends one notification and waits for the helper's own report of it.
+    // Null: no report in time (the outcome is unknown, never "displayed").
+    public async Task<UserNotificationResult?> NotifyAsync(UserNotification notification, TimeSpan timeout, CancellationToken ct)
+    {
+        var tcs = new TaskCompletionSource<UserNotificationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_notifications.TryAdd(notification.NotificationId, tcs)) return null;
+        try
+        {
+            await SendAsync(notification, ct);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(timeout);
+            try
+            {
+                return await tcs.Task.WaitAsync(wait.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+        finally
+        {
+            _notifications.TryRemove(notification.NotificationId, out _);
+        }
     }
 
     public async Task SendAsync(HelperMessage message, CancellationToken ct)
@@ -265,6 +292,12 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
                     sample = sample with { Idle = false };
                 }
                 _handler.OnUserActivitySample(_session, sample);
+                return Task.CompletedTask;
+
+            case UserNotificationResult shown:
+                // Only an answer to a notification this connection sent; an
+                // unsolicited one is ignored (it cannot claim anything).
+                if (_notifications.TryGetValue(shown.NotificationId, out var waiter)) waiter.TrySetResult(shown);
                 return Task.CompletedTask;
 
             case HelperStatus status:

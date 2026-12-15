@@ -1,7 +1,10 @@
 // TEST ONLY. A small stand-in for the server's supabase-js client that runs
 // every call as real SQL on a PGlite database with the migrations applied:
-// from(table).select / insert / update / delete with eq / in / order / limit
-// and maybeSingle / single, plus rpc(name, args). Errors carry the PostgreSQL
+// from(table).select / insert / upsert / update / delete with eq / in / lt /
+// lte / gt / gte / order / limit / range and maybeSingle / single, plus
+// rpc(name, args). Embedded relations in a select ("endpoints(hostname)")
+// are ignored (the base row is returned); { count: 'exact' } returns the
+// row count of the page. Errors carry the PostgreSQL
 // SQLSTATE in `code`, as PostgREST does. Enough for routes that write through
 // supabase-js (routes/policies.js); not a general PostgREST emulation.
 
@@ -11,6 +14,8 @@ const ident = (s) => {
 };
 
 function columnsSql(columns) {
+  // Drop embedded relations such as ", endpoints(hostname, display_name)".
+  columns = (columns || '*').replace(/,?\s*[a-z_]+\([^)]*\)/g, '').trim() || '*';
   if (!columns || columns.trim() === '*') return '*';
   return columns.split(',').map((c) => ident(c.trim())).join(', ');
 }
@@ -26,17 +31,31 @@ function postgrestOverDb(db) {
   };
 
   function builder(table) {
-    const state = { op: 'select', columns: '*', where: [], params: [], order: '', limit: '', values: null, returning: null };
+    const state = { op: 'select', columns: '*', where: [], params: [], order: '', limit: '', values: null, returning: null, conflict: '', count: false };
     const p = (v) => {
       state.params.push(v);
       return `$${state.params.length}`;
     };
     const b = {
-      select(columns = '*') {
+      select(columns = '*', opts = {}) {
         if (state.op === 'select') state.columns = columns;
         else state.returning = columns;
+        if (opts.count) state.count = true;
         return b;
       },
+      upsert(values, opts = {}) {
+        state.op = 'insert';
+        state.values = Array.isArray(values) ? values : [values];
+        const target = ident(opts.onConflict || 'id');
+        state.conflict = opts.ignoreDuplicates ? ` on conflict (${target}) do nothing` : ` on conflict (${target}) do update set ${
+          Object.keys(state.values[0]).filter((c) => c !== target).map((c) => `${ident(c)} = excluded.${ident(c)}`).join(', ')}`;
+        return b;
+      },
+      lt(c, v) { state.where.push(`${ident(c)} < ${p(v)}`); return b; },
+      lte(c, v) { state.where.push(`${ident(c)} <= ${p(v)}`); return b; },
+      gt(c, v) { state.where.push(`${ident(c)} > ${p(v)}`); return b; },
+      gte(c, v) { state.where.push(`${ident(c)} >= ${p(v)}`); return b; },
+      range(from, to) { state.limit = ` limit ${Number(to) - Number(from) + 1} offset ${Number(from)}`; return b; },
       insert(values) { state.op = 'insert'; state.values = Array.isArray(values) ? values : [values]; return b; },
       update(values) { state.op = 'update'; state.values = values; return b; },
       delete() { state.op = 'delete'; return b; },
@@ -62,7 +81,7 @@ function postgrestOverDb(db) {
       } else if (state.op === 'insert') {
         const cols = Object.keys(state.values[0]).map(ident);
         const rows = state.values.map((row) => `(${cols.map((c) => p(row[c] === undefined ? null : row[c])).join(', ')})`);
-        sql = `insert into public.${ident(table)} (${cols.join(', ')}) values ${rows.join(', ')}${ret}`;
+        sql = `insert into public.${ident(table)} (${cols.join(', ')}) values ${rows.join(', ')}${state.conflict}${ret}`;
       } else if (state.op === 'update') {
         const sets = Object.entries(state.values).map(([c, v]) => `${ident(c)} = ${p(v)}`);
         sql = `update public.${ident(table)} set ${sets.join(', ')}${where}${ret}`;
@@ -71,7 +90,7 @@ function postgrestOverDb(db) {
       }
       const r = await run(sql, state.params);
       if (r.error) return { data: null, error: r.error };
-      return { data: r.rows, error: null };
+      return state.count ? { data: r.rows, error: null, count: r.rows.length } : { data: r.rows, error: null };
     }
     return b;
   }

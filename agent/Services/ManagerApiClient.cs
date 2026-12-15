@@ -101,6 +101,22 @@ public async Task<PrintEventBatchResponse> UploadPrintEventsAsync(string apiToke
         return result ?? throw new InvalidOperationException("Manager returned an empty print-events response.");
     }
 
+    public async Task<EndpointDlp.Agent.Services.Enforcement.EnforcementResultBatchResponse> UploadEnforcementResultsAsync(
+        string apiToken, EndpointDlp.Agent.Services.Enforcement.EnforcementResultBatchRequest request, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/enforcement-results")
+        {
+            Content = JsonContent.Create(request),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
+
+        using var response = await _http.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<EndpointDlp.Agent.Services.Enforcement.EnforcementResultBatchResponse>(cancellationToken: ct);
+        return result ?? throw new InvalidOperationException("Manager returned an empty enforcement-results response.");
+    }
+
     public async Task<UsbEventBatchResponse> UploadUsbEventsAsync(string apiToken, UsbEventBatchRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/usb-events")
