@@ -1,0 +1,34 @@
+// Device risk on demand. Reuses the event aggregation of compositeRisk.js
+// (dedup, activity groups, decay, repeat cap, source damping). No behaviour part.
+'use strict';
+const readModel = require('../api/readModel');
+const { UUID_RE } = require('../identity');
+const { computeCompositeRisk, resolveCompositeConfig } = require('./compositeRisk');
+
+const DEVICE_RISK_VERSION = 1;
+const MAX_ROWS = 1000;
+
+async function getDeviceRisk(client, endpointId, now = new Date()) {
+  if (!UUID_RE.test(endpointId)) throw new readModel.UebaInputError('endpointId must be a UUID');
+  const found = await client.from('endpoints').select('id').eq('id', endpointId).limit(1);
+  if (found.error) throw new Error(`endpoints: ${found.error.message}`);
+  if (!found.data.length) return null;
+
+  const config = resolveCompositeConfig();
+  const from = new Date(now.getTime() - config.windowDays * 86400000).toISOString();
+  const { data, error } = await client.from('event_risk_scores')
+    .select('source,source_event_id,score,occurred_at,group_key,formula_version,user_id')
+    .eq('endpoint_id', endpointId).gte('occurred_at', from)
+    .order('occurred_at', { ascending: false }).limit(MAX_ROWS);
+  if (error) throw new Error(`event_risk_scores: ${error.message}`);
+  const rows = data.filter((r) => r.score !== null);
+  const result = computeCompositeRisk({ events: rows.map((r) => ({
+    key: `${r.source}:${r.source_event_id}`, score: r.score, source: r.source, groupKey: r.group_key,
+    formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString(),
+  })) }, config, { asOf: now.toISOString() });
+  return { endpoint_id: endpointId, status: result.status, score: result.score, level: result.level,
+    formula_version: DEVICE_RISK_VERSION, config_hash: result.config_hash, as_of: result.as_of,
+    sources: result.sources, events_read: rows.length, truncated: data.length === MAX_ROWS,
+    attributed_users: [...new Set(rows.map((r) => r.user_id).filter(Boolean))].sort() };
+}
+module.exports = { getDeviceRisk };

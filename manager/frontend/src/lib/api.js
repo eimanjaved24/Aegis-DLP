@@ -489,6 +489,8 @@ export const fetchUebaOverview = (query) => uebaGet('/api/ueba/risk/overview', q
 export const fetchUebaRiskUsers = (query) => uebaGet('/api/ueba/risk/users', query);
 export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encodeURIComponent(userId)}/summary`);
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
+export const fetchUebaCompositeRisk = (userId) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/composite`);
+export const fetchUebaDeviceRisk = (id) => uebaGet(`/api/ueba/risk/devices/${encodeURIComponent(id)}`);
 export const fetchUebaAnomalies = (query) => uebaGet('/api/ueba/anomalies', query);
 export const fetchUebaEpisodes = (query) => uebaGet('/api/ueba/persistent-anomalies', query);
 export const fetchUebaAlerts = (query) => uebaGet('/api/ueba/alerts', query);
