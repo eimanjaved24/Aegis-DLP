@@ -1,0 +1,6 @@
+# Your own labelled webcam photos (label_boxes.py default classes: 0 = phone, 1 = camera) -> COCO ids.
+targets: coco80
+mapping:
+  0: cell phone
+  1: null          # no COCO equivalent; boxes dropped (photos with only a camera box are removed)
+unmapped: error

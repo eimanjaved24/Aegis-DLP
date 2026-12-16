@@ -1,0 +1,6 @@
+# Optional: your own remote/book photos labelled with `label_boxes.py --classes remote book` -> COCO ids.
+targets: coco80
+mapping:
+  0: remote
+  1: book
+unmapped: error

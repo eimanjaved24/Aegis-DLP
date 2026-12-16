@@ -1,0 +1,12 @@
+# Dataset tooling + tests (tiny)
+pyyaml>=6
+pillow>=10
+numpy>=1.26
+pytest>=8
+# Training / export / benchmark (install only on the dev machine)
+# On Windows CPU-only, install torch from the CPU index first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+ultralytics>=8.3
+onnx>=1.16
+onnxruntime>=1.18
+psutil>=5.9
