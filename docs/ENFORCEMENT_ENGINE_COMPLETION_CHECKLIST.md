@@ -23,7 +23,8 @@
 
 - [ ] Apply `0061_enforcement_engine.sql` to hosted Supabase (0059 / 0060
       are also not on hosted yet — apply in order).
-- [ ] Renumber the `feature/ueba-event-risk` migrations (0059 / 0060 collide).
+- [x] Renumber the `feature/ueba-event-risk` migrations (0059 / 0060 collided;
+      merged as 0062 / 0063, to be applied after 0061).
 - [ ] Deploy the manager server and the console.
 - [ ] Ship the agent build; existing agents keep working (old command flow is
       unchanged; they simply do not execute the new command types and report

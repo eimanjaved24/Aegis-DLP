@@ -61,8 +61,6 @@ Contract:
 3. The Risk Engine may read `enforcement_results` (e.g. failed or
    unverified blocks raise residual risk) but never writes to it or triggers
    enforcement.
-4. **Migration numbering conflict**: that branch also uses
-   `0059_event_risk_scores.sql` and `0060_event_risk_attribution.sql`, which
-   collide with the pushed `0059_policy_versioning.sql` /
-   `0060_policy_decision_provenance.sql` on main. It must be renumbered (after 0061) before it is
-   merged. That branch was not modified.
+4. **Migration numbering** (resolved at merge): that branch used 0059 and 0060,
+   which main already had. Its migrations are now `0062_event_risk_scores.sql`
+   and `0063_event_risk_attribution.sql`.

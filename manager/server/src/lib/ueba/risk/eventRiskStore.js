@@ -30,7 +30,8 @@ async function recordRisk(supabase, source, rows) {
       source: s.source, source_event_id: s.event_id, endpoint_id: events.get(s.event_id).deviceId,
       occurred_at: events.get(s.event_id).occurredAt, status: s.status, score: s.score, level: s.level,
       formula_version: s.formula_version, config_hash: s.config_hash, input_hash: s.input_hash,
-      factors: JSON.stringify(s.factors), missing: JSON.stringify(s.missing),
+      // As arrays: a JSON.stringify'd value would be stored as a jsonb string.
+      factors: s.factors, missing: s.missing,
     }));
     const { error } = await supabase.from('event_risk_scores')
       .upsert(records, { onConflict: 'source,source_event_id,config_hash', ignoreDuplicates: true });
