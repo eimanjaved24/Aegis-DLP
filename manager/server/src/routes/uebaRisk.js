@@ -92,7 +92,7 @@ router.get('/ueba/risk/ranking', ...guard, handle('ranking', (req) => getRanking
 
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);
-  return { version: active.version, settings: active.settings, versions: await settingsLib.listVersions(supabase) };
+  return { version: active.version, settings: active.settings, effective: active.resolved, versions: await settingsLib.listVersions(supabase) };
 }));
 
 // Changing settings is admin-level: auditors can read but not write.

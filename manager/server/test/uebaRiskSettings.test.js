@@ -61,6 +61,7 @@ test('settings are versioned, role-protected and change only what they name', as
     assert.strictEqual((await call('admin', 'PUT', { settings: { user: { critical: 90 } }, note: 'raise user critical' })).status, 200);
     const read = await (await call('auditor', 'GET')).json();
     assert.strictEqual(read.version, 1);
+    assert.deepStrictEqual([read.effective.user.critical, read.effective.device.critical], [90, 75]);
     assert.strictEqual(read.versions[0].note, 'raise user critical');
     await assert.rejects(db.query('update public.risk_settings_versions set note = null'), /immutable/);
 

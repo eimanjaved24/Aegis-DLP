@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import UebaRiskScores from './UebaRiskScores';
+import UebaRiskSettings from './UebaRiskSettings';
 import { useEndpoints } from '../hooks/useEndpoints';
 import {
   fetchUebaAlerts, fetchUebaAnomalies, fetchUebaEvents, fetchUebaOverview, fetchUebaRiskHistory, fetchUebaRiskUsers,
@@ -18,7 +19,7 @@ import {
 // actions by admin and super_admin only.
 const SECTIONS = [
   ['overview', 'Overview'],
-  ['users', 'Risk by user'], ['scores', 'Risk scores'],
+  ['users', 'Risk by user'], ['scores', 'Risk scores'], ['settings', 'Risk settings'],
   ['anomalies', 'Anomalies'],
   ['alerts', 'Alerts'],
   ['timeline', 'Activity timeline'],
@@ -71,6 +72,7 @@ export default function UebaPage() {
       {section === 'overview' && <Overview onUser={setUser} />}
       {section === 'users' && <RiskUsers onUser={setUser} />}
       {section === 'scores' && <UebaRiskScores />}
+      {section === 'settings' && <UebaRiskSettings />}
       {section === 'anomalies' && <Anomalies onUser={setUser} />}
       {section === 'alerts' && <Alerts onUser={setUser} />}
       {section === 'timeline' && <Timeline />}
