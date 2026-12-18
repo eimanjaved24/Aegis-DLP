@@ -1,6 +1,5 @@
 # Risk engine: test results
-Run on a developer Windows machine: `npm test` in `manager/server` (1650 tests,
-1650 pass, 0 fail; 1635 before the risk work) and `npm run build` in
+Run on a developer Windows machine: `npm test` in `manager/server` (1656 tests, 1656 pass, 0 fail; 1635 before the risk work) and `npm run build` in
 `manager/frontend` (builds). The server tests run serially.
 
 All data in these tests is synthetic. Database tests run the repository
@@ -18,6 +17,9 @@ Windows agent.
 | `uebaCompositeRoute.test.js` | Composite and device API: 401, 403, MFA, 404, 400, stored rows |
 | `uebaRiskSettings.test.js` | Validation, versioning, admin-only writes, immutability, per-level thresholds |
 | `uebaSessionRisk.test.js` | Session isolation, duplicate scores, unknown user, no evidence |
+| `uebaRiskEscalation.test.js` | Open once, no repeat, acknowledge, repeated acknowledge refused, lower, recover, reopen, audit order |
+| `uebaBluetoothRisk.test.js` | Allowlisted, blocklisted, weak identity, never user-attributed, missing score, repeated connections |
+| `uebaRiskAccess.test.js` | Database access on the four new risk tables: read_only sees nothing, auditor reads, no writes, state functions server-only |
 | `uebaRiskRanking.test.js` | Ranking order, filters, formula-version dedupe, option validation |
 
 ## Live check (manual, not automated)
@@ -27,9 +29,10 @@ and the device and composite user scores (36, medium) appeared in the console.
 This used file events only.
 
 ## Not tested
-Bluetooth allowlist/blocklist/unknown device cases, threshold crossing and
-escalation (not built), RLS policies for the authenticated role on the new
-tables, tenant isolation, calculation latency and load, an end-to-end
-multi-source scenario, USB, print and browser-upload ingest against a real agent.
-The behaviour score and composite score have not been shown together for a
-user with a ready baseline (detection jobs failed on connection errors).
+Escalation and the new tables have no HTTP-level role test (the admin-only guard is
+shared with the settings route, which is tested). MFA on the new routes, tenant
+isolation, calculation latency and load, an end-to-end multi-source scenario, USB,
+print and browser-upload ingest against a real agent. Bluetooth tests use
+representative agent scores; the server does not classify devices itself.
+The behaviour score and composite score have not been shown together for a user
+with a ready baseline (detection jobs failed on connection errors).
