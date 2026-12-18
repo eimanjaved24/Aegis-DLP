@@ -26,6 +26,7 @@ const readModel = require('../lib/ueba/api/readModel');
 const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
 const settingsLib = require('../lib/ueba/risk/riskSettings');
 const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
+const { getRanking } = require('../lib/ueba/risk/rankingService');
 const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
 const baselineService = require('../lib/ueba/baseline/service');
@@ -86,6 +87,8 @@ router.get('/ueba/risk/devices/:endpointId', ...guard, handle('devices/:endpoint
 
 router.get('/ueba/risk/sessions/:endpointId/:sessionKey', ...guard, handle('sessions/:endpointId/:sessionKey', (req) =>
   getSessionRisk(supabase, req.params.endpointId, req.params.sessionKey)));
+
+router.get('/ueba/risk/ranking', ...guard, handle('ranking', (req) => getRanking(supabase, req.query)));
 
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);
