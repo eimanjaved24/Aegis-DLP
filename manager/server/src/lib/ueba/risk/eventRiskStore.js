@@ -11,7 +11,8 @@ function attribution(source, row, id) {
   const result = TABLES[source] ? normalizeSourceRow(TABLES[source], { ...row, id }) : null;
   const userId = result?.ok ? result.event.user_id : null;
   const group = (source === 'print' && row.job_key) || (source === 'usb' && row.connection_id) || null;
-  return { user_id: userId, identity_source: userId ? result.event.identity_source || null : null,
+  const session = row.windows_session_id ?? row.attributed_session_id;
+  return { windows_session_id: Number.isInteger(session) ? session : null, user_id: userId, identity_source: userId ? result.event.identity_source || null : null,
     group_key: group ? `${source}:${row.endpoint_id}:${group}` : null };
 }
 

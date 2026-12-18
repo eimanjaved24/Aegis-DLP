@@ -1,5 +1,5 @@
 # Risk configuration (settings v1)
-Migration `0061_risk_settings.sql`; code `lib/ueba/risk/riskSettings.js`.
+Migration `0062_risk_settings.sql`; code `lib/ueba/risk/riskSettings.js`.
 
 Settings are `{ event, user, device }` overrides on the code defaults:
 - `event`: sourceWeights, severityPoints, sensitivity, confidence, bonus, levels

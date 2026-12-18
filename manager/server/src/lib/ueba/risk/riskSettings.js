@@ -13,10 +13,12 @@ class SettingsError extends Error {}
 // Returns the resolved configs, or throws SettingsError (never silently coerces).
 function resolveSettings(settings = {}) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new SettingsError('settings must be an object');
-  for (const k of Object.keys(settings)) if (!['event', 'user', 'device'].includes(k)) throw new SettingsError(`unknown settings group ${k}`);
+  for (const k of Object.keys(settings)) if (!['event', 'user', 'device', 'session'].includes(k)) throw new SettingsError(`unknown settings group ${k}`);
   try {
     return { event: resolveEventConfig(settings.event), user: resolveCompositeConfig(settings.user),
-      device: resolveCompositeConfig(settings.device) };
+      device: resolveCompositeConfig(settings.device),
+      // a session is bounded, so by default its events barely decay
+      session: resolveCompositeConfig({ windowDays: 90, halfLifeDays: 90, ...settings.session }) };
   } catch (err) {
     throw new SettingsError(err.message);
   }
@@ -39,6 +41,7 @@ async function saveSettings(client, actorId, settings, note) {
   const current = await getActiveSettings(client, Infinity);
   const row = { version: current.version + 1, settings, event_config_hash: eventConfigHash(resolved.event),
     user_config_hash: compositeConfigHash(resolved.user), device_config_hash: compositeConfigHash(resolved.device),
+    session_config_hash: compositeConfigHash(resolved.session),
     note: note || null, created_by: actorId };
   const { error } = await client.from('risk_settings_versions').insert(row);
   resetSettingsCache();
