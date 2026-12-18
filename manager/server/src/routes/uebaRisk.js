@@ -26,6 +26,7 @@ const readModel = require('../lib/ueba/api/readModel');
 const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
 const settingsLib = require('../lib/ueba/risk/riskSettings');
 const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
+const esc = require('../lib/ueba/risk/escalationService');
 const { getRanking } = require('../lib/ueba/risk/rankingService');
 const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
@@ -89,6 +90,19 @@ router.get('/ueba/risk/sessions/:endpointId/:sessionKey', ...guard, handle('sess
   getSessionRisk(supabase, req.params.endpointId, req.params.sessionKey)));
 
 router.get('/ueba/risk/ranking', ...guard, handle('ranking', (req) => getRanking(supabase, req.query)));
+
+router.get('/ueba/risk/escalations', ...guard, handle('escalations', (req) => esc.listEscalations(supabase, req.query)));
+
+const adminOnly = [requireAuth, requireRole(['admin', 'super_admin'])];
+router.post('/ueba/risk/escalations/evaluate', ...adminOnly, handle('escalations/evaluate', () => esc.evaluateEscalations(supabase)));
+for (const action of ['acknowledge', 'resolve']) {
+  router.post(`/ueba/risk/escalations/:id/${action}`, ...adminOnly, handle(`escalations/:id/${action}`, async (req) => {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) throw new readModel.UebaInputError('id must be a UUID');
+    const note = req.body?.note;
+    if (note !== undefined && (typeof note !== 'string' || note.length > 500)) throw new readModel.UebaInputError('note must be text up to 500 characters');
+    return esc.actOnEscalation(supabase, req.params.id, action, req.user.id, note);
+  }));
+}
 
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);
