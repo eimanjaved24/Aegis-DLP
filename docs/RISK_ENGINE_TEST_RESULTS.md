@@ -1,0 +1,35 @@
+# Risk engine: test results
+Run on a developer Windows machine: `npm test` in `manager/server` (1650 tests,
+1650 pass, 0 fail; 1635 before the risk work) and `npm run build` in
+`manager/frontend` (builds). The server tests run serially.
+
+All data in these tests is synthetic. Database tests run the repository
+migrations on an in-process PostgreSQL (PGlite), not on Supabase and not on a
+Windows agent.
+
+## Test files added
+| File | Covers |
+|---|---|
+| `uebaEventRisk.test.js` | Severity order, informational cap, weights, sensitivity, confidence, formula version, missing severity, duplicates, invalid config |
+| `uebaEventRiskAdapters.test.js` | Severity rules per source, enforced vs failed blocks, stable ids |
+| `uebaEventRiskIngest.test.js` | Bluetooth scores stored once, immutability |
+| `uebaEventRiskAttribution.test.js` | User id attribution, service accounts and unknown users unattributed |
+| `uebaCompositeRisk.test.js` | Behaviour only, combined, insufficient data, duplicates, activity groups, incidents, many low events, decay |
+| `uebaCompositeRoute.test.js` | Composite and device API: 401, 403, MFA, 404, 400, stored rows |
+| `uebaRiskSettings.test.js` | Validation, versioning, admin-only writes, immutability, per-level thresholds |
+| `uebaSessionRisk.test.js` | Session isolation, duplicate scores, unknown user, no evidence |
+| `uebaRiskRanking.test.js` | Ranking order, filters, formula-version dedupe, option validation |
+
+## Live check (manual, not automated)
+With the installed Windows agent pointed at a local server and the team Supabase:
+file events were ingested, scored 28 (medium), attributed to the Windows user,
+and the device and composite user scores (36, medium) appeared in the console.
+This used file events only.
+
+## Not tested
+Bluetooth allowlist/blocklist/unknown device cases, threshold crossing and
+escalation (not built), RLS policies for the authenticated role on the new
+tables, tenant isolation, calculation latency and load, an end-to-end
+multi-source scenario, USB, print and browser-upload ingest against a real agent.
+The behaviour score and composite score have not been shown together for a
+user with a ready baseline (detection jobs failed on connection errors).
