@@ -43,6 +43,7 @@ const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
 const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
 const { startUebaDetectionJob } = require('./lib/ueba/detection/scheduler');
 const { startUebaRiskJob } = require('./lib/ueba/risk/scheduler');
+const { startRiskEscalationJob } = require('./lib/ueba/risk/escalationJob');
 const { startNetworkUebaJob } = require('./lib/network/networkUeba');
 const { refreshDueBaselines } = require('./lib/ueba/baseline/scheduler');
 const { pruneLiveness } = require('./lib/ueba/liveness');
@@ -138,6 +139,8 @@ app.listen(PORT, () => {
   // alerts -> risk escalation, per user, under its own lease. Separate from
   // the detection job so that job's timing and failure semantics are unchanged.
   const riskJob = startUebaRiskJob(supabase);
+  // Risk escalations for users and devices (opt-in, RISK_ESCALATION_JOB_ENABLED, migration 0066).
+  startRiskEscalationJob(supabase);
   // Network behaviour analytics (opt-in, NETWORK_UEBA_JOB_ENABLED, migration
   // 0057): daily network roll-up -> baselines -> anomalies; a person's counted
   // anomalies join UEBA as activity 'network:<metric>'.

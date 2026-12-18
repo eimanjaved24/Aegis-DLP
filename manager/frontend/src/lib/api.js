@@ -489,6 +489,12 @@ export const fetchUebaOverview = (query) => uebaGet('/api/ueba/risk/overview', q
 export const fetchUebaRiskUsers = (query) => uebaGet('/api/ueba/risk/users', query);
 export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encodeURIComponent(userId)}/summary`);
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
+export const fetchUebaRanking = (params) => uebaGet(`/api/ueba/risk/ranking?${new URLSearchParams(params)}`);
+export const fetchUebaRiskSettings = () => uebaGet('/api/ueba/risk/settings');
+export const saveUebaRiskSettings = (settings, note) => request('/api/ueba/risk/settings', { method: 'PUT', body: JSON.stringify({ settings, note }) });
+export const fetchUebaEscalations = (status) => uebaGet('/api/ueba/risk/escalations', { status });
+export const evaluateUebaEscalations = () => request('/api/ueba/risk/escalations/evaluate', { method: 'POST' });
+export const actUebaEscalation = (id, action, note) => request(`/api/ueba/risk/escalations/${id}/${action}`, { method: 'POST', body: JSON.stringify({ note }) });
 export const fetchUebaCompositeRisk = (userId) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/composite`);
 export const fetchUebaDeviceRisk = (id) => uebaGet(`/api/ueba/risk/devices/${encodeURIComponent(id)}`);
 export const fetchUebaAnomalies = (query) => uebaGet('/api/ueba/anomalies', query);

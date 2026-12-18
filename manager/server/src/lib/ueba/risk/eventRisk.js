@@ -96,4 +96,5 @@ function fromBluetoothRow(row) {
     confidence: row.identity_status === 'address' ? 'high' : 'low' };
 }
 
-module.exports = { EVENT_RISK_VERSION, SOURCES, resolveEventConfig, scoreEvent, scoreEvents, fromBluetoothRow };
+const eventConfigHash = (config) => sha256(canonicalJson({ version: EVENT_RISK_VERSION, config }));
+module.exports = { eventConfigHash, EVENT_RISK_VERSION, SOURCES, resolveEventConfig, scoreEvent, scoreEvents, fromBluetoothRow };

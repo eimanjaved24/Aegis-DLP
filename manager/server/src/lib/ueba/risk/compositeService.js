@@ -2,14 +2,16 @@
 'use strict';
 const readModel = require('../api/readModel');
 const { canonicalUserIdForQuery } = require('../identity');
-const { computeCompositeRisk, resolveCompositeConfig } = require('./compositeRisk');
+const { computeCompositeRisk } = require('./compositeRisk');
+const { getActiveSettings } = require('./riskSettings');
 
 const MAX_ROWS = 1000;
 
 async function getCompositeRisk(client, rawUserId, now = new Date()) {
   const risk = await readModel.getRiskUser(client, rawUserId); // validates the id
   const userId = risk ? risk.user_id : canonicalUserIdForQuery(rawUserId);
-  const config = resolveCompositeConfig();
+  const active = await getActiveSettings(client);
+  const config = active.resolved.user;
   const from = new Date(now.getTime() - config.windowDays * 86400000).toISOString();
   const { data, error } = await client.from('event_risk_scores')
     .select('source,source_event_id,score,occurred_at,group_key,formula_version')
@@ -22,6 +24,6 @@ async function getCompositeRisk(client, rawUserId, now = new Date()) {
   }));
   const result = computeCompositeRisk({ behaviour: risk?.snapshot || null, events }, config, { asOf: now.toISOString() });
   return { user_id: userId, ...result, events_read: events.length, truncated: (data || []).length === MAX_ROWS,
-    incidents_included: false };
+    incidents_included: false, settings_version: active.version };
 }
 module.exports = { getCompositeRisk };

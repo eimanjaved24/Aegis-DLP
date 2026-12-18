@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useEndpoints } from '../hooks/useEndpoints';
-import { fetchUebaCompositeRisk, fetchUebaDeviceRisk } from '../lib/api';
+import { fetchUebaCompositeRisk, fetchUebaDeviceRisk, fetchUebaRanking } from '../lib/api';
 
 const TONE = { low: 'text-slate-900', medium: 'text-amber-700', high: 'text-orange-700', critical: 'text-red-700' };
 
@@ -53,6 +53,62 @@ function Status({ state }) {
   return null;
 }
 
+const SOURCES = ['', 'pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing', 'screenshot', 'bluetooth', 'network', 'application', 'session'];
+
+// Highest-risk users, devices and events. Scores here come from event risk only.
+function Ranking({ onUser, onDevice }) {
+  const [kind, setKind] = useState('users');
+  const [source, setSource] = useState('');
+  const [days, setDays] = useState('7');
+  const [state, setState] = useState({ loading: true });
+  useEffect(() => {
+    let live = true;
+    setState({ loading: true });
+    fetchUebaRanking({ kind, days, limit: '10', ...(source ? { source } : {}) })
+      .then((data) => live && setState({ data }))
+      .catch((e) => live && setState({ error: e.message }));
+    return () => { live = false; };
+  }, [kind, source, days]);
+  const items = state.data?.items || [];
+  return (
+    <section className="space-y-2 md:col-span-2">
+      <h3 className="text-sm font-semibold text-slate-900">Highest risk</h3>
+      <div className="flex flex-wrap gap-2 text-sm">
+        <select aria-label="Ranking type" value={kind} onChange={(e) => setKind(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+          <option value="users">Users</option><option value="devices">Devices</option><option value="events">Events</option>
+        </select>
+        <select aria-label="Source" value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+          {SOURCES.map((s) => <option key={s} value={s}>{s ? s.replace('_', ' ') : 'All sources'}</option>)}
+        </select>
+        <select aria-label="Period" value={days} onChange={(e) => setDays(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+          <option value="1">Last day</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+        </select>
+      </div>
+      <Status state={state} />
+      {!state.loading && !state.error && !items.length && <p className="text-sm text-slate-500">No scored activity for these filters.</p>}
+      {state.data?.truncated && <p className="text-xs text-amber-700">Very busy period: only the most recent events were ranked.</p>}
+      {items.length > 0 && (
+        <table className="w-full text-left text-sm">
+          <thead><tr className="text-xs text-slate-500"><th>{kind === 'events' ? 'Event' : kind === 'users' ? 'User' : 'Device'}</th><th>Score</th><th>Level</th><th>{kind === 'events' ? 'When' : 'Sources'}</th></tr></thead>
+          <tbody>
+            {items.map((i) => {
+              const id = kind === 'events' ? `${i.source}:${i.event_id}` : i.id;
+              const open = kind === 'users' ? () => onUser(i.id) : kind === 'devices' ? () => onDevice(i.id) : undefined;
+              return (
+                <tr key={id} className="border-t border-slate-100">
+                  <td className="py-1">{open ? <button type="button" onClick={open} className="underline">{i.name || i.id}</button> : `${i.source.replace('_', ' ')} · ${i.user_id || 'no user'}`}</td>
+                  <td className={TONE[i.level]}>{i.score}</td><td>{i.level}</td>
+                  <td>{kind === 'events' ? new Date(i.occurred_at).toLocaleString() : i.sources.join(', ')}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
 export default function UebaRiskScores() {
   const { endpoints = [] } = useEndpoints();
   const [name, setName] = useState('');
@@ -62,6 +118,7 @@ export default function UebaRiskScores() {
   const d = device.data;
   return (
     <div className="grid gap-4 md:grid-cols-2">
+      <Ranking onUser={(id) => { setName(id); loadUser(id); }} onDevice={loadDevice} />
       <section className="space-y-2">
         <h3 className="text-sm font-semibold text-slate-900">User risk</h3>
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); loadUser(name.trim()); }}>

@@ -1,5 +1,6 @@
 'use strict';
 const { scoreEvents } = require('./eventRisk');
+const { getActiveSettings } = require('./riskSettings');
 const { toRiskEvent } = require('./eventRiskAdapters');
 const { normalizeSourceRow } = require('../normalize');
 
@@ -10,7 +11,8 @@ function attribution(source, row, id) {
   const result = TABLES[source] ? normalizeSourceRow(TABLES[source], { ...row, id }) : null;
   const userId = result?.ok ? result.event.user_id : null;
   const group = (source === 'print' && row.job_key) || (source === 'usb' && row.connection_id) || null;
-  return { user_id: userId, identity_source: userId ? result.event.identity_source || null : null,
+  const session = row.windows_session_id ?? row.attributed_session_id;
+  return { windows_session_id: Number.isInteger(session) ? session : null, user_id: userId, identity_source: userId ? result.event.identity_source || null : null,
     group_key: group ? `${source}:${row.endpoint_id}:${group}` : null };
 }
 
@@ -24,8 +26,12 @@ async function recordRisk(supabase, source, rows) {
       if (!events.has(event.id)) events.set(event.id, { ...event, attribution: attribution(source, row, event.id) });
     }
     if (events.size === 0) return true;
+    let config;
+    try { config = (await getActiveSettings(supabase)).resolved.event; } catch (err) {
+      console.error('[event-risk] settings unreadable, scoring with defaults:', err.message);
+    }
     const list = [...events.values()];
-    const records = scoreEvents(list).map((s) => ({
+    const records = scoreEvents(list, config).map((s) => ({
       ...events.get(s.event_id).attribution,
       source: s.source, source_event_id: s.event_id, endpoint_id: events.get(s.event_id).deviceId,
       occurred_at: events.get(s.event_id).occurredAt, status: s.status, score: s.score, level: s.level,

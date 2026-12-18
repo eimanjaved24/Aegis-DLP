@@ -75,4 +75,5 @@ function computeCompositeRisk({ behaviour = null, events = [], incidents = [] },
   return { ...out, status: 'scored', score, level: levelFor(score, config) };
 }
 
-module.exports = { COMPOSITE_VERSION, resolveCompositeConfig, computeCompositeRisk };
+const compositeConfigHash = (config) => sha256(canonicalJson({ v: COMPOSITE_VERSION, config }));
+module.exports = { compositeConfigHash, COMPOSITE_VERSION, resolveCompositeConfig, computeCompositeRisk };
