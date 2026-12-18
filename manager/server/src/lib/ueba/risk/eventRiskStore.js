@@ -1,5 +1,6 @@
 'use strict';
 const { scoreEvents } = require('./eventRisk');
+const { getActiveSettings } = require('./riskSettings');
 const { toRiskEvent } = require('./eventRiskAdapters');
 const { normalizeSourceRow } = require('../normalize');
 
@@ -24,8 +25,12 @@ async function recordRisk(supabase, source, rows) {
       if (!events.has(event.id)) events.set(event.id, { ...event, attribution: attribution(source, row, event.id) });
     }
     if (events.size === 0) return true;
+    let config;
+    try { config = (await getActiveSettings(supabase)).resolved.event; } catch (err) {
+      console.error('[event-risk] settings unreadable, scoring with defaults:', err.message);
+    }
     const list = [...events.values()];
-    const records = scoreEvents(list).map((s) => ({
+    const records = scoreEvents(list, config).map((s) => ({
       ...events.get(s.event_id).attribution,
       source: s.source, source_event_id: s.event_id, endpoint_id: events.get(s.event_id).deviceId,
       occurred_at: events.get(s.event_id).occurredAt, status: s.status, score: s.score, level: s.level,

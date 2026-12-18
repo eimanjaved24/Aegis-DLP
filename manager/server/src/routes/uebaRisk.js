@@ -24,6 +24,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { supabase } = require('../lib/supabaseClient');
 const readModel = require('../lib/ueba/api/readModel');
 const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
+const settingsLib = require('../lib/ueba/risk/riskSettings');
 const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
 const baselineService = require('../lib/ueba/baseline/service');
@@ -81,6 +82,23 @@ router.get('/ueba/risk/users/:userId/composite', ...guard, handle('users/:userId
 
 router.get('/ueba/risk/devices/:endpointId', ...guard, handle('devices/:endpointId', (req) =>
   getDeviceRisk(supabase, req.params.endpointId)));
+
+router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
+  const active = await settingsLib.getActiveSettings(supabase, Infinity);
+  return { version: active.version, settings: active.settings, versions: await settingsLib.listVersions(supabase) };
+}));
+
+// Changing settings is admin-level: auditors can read but not write.
+router.put('/ueba/risk/settings', requireAuth, requireRole(['admin', 'super_admin']), async (req, res) => {
+  try {
+    const out = await settingsLib.saveSettings(supabase, req.user.id, req.body?.settings, req.body?.note);
+    return res.status(200).json(out);
+  } catch (err) {
+    if (err instanceof settingsLib.SettingsError) return res.status(400).json({ error: err.message });
+    console.error('[ueba-risk] settings update failed:', err.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+});
 
 router.get('/ueba/risk/users/:userId/history', ...guard, handle('users/:userId/history', (req) =>
   readModel.listRiskHistory(supabase, req.params.userId, req.query, new Date())));
