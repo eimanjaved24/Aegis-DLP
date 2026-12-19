@@ -87,4 +87,4 @@ their tests; and the documents in `docs/`.
 | Escalation | Yes | Database, job, end-to-end | Live | Notifications, flapping, session escalation |
 | SOC dashboard | Ranking, settings, escalations | Ranking tests | Live | Sessions ranking, more filters |
 | Central engine | Adapter and contract | Unit | None | Real engine |
-| Performance | Bounded reads, retention | Synthetic benchmark script | `RISK_ENGINE_PERFORMANCE.md` (sandbox numbers) | Measure on the real stack |
+| Performance | Bounded reads, retention | Synthetic benchmark script | `RISK_ENGINE_PERFORMANCE.md` (synthetic, developer machine) | Measure on the real stack |
