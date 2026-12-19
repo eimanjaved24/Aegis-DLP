@@ -26,7 +26,24 @@ function usbRule(r) {
   return { severity: r.would_block === true ? 'medium' : 'high' };
 }
 
+// PII and clipboard findings carry the agent's own 0..100 risk_score and a numeric confidence.
+const confidenceBand = (c) => { const n = Number(c); return !Number.isFinite(n) ? undefined : n >= 0.9 ? 'high' : n >= 0.7 ? 'medium' : 'low'; };
+const textFinding = (r) => ({ sourceScore: r.risk_score, confidence: confidenceBand(r.confidence) });
+const screenshotRule = (r) => {
+  const sensitive = r.sensitive_status === 'classified' && Array.isArray(r.sensitive_categories) && r.sensitive_categories.length > 0;
+  if (r.event_type === 'screenshot_detected') return { severity: sensitive ? 'high' : 'medium' };
+  return { severity: sensitive ? 'medium' : 'low' }; // a shortcut, a block or a suspicion is weaker than a capture
+};
+// Network events are many. Only events the network module scored at medium or above
+// get a record; baseline snapshots are not new activity. Unscored is not "safe".
+const networkRule = (r) => (r.baseline === true || !(r.risk_score >= 25) ? null : { sourceScore: r.risk_score });
+
 const RULES = {
+  pii: textFinding,
+  clipboard: textFinding,
+  phishing: (r) => ({ severity: r.match_type === 'blocklist' ? 'high' : 'medium' }), // typosquat is weaker evidence
+  screenshot: screenshotRule,
+  network: networkRule,
   print: printRule,
   file: (r) => ({ severity: fileSeverity(r) }),
   usb: usbRule,
@@ -37,6 +54,8 @@ const RULES = {
 function toRiskEvent(source, row) {
   const id = row.event_id || sha256(canonicalJson(JSON.parse(JSON.stringify(row))));
   if (source === 'bluetooth') return fromBluetoothRow({ ...row, id });
-  return { id, source, deviceId: row.endpoint_id, occurredAt: row.occurred_at, ...RULES[source](row) };
+  const rule = RULES[source](row);
+  if (rule === null) return null;
+  return { id, source, deviceId: row.endpoint_id, occurredAt: row.occurred_at || row.observed_at, ...rule };
 }
 module.exports = { toRiskEvent };

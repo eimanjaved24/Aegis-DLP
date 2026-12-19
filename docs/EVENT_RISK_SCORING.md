@@ -46,3 +46,12 @@ aggregation must use one row (latest version) per event.
 Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
 (print job or USB connection). Bluetooth is unattributed. Rows stored before
 0060 stay without a user. Apply 0059 and 0060 before deploying this code.
+
+## Remaining sources (proposed rules: review before relying on them)
+| Source | Rule | Notes |
+|---|---|---|
+| PII, clipboard | The agent's own `risk_score`, weighted; numeric confidence 0.9+ high, 0.7+ medium, else low | PII rows have no user |
+| Phishing | blocklist match: high; typosquat: medium | A visit is not a confirmed compromise |
+| Screenshot | capture with classified sensitive content: high; capture: medium; shortcut or suspicion: low (medium if sensitive) | Session id kept; user not attributed |
+| Network | the network module's `risk_score`, only when it is 25 or more and not a baseline snapshot | Unrecorded is not "safe" |
+| Application, session activity | Not scored | They carry no security signal; they remain behaviour inputs |
