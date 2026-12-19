@@ -36,3 +36,7 @@ print and browser-upload ingest against a real agent. Bluetooth tests use
 representative agent scores; the server does not classify devices itself.
 The behaviour score and composite score have not been shown together for a user
 with a ready baseline (detection jobs failed on connection errors).
+
+Live console check (team Supabase, installed agent): ranking, device and user score lookups, and a settings change (device high threshold 50 to 30) moving the device score from medium to high while user thresholds stayed unchanged. Escalation screen: Evaluate now opened a high escalation for the device; acknowledge and manual resolve were recorded in the audit history (18 Dec 2026).
+
+Live escalation check (team Supabase, 19 Dec 2026): a high device escalation was opened, acknowledged and resolved manually; re-evaluating the same level was suppressed; a higher (critical) level reopened; resetting the thresholds recovered it automatically. The scheduled job was not enabled in this check.
