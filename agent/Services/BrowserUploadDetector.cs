@@ -29,7 +29,13 @@ namespace EndpointDlp.Agent.Services;
 //   4. The flush loop below sends queued events to the manager in batches
 //      (event_id makes a resend harmless).
 //
-// Without a monitor_browser_uploads policy the detector keeps its
+// Steps 1 and 2 need the user's desktop, which the installed service
+// (Session 0) doesn't have: there the per-session helper does them
+// (BrowserHelperSensors) while a monitor_browser_uploads policy applies, and
+// OnHelperFiles continues at step 3. The in-process watcher only runs in an
+// agent started by hand in a user session -- see AgentDesktop.
+//
+// Without a monitor_browser_uploads policy that in-process watcher keeps its
 // pre-Phase 1 behavior: the same files are observed (block_file_copy's
 // extension list or the baseline), events are logged and hashed, but file
 // content is never read for scanning (scan status "not_enabled").
@@ -44,6 +50,9 @@ public class BrowserUploadDetector : BackgroundService
     private readonly FileDialogWatcher _watcher;
     private readonly BrowserUploadObservationProcessor _processor;
     private readonly Channel<PendingObservation> _pending;
+
+    internal bool SenseLocally { get; set; } = AgentDesktop.Available;
+    internal Func<int, string, int, bool?> BrowserInSession { get; set; } = BrowserProcessMonitor.IsBrowserInSession;
 
     private DateTime _lastFlush = DateTime.MinValue;
 
@@ -100,7 +109,10 @@ public class BrowserUploadDetector : BackgroundService
             "evaluation; uploads are never blocked and never confirmed).");
 
         var worker = Task.Run(() => RunAnalysisWorkerAsync(stoppingToken), CancellationToken.None);
-        _watcher.Start();
+        if (SenseLocally)
+        {
+            _watcher.Start();
+        }
 
         try
         {
@@ -161,17 +173,68 @@ public class BrowserUploadDetector : BackgroundService
                     detection.BrowserProcessName, detection.BrowserProcessId, addressBarText is null ? "could not be read" : "did not hold an http(s) address");
             }
 
-            if (!_pending.Writer.TryWrite(new PendingObservation(detection, destination)))
-            {
-                // Backlog full (or shutting down): record the observation without analysis.
-                _logger.LogWarning("Browser upload analysis backlog is full; recording the observation without file analysis.");
-                Record(_processor.ProcessUnanalyzed(detection, destination, CurrentSnapshot(), LegacyMonitored(detection),
-                    "not analyzed: the analysis backlog was full", _options.CurrentValue.BrowserUploadReportFullPath, DateTime.UtcNow));
-            }
+            Submit(detection, destination);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to record a browser file-selection observation.");
+        }
+    }
+
+    private void Submit(BrowserFileDialogDetection detection, BrowserUploadDestinationInfo destination)
+    {
+        if (!_pending.Writer.TryWrite(new PendingObservation(detection, destination)))
+        {
+            // Backlog full (or shutting down): record the observation without analysis.
+            _logger.LogWarning("Browser upload analysis backlog is full; recording the observation without file analysis.");
+            Record(_processor.ProcessUnanalyzed(detection, destination, CurrentSnapshot(), LegacyMonitored(detection),
+                "not analyzed: the analysis backlog was full", _options.CurrentValue.BrowserUploadReportFullPath, DateTime.UtcNow));
+        }
+    }
+
+    // Files a session helper saw in a browser's file dialog. The service
+    // applies its own policy: nothing without monitor_browser_uploads, and
+    // only files in its scope. The browser process may have exited by now
+    // (file dialogs can have their own), but a live one must be that browser
+    // in the helper's own session.
+    internal void OnHelperFiles(InteractiveSessionInfo session, BrowserFilesSelected message)
+    {
+        var snapshot = CurrentSnapshot();
+        if (!snapshot.Active)
+        {
+            return;
+        }
+        if (BrowserInSession(message.BrowserProcessId, message.Browser, session.SessionId) == false)
+        {
+            _logger.LogDebug("[HELPER] Session {Session}: file selection ignored -- pid {Pid} is not that browser in this session.",
+                session.SessionId, message.BrowserProcessId);
+            return;
+        }
+
+        var destination = BrowserUploadDestination.FromAddressBar(message.Host);
+        foreach (var path in message.Paths)
+        {
+            var extension = FileDialogWatcher.SafeGetExtension(path)?.TrimStart('.');
+            if (string.IsNullOrEmpty(extension))
+            {
+                extension = null;
+            }
+            if (!snapshot.IsInScope(extension, _policyStore))
+            {
+                _logger.LogDebug("[HELPER] Session {Session}: a selected file is out of the policy's scope (extension '{Extension}').",
+                    session.SessionId, extension ?? "none");
+                continue;
+            }
+            Submit(new BrowserFileDialogDetection
+            {
+                TimestampUtc = DateTime.UtcNow,
+                BrowserProcessName = message.Browser,
+                BrowserProcessId = message.BrowserProcessId,
+                SelectedFilePath = path,
+                SelectedFileExtension = extension,
+                Confidence = BrowserUploadConfidence.Medium,
+                Notes = FileDialogWatcher.DetectionNotes,
+            }, destination);
         }
     }
 

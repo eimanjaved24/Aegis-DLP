@@ -202,6 +202,7 @@ builder.Services.AddSingleton<IBluetoothDeviceMonitor>(sp => new BluetoothDevice
     enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
+builder.Services.AddSingleton(sp => new BrowserSensingPolicyState(sp.GetRequiredService<PhishingDetectionState>(), AgentDesktop.Available));
 builder.Services.AddSingleton<ClipboardPolicyState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();
 builder.Services.AddSingleton<PhishingBlocklistFeed>();
@@ -225,7 +226,10 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 // Also a singleton: RemoteCommandWorker reaches its on-demand scanner (force_scan).
 builder.Services.AddSingleton<FileActivityWatcher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FileActivityWatcher>());
-builder.Services.AddHostedService<BrowserUploadDetector>();
+// Singletons as well: the session helpers report browser addresses and file
+// dialogs to these two (SessionHelperMessageRouter).
+builder.Services.AddSingleton<BrowserUploadDetector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<BrowserUploadDetector>());
 builder.Services.AddHostedService<BrowserExtensionBroker>();
 // Network monitoring, Phase 1 (monitor_network): connection tables + ETW,
 // metadata only, alerting only. Off unless the policy is enabled.
@@ -238,7 +242,8 @@ builder.Services.AddSingleton<INetworkThreatLookup>(sp => new PhishingFeedNetwor
 // LocalSystem). No packet capture.
 builder.Services.AddSingleton<ITcpFlowCounterSource, WindowsTcpEStats>();
 builder.Services.AddHostedService<NetworkMonitor>();
-builder.Services.AddHostedService<PhishingUrlDetector>();
+builder.Services.AddSingleton<PhishingUrlDetector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PhishingUrlDetector>());
 builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();
 builder.Services.AddSingleton<ISessionHelperProcessLauncher, WindowsSessionHelperProcessLauncher>();
@@ -272,7 +277,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<UserActivityMonito
 builder.Services.AddHostedService<UserActivityEventUploader>();
 builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHelperMessageRouter(
     sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>(),
-    sp.GetRequiredService<UserActivityMonitor>()));
+    sp.GetRequiredService<UserActivityMonitor>(), sp.GetRequiredService<PhishingUrlDetector>(), sp.GetRequiredService<BrowserUploadDetector>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
 builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
@@ -280,7 +285,7 @@ builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
     sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
-    sp.GetRequiredService<UserActivityPolicyState>()));
+    sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<BrowserSensingPolicyState>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionHelperSupervisor>());
 
 var logFilePath = Path.Combine(

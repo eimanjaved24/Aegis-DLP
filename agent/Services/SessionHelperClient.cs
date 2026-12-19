@@ -20,7 +20,7 @@ public sealed class InactiveHelperSensors : IHelperSensors
 {
     public HelperStatus Apply(HelperPolicy policy) =>
         new(ClipboardWatching: false, PasteHookInstalled: false, ScreenCaptureActive: false,
-            Reason: policy.WatchClipboard || policy.CaptureScreenText ? "Sensors are not available in this build." : null);
+            Reason: policy.WatchClipboard || policy.CaptureScreenText || policy.Browser is not null ? "Sensors are not available in this build." : null);
 
     public void OnVerdict(ClipboardVerdict verdict) { }
 
@@ -212,7 +212,8 @@ public static class SessionHelperHost
             : channel => new CompositeHelperSensors(
                 new ClipboardHelperSensors(channel, window),
                 new ScreenshotHelperSensors(channel, window),
-                new UserActivityHelperSensors(channel));
+                new UserActivityHelperSensors(channel),
+                new BrowserHelperSensors(channel));
         return SessionHelperClient
             .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)

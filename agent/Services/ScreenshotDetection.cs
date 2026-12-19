@@ -984,9 +984,14 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
     private readonly ISessionHelperMessageHandler _clipboard;
     private readonly ScreenshotDetectionService _screenshots;
     private readonly UserActivityMonitor? _userActivity;
+    private readonly PhishingUrlDetector? _phishing;
+    private readonly BrowserUploadDetector? _uploads;
 
-    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null)
+    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null,
+        PhishingUrlDetector? phishing = null, BrowserUploadDetector? uploads = null)
     {
+        _phishing = phishing;
+        _uploads = uploads;
         _clipboard = clipboard;
         _screenshots = screenshots;
         _userActivity = userActivity;
@@ -994,6 +999,12 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
 
     public void OnUserActivitySample(InteractiveSessionInfo session, UserActivitySample message) =>
         _userActivity?.OnSample(session, message);
+
+    public void OnBrowserAddress(InteractiveSessionInfo session, BrowserAddressObserved message) =>
+        _phishing?.OnHelperAddress(session, message);
+
+    public void OnBrowserFiles(InteractiveSessionInfo session, BrowserFilesSelected message) =>
+        _uploads?.OnHelperFiles(session, message);
 
     public Task OnClipboardChangedAsync(InteractiveSessionInfo session, ClipboardChanged message, ISessionHelperChannel channel, CancellationToken ct) =>
         _clipboard.OnClipboardChangedAsync(session, message, channel, ct);

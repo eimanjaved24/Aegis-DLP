@@ -551,9 +551,12 @@ public sealed class CompositeHelperSensors : IHelperSensors
     private readonly IHelperSensors _clipboard;
     private readonly ScreenshotHelperSensors _screenshot;
     private readonly UserActivityHelperSensors? _userActivity;
+    private readonly BrowserHelperSensors? _browser;
 
-    public CompositeHelperSensors(IHelperSensors clipboard, ScreenshotHelperSensors screenshot, UserActivityHelperSensors? userActivity = null)
+    public CompositeHelperSensors(IHelperSensors clipboard, ScreenshotHelperSensors screenshot, UserActivityHelperSensors? userActivity = null,
+        BrowserHelperSensors? browser = null)
     {
+        _browser = browser;
         _clipboard = clipboard;
         _screenshot = screenshot;
         _userActivity = userActivity;
@@ -564,12 +567,14 @@ public sealed class CompositeHelperSensors : IHelperSensors
         var clipboard = _clipboard.Apply(policy);
         _userActivity?.Apply(policy.UserActivity);
         var (hook, images, reason) = _screenshot.Apply(policy.Screenshot);
-        var combined = clipboard.Reason is null ? reason : reason is null ? clipboard.Reason : clipboard.Reason + " " + reason;
+        var (dialogs, browserReason) = _browser?.Apply(policy.Browser) ?? (null, null);
+        var reasons = new[] { clipboard.Reason, reason, browserReason }.Where(r => r is not null).ToArray();
+        var combined = reasons.Length == 0 ? null : string.Join(" ", reasons);
         if (combined is not null && combined.Length > SessionHelperProtocol.MaxReasonChars)
         {
             combined = combined[..SessionHelperProtocol.MaxReasonChars];
         }
-        return clipboard with { Reason = combined, ScreenshotHookInstalled = hook, ScreenshotClipboardWatching = images };
+        return clipboard with { Reason = combined, ScreenshotHookInstalled = hook, ScreenshotClipboardWatching = images, FileDialogWatching = dialogs };
     }
 
     public void OnVerdict(ClipboardVerdict verdict) => _clipboard.OnVerdict(verdict);
@@ -578,6 +583,7 @@ public sealed class CompositeHelperSensors : IHelperSensors
 
     public async ValueTask DisposeAsync()
     {
+        if (_browser is not null) await _browser.DisposeAsync();
         if (_userActivity is not null) await _userActivity.DisposeAsync();
         await _screenshot.DisposeAsync();
         await _clipboard.DisposeAsync();

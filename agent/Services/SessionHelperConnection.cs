@@ -25,6 +25,10 @@ public interface ISessionHelperMessageHandler
 
     // monitor_user_activity. Default no-op for handlers without it.
     void OnUserActivitySample(InteractiveSessionInfo session, UserActivitySample message) { }
+
+    // detect_phishing_url / monitor_browser_uploads. Default no-ops likewise.
+    void OnBrowserAddress(InteractiveSessionInfo session, BrowserAddressObserved message) { }
+    void OnBrowserFiles(InteractiveSessionInfo session, BrowserFilesSelected message) { }
 }
 
 public interface ISessionHelperChannel
@@ -292,6 +296,24 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
                     sample = sample with { Idle = false };
                 }
                 _handler.OnUserActivitySample(_session, sample);
+                return Task.CompletedTask;
+
+            case BrowserAddressObserved address:
+                if (policy.Browser is not { ReadAddress: true })
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: browser address dropped -- detect_phishing_url is off.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                _handler.OnBrowserAddress(_session, address);
+                return Task.CompletedTask;
+
+            case BrowserFilesSelected files:
+                if (policy.Browser is not { WatchFileDialogs: true })
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: browser file selection dropped -- monitor_browser_uploads is off.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                _handler.OnBrowserFiles(_session, files);
                 return Task.CompletedTask;
 
             case UserNotificationResult shown:

@@ -2768,6 +2768,14 @@ needs one (sessions aren't even enumerated then).
   restarted with backoff. At logoff the helper reports that its session is
   ending so it isn't relaunched; Windows' own logoff notification is a
   later backstop.
+- **Browser sensing uses it too.** The address bar (`detect_phishing_url`)
+  and browser file dialogs (`monitor_browser_uploads`) are part of the
+  user's desktop, so the helper reads them as well
+  (`BrowserHelperSensors.cs`) and either policy starts a helper. It sends
+  the foreground browser's address when it changes, and the files named in a
+  file dialog plus the page's host; the service checks that the browser
+  belongs to that session, applies the policy's scope and does all the
+  analysis. An agent started by hand with `dotnet run` senses in-process.
 - **What's read.** Plain text only, and only changes made after the helper
   started (content already on the clipboard is never read). Content that
   the source application marks for clipboard monitors to skip -- what

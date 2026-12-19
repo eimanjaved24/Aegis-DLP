@@ -45,7 +45,8 @@ public interface IInteractiveSessionSource
 // a policy needs one, and none otherwise.
 //
 //   * Nothing starts merely because the agent starts: with monitor_clipboard,
-//     block_sensitive_clipboard and detect_screen_text all off, no helper
+//     block_sensitive_clipboard, detect_screen_text and the screenshot,
+//     user-activity, phishing-URL and browser-upload policies all off, no helper
 //     process exists and no session is even enumerated.
 //   * Logon / session switch: a new active session gets a helper on the next
 //     tick. Logoff / disconnect: its helper is stopped.
@@ -107,6 +108,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly ScreenshotPolicyState? _screenshotPolicy;
     private readonly Action<InteractiveSessionInfo>? _onHelperFailed;
     private readonly UserActivityPolicyState? _userActivityPolicy;
+    private readonly BrowserSensingPolicyState? _browserPolicy;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -123,8 +125,11 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // screenshot security reports blocking that is not in effect.
         Action<InteractiveSessionInfo>? onHelperFailed = null,
         // monitor_user_activity: idle / foreground sensing in the helper.
-        UserActivityPolicyState? userActivityPolicy = null)
+        UserActivityPolicyState? userActivityPolicy = null,
+        // detect_phishing_url / monitor_browser_uploads: browser sensing in the helper.
+        BrowserSensingPolicyState? browserPolicy = null)
     {
+        _browserPolicy = browserPolicy;
         _userActivityPolicy = userActivityPolicy;
         _logoffs = logoffs;
         _screenshotPolicy = screenshotPolicy;
@@ -159,13 +164,14 @@ public sealed class SessionHelperSupervisor : BackgroundService
             ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400),
             Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null,
             Screenshot: _screenshotPolicy?.Current.ToHelperPolicy(),
-            UserActivity: _userActivityPolicy?.Current.HelperPolicy);
+            UserActivity: _userActivityPolicy?.Current.HelperPolicy,
+            Browser: _browserPolicy?.ToHelperPolicy(_options.CurrentValue.PhishingUrlPollIntervalSeconds));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "Session helper supervisor starting (no helper runs unless monitor_clipboard, block_sensitive_clipboard or detect_screen_text is enabled).");
+            "Session helper supervisor starting (no helper runs unless a clipboard, screen-text, screenshot, user-activity, phishing-URL or browser-upload policy is enabled).");
 
         try
         {
@@ -220,6 +226,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // sensor off) so user warnings can be shown without any of the
         // helper-based policies; off by default.
         var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null
+            || policy.Browser is not null
             || _options.CurrentValue.KeepSessionHelperForNotifications;
         var now = UtcNow();
 
@@ -238,7 +245,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         {
             if (_running.Count > 0)
             {
-                await StopAllAsync("no clipboard, screen-text, screenshot or user-activity policy is enabled");
+                await StopAllAsync("no policy that needs a helper is enabled");
             }
             _backoff.Clear();
             _ending.Clear();

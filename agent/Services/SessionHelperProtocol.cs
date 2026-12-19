@@ -30,6 +30,8 @@ public static class SessionHelperProtocol
     public const int MaxFiles = 32;
     public const int MaxPathChars = 1024;
     public const int MaxFileNameChars = 260;
+    public const int MaxAddressChars = 4096;
+    public const int MaxHostChars = 253;
     public const int MaxApps = 200;
     public const int MaxAppNameChars = 64;
     public const int MaxProcessNameChars = 260;
@@ -56,6 +58,8 @@ public static class SessionHelperProtocol
         [ScreenshotClipboardCleared.TypeName] = typeof(ScreenshotClipboardCleared),
         [UserActivitySample.TypeName] = typeof(UserActivitySample),
         [UserNotificationResult.TypeName] = typeof(UserNotificationResult),
+        [BrowserAddressObserved.TypeName] = typeof(BrowserAddressObserved),
+        [BrowserFilesSelected.TypeName] = typeof(BrowserFilesSelected),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -383,7 +387,8 @@ public sealed record ScreenTextCaptured(string Text, bool Truncated, string? For
 public sealed record HelperStatus(
     bool ClipboardWatching, bool PasteHookInstalled, bool ScreenCaptureActive, string? Reason,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ScreenshotHookInstalled = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ScreenshotClipboardWatching = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ScreenshotClipboardWatching = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FileDialogWatching = null) : HelperMessage
 {
     public const string TypeName = "status";
     [JsonIgnore] public override string Type => TypeName;
@@ -419,6 +424,36 @@ public sealed record UserActivitySample(bool Idle, int IdleSeconds, uint Foregro
         : SessionHelperProtocol.CheckText(ForegroundProcess, SessionHelperProtocol.MaxProcessNameChars, "foreground_process", false);
 }
 
+// detect_phishing_url: the address shown by the browser in the foreground.
+// It can hold a token in its query, so it is never logged; the service
+// analyzes it in memory and stores only a redacted form.
+public sealed record BrowserAddressObserved(string Browser, int BrowserProcessId, string Address) : HelperMessage
+{
+    public const string TypeName = "browser_address";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        !BrowserProcessMonitor.IsMonitoredName(Browser) ? "unknown browser"
+        : BrowserProcessId <= 0 ? "process id out of range"
+        : string.IsNullOrWhiteSpace(Address) ? "address is required"
+        : SessionHelperProtocol.CheckText(Address, SessionHelperProtocol.MaxAddressChars, "address", true);
+}
+
+// monitor_browser_uploads: files named in a browser's file dialog when it
+// closed (a selection, not a confirmed upload). Host: the page's host only.
+// A path can be a bare file name (multi-select).
+public sealed record BrowserFilesSelected(string Browser, int BrowserProcessId, string? Host, List<string> Paths) : HelperMessage
+{
+    public const string TypeName = "browser_files";
+    [JsonIgnore] public override string Type => TypeName;
+    public override string? Validate() =>
+        !BrowserProcessMonitor.IsMonitoredName(Browser) ? "unknown browser"
+        : BrowserProcessId <= 0 ? "process id out of range"
+        : Paths is null || Paths.Count == 0 ? "paths are required"
+        : Paths.Count > SessionHelperProtocol.MaxFiles ? "too many paths"
+        : Paths.Any(p => string.IsNullOrWhiteSpace(p) || p.Length > SessionHelperProtocol.MaxPathChars || p.Any(char.IsControl)) ? "invalid path"
+        : SessionHelperProtocol.CheckText(Host, SessionHelperProtocol.MaxHostChars, "host", false);
+}
+
 // --- service -> helper --------------------------------------------------
 
 // The complete set of things the helper may do. Anything false must be
@@ -436,7 +471,10 @@ public sealed record HelperPolicy(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperScreenshotPolicy? Screenshot = null,
     // monitor_user_activity (absent = off): input-idle and foreground
     // application sensing. See UserActivityHelperSensors.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperUserActivityPolicy? UserActivity = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperUserActivityPolicy? UserActivity = null,
+    // detect_phishing_url / monitor_browser_uploads (absent = off). See
+    // BrowserHelperSensors.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperBrowserPolicy? Browser = null) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;
@@ -446,7 +484,18 @@ public sealed record HelperPolicy(
     public override string? Validate() =>
         InterceptPaste && !WatchClipboard ? "paste interception requires clipboard watching"
         : ScreenIntervalSeconds is < 5 or > 86_400 ? "screen interval out of range"
-        : Paste?.Validate() ?? Screenshot?.Validate() ?? UserActivity?.Validate();
+        : Paste?.Validate() ?? Screenshot?.Validate() ?? UserActivity?.Validate() ?? Browser?.Validate();
+}
+
+// ReadAddress: sample the foreground browser's address bar every
+// AddressIntervalSeconds. WatchFileDialogs: report files named in browser
+// file dialogs.
+public sealed record HelperBrowserPolicy(bool ReadAddress, int AddressIntervalSeconds, bool WatchFileDialogs)
+{
+    public string? Validate() =>
+        AddressIntervalSeconds is < 5 or > 300 ? "address interval out of range"
+        : !ReadAddress && !WatchFileDialogs ? "nothing to sense"
+        : null;
 }
 
 // What the helper senses for monitor_user_activity: whether the user is idle

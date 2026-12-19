@@ -35,6 +35,7 @@ public class PolicyWorker : BackgroundService
     private readonly ScreenTextPolicyState _screenTextPolicyState;
     private readonly ScreenshotPolicyState? _screenshotPolicyState;
     private readonly UserActivityPolicyState? _userActivityPolicyState;
+    private readonly BrowserSensingPolicyState? _browserSensingState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -52,8 +53,10 @@ public class PolicyWorker : BackgroundService
         ScreenTextPolicyState screenTextPolicyState,
         IOptionsMonitor<AgentOptions> options,
         ScreenshotPolicyState? screenshotPolicyState = null,
-        UserActivityPolicyState? userActivityPolicyState = null)
+        UserActivityPolicyState? userActivityPolicyState = null,
+        BrowserSensingPolicyState? browserSensingState = null)
     {
+        _browserSensingState = browserSensingState;
         _screenshotPolicyState = screenshotPolicyState;
         _userActivityPolicyState = userActivityPolicyState;
         _logger = logger;
@@ -250,6 +253,10 @@ public class PolicyWorker : BackgroundService
         // cached policy per observation; this only reports what applies.
         // Nothing is enforced -- "block" is recorded as a decision only.
         var bu = BrowserUploadPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        if (_browserSensingState is not null)
+        {
+            _browserSensingState.UploadsActive = bu.Active; // file dialogs, sensed by the session helper
+        }
         _logger.LogInformation(
             "[POLICY] monitor_browser_uploads = {Active} (action {Action}, scope {Scope}, min classification {MinClass}, {Detectors} PII detector(s), " +
             "{BlockedDest} blocked / {AllowedDest} allowed destination(s), incomplete scan {Incomplete}, unknown destination {UnknownDest}); " +
