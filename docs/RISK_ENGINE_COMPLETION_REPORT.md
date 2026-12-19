@@ -58,8 +58,7 @@ bounded (1000 rows per entity, 5000 for rankings). Events scored before migratio
 0063 lack a user or session. Bluetooth risk comes from the agent's score; the server weights
 it and does not classify devices. Screenshot and network events are not user-attributed.
 The behaviour part and the event part come from overlapping signals, so they are damped, not
-separated. Performance was not measured: no latency, throughput or database growth figures
-exist, only the bounded-read design and a full test run of about six and a half minutes.
+separated. Performance has only synthetic measurements (`RISK_ENGINE_PERFORMANCE.md`): no production latency or database growth figures exist.
 
 ## 7. Deployment
 Apply 0059, 0060, 0062, 0063, 0064, 0065, then deploy the server and frontend. Optional
@@ -88,4 +87,4 @@ their tests; and the documents in `docs/`.
 | Escalation | Yes | Database, job, end-to-end | Live | Notifications, flapping, session escalation |
 | SOC dashboard | Ranking, settings, escalations | Ranking tests | Live | Sessions ranking, more filters |
 | Central engine | Adapter and contract | Unit | None | Real engine |
-| Performance | Bounded reads, retention | None measured | None | Measure latency, growth |
+| Performance | Bounded reads, retention | Synthetic benchmark script | `RISK_ENGINE_PERFORMANCE.md` (sandbox numbers) | Measure on the real stack |
