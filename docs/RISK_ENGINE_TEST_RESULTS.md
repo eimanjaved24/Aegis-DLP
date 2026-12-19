@@ -1,5 +1,5 @@
 # Risk engine: test results
-Run on a developer Windows machine: `npm test` in `manager/server` (1656 tests, 1656 pass, 0 fail; 1635 before the risk work) and `npm run build` in
+Run on a developer Windows machine: `npm test` in `manager/server` (1665 tests, 1665 pass, 0 fail; 1635 before the risk work) and `npm run build` in
 `manager/frontend` (builds). The server tests run serially.
 
 All data in these tests is synthetic. Database tests run the repository
@@ -31,7 +31,7 @@ This used file events only.
 ## Not tested
 Escalation and the new tables have no HTTP-level role test (the admin-only guard is
 shared with the settings route, which is tested). MFA on the new routes, tenant
-isolation, calculation latency and load, an end-to-end multi-source scenario, USB,
+isolation, calculation latency and load, USB,
 print and browser-upload ingest against a real agent. Bluetooth tests use
 representative agent scores; the server does not classify devices itself.
 The behaviour score and composite score have not been shown together for a user
@@ -40,3 +40,13 @@ with a ready baseline (detection jobs failed on connection errors).
 Live console check (team Supabase, installed agent): ranking, device and user score lookups, and a settings change (device high threshold 50 to 30) moving the device score from medium to high while user thresholds stayed unchanged. Escalation screen: Evaluate now opened a high escalation for the device; acknowledge and manual resolve were recorded in the audit history (18 Dec 2026).
 
 Live escalation check (team Supabase, 19 Dec 2026): a high device escalation was opened, acknowledged and resolved manually; re-evaluating the same level was suppressed; a higher (critical) level reopened; resetting the thresholds recovered it automatically. The scheduled job was not enabled in this check.
+
+## Tests added after the first version (steps 18 to 22)
+| File | Covers |
+|---|---|
+| `uebaRiskEscalationJob.test.js` | Scheduled evaluation is off by default, runs do not overlap, a failing run never throws |
+| `uebaRiskEscalation.test.js` (extended) | A manually resolved escalation is not reopened for 24 hours at the same level, and reopens afterwards |
+| `uebaRiskRanking.test.js` (extended) | Change since 24 hours ago, and "new" for entities with nothing yesterday |
+| `uebaEventRiskAdapters.test.js` (extended) | Rules for PII, clipboard, phishing, screenshot and network; unrecorded network events |
+| `uebaCanonicalAdapter.test.js` | Canonical event mapping and rejection of bad input |
+| `uebaRiskEndToEnd.test.js` | Synthetic scenario: file to USB, blocked USB, upload and network events; a redelivered event counted once; session and device aggregation; behaviour score kept separate from composite; one escalation without a repeat. Synthetic only, not Windows or Supabase validation. The behaviour score is injected in this test. |
