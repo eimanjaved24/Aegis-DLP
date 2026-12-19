@@ -1,5 +1,5 @@
 # Risk engine: test results
-Run on a developer Windows machine: `npm test` in `manager/server` (1665 tests, 1665 pass, 0 fail; 1635 before the risk work) and `npm run build` in
+Run on a developer Windows machine: `npm test` in `manager/server` (1666 tests, 1666 pass, 0 fail; 1635 before the risk work) and `npm run build` in
 `manager/frontend` (builds). The server tests run serially.
 
 All data in these tests is synthetic. Database tests run the repository

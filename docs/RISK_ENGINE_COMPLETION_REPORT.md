@@ -34,7 +34,7 @@ and it first needed 0052 to 0055 re-applied because it held an older UEBA schema
 ## 4. Evidence
 | Claim | Evidence |
 |---|---|
-| Scores, settings, ranking, escalation behave as designed | 1665 server tests pass at the last full run (synthetic data, in-process PostgreSQL with the repository migrations); the frontend builds |
+| Scores, settings, ranking, escalation behave as designed | 1666 server tests pass at the last full run (synthetic data, in-process PostgreSQL with the repository migrations); the frontend builds |
 | Database access rules | `uebaRiskAccess.test.js`: read_only sees nothing, auditor reads, no direct writes, escalation functions server-only |
 | Route roles and MFA | Settings route tests; the escalation routes reuse the same guard |
 | Real agent, real console | File-to-USB events from the installed agent were scored, attributed to the Windows user and shown; a settings change moved a device from medium to high without changing user thresholds; an escalation was opened, acknowledged, resolved, suppressed, reopened at a higher level and recovered |
