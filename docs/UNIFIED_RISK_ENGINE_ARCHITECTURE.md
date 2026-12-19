@@ -34,7 +34,8 @@ No central engine exists in this repository. Today the adapters read stored rows
 `id`, `source` (one of the twelve in `SOURCES`), `occurredAt`, `deviceId`, optional
 `userId`, `severity` or `sourceScore`, `sensitivity`, `confidence`,
 `policyViolation`, `criticalDevice`, `threatIntel`, `groupKey`,
-`windowsSessionId`, and `incidentIds`. Missing fields lower certainty or give
+`windowsSessionId`, and `incidentIds`. `canonicalAdapter.js` maps this shape to the risk engine input and rejects
+what it cannot trust; it is tested but nothing feeds it yet. Missing fields lower certainty or give
 `insufficient_data`; they are never read as "no risk". Incident input is
 supported by `computeCompositeRisk` but nothing feeds it yet.
 
