@@ -101,22 +101,22 @@ const MODULES = [
     effective_action: 'warn', enforcement_status: 'block_not_supported', evaluated_at: AT, risk_score: 35, risk_band: 'medium',
     risk_factors: [{ code: 'content:confidential', points: 25, description: 'a' }, { code: 'destination:upload_service', points: 10, description: 'b' }],
     alert: true }) },
-  { name: 'PII discovery', path: 'pii-scan-events', table: 'pii_scan_events', policy: 'pii_discovery', incident: 'pii_discovery', event: () => ({
+  { name: 'PII discovery', path: 'pii-scan-events', table: 'pii_scan_events', policy: 'pii_discovery', incident: 'pii_discovery', risk: 'pii', event: () => ({
     detection_type: 'card_number', masked_value: '**** **** **** 0366', confidence: 0.95, risk_score: 95, has_checksum: true, checksum_valid: true,
     file_path: 'C:\\Users\\alice\\Documents\\record.txt', file_name: 'record.txt', extension: 'txt', location_type: 'documents', occurred_at: AT,
     content_source: 'text', scan_trigger: 'on_change', event_id: uuid() }) },
-  { name: 'phishing URL', path: 'phishing-url-events', table: 'phishing_url_events', policy: 'detect_phishing_url', incident: 'phishing_url', event: () => ({
+  { name: 'phishing URL', path: 'phishing-url-events', table: 'phishing_url_events', policy: 'detect_phishing_url', incident: 'phishing_url', risk: 'phishing', event: () => ({
     url: 'https://paypa1-login.example/signin', host: 'paypa1-login.example', browser_process_name: 'msedge', browser_process_id: 4242,
     match_type: 'blocklist', blocklist_source: 'phishtank', matched_brand: null, notes: 'listed', occurred_at: AT, confidence: 0.99, risk_score: 83,
     risk_band: 'critical', ml_score: 0.97, model_version: 'm', feature_version: 'lexical-v1', evidence: [{ code: 'threat_feed:phishtank', weight: 0.99 }],
     event_id: uuid() }) },
-  { name: 'phishing email', path: 'phishing-url-events', table: 'phishing_url_events', policy: 'detect_phishing_url', incident: 'phishing_email', event: () => ({
+  { name: 'phishing email', path: 'phishing-url-events', table: 'phishing_url_events', policy: 'detect_phishing_url', incident: 'phishing_email', risk: 'phishing', event: () => ({
     source: 'email', url: 'http://198.51.100.23/login', host: '198.51.100.23', match_type: 'email_model', blocklist_source: null, matched_brand: 'paypal',
     notes: 'Email looks like phishing.', occurred_at: AT, confidence: 0.99, risk_score: 95, risk_band: 'critical', ml_score: 0.98, model_version: 'm',
     feature_version: 'email-v1', evidence: [{ code: 'email_model', weight: 0.88 }], event_id: uuid(), email_sender_domain: 'paypa1-support.example',
     email_subject: 'URGENT', email_message_hash: 'c'.repeat(64), email_model_score: 0.99, email_model_version: 'email-lr-test', email_url_count: 1,
     email_attachments: [] }) },
-  { name: 'clipboard', path: 'clipboard-events', table: 'clipboard_events', policy: 'block_sensitive_clipboard', incident: 'clipboard', event: () => ({
+  { name: 'clipboard', path: 'clipboard-events', table: 'clipboard_events', policy: 'block_sensitive_clipboard', incident: 'clipboard', risk: 'clipboard', event: () => ({
     event_id: uuid(), event_type: 'paste_blocked', content_kind: 'text', finding_kind: 'clipboard', detection_type: null, rule_name: null, masked_value: null,
     confidence: 0.95, risk_score: 49, has_checksum: false, checksum_valid: false, host: null, match_type: null, blocklist_source: null, matched_brand: null,
     file_name: null, destination_process: 'slack.exe', destination_label: 'Slack', windows_session_id: SESSION, user_name: USER, occurred_at: AT,
@@ -129,7 +129,7 @@ const MODULES = [
   { name: 'screen text', path: 'screen-text-events', table: 'screen_text_events', policy: 'detect_screen_text', incident: 'screen_text', event: () => ({
     finding_kind: 'pii', detection_type: 'card_number', masked_value: '**** **** **** 0366', confidence: 0.95, risk_score: 90, has_checksum: true,
     checksum_valid: true, windows_session_id: SESSION, user_name: USER, occurred_at: AT }) },
-  { name: 'screenshot', path: 'screenshot-events', table: 'screenshot_events', policy: 'monitor_screenshots', incident: 'screenshot', event: () => ({
+  { name: 'screenshot', path: 'screenshot-events', table: 'screenshot_events', policy: 'monitor_screenshots', incident: 'screenshot', risk: 'screenshot', event: () => ({
     event_id: uuid(), event_type: 'screenshot_detected', occurred_at: AT, session_id: SESSION, user_name: USER, detection_source: 'correlation',
     detection_status: 'confirmed', confidence: 'high', correlation_id: uuid(), signals: ['clipboard_image', 'shortcut:print_screen'],
     correlation_window_seconds: 5, shortcut: 'print_screen', image_format: 'dib', image_width: 1920, image_height: 1080, image_bits_per_pixel: 32,
@@ -141,7 +141,7 @@ const MODULES = [
     user_attribution: 'console_session', webcam_device_id: 'camera-0', detection_class: 'phone', confidence: 0.61, model_name: 'webcam-detector-pretrained',
     model_version: 'pretrained-6ac2849833dc', supported_classes: null, detection_source: 'webcam_model', status_reason: null, recurrence_count: 1,
     first_seen_at: AT, last_seen_at: AT, mode: 'log_only' }) },
-  { name: 'network', path: 'network-events', table: 'network_events', policy: 'monitor_network', incident: 'network', event: () => ({
+  { name: 'network', path: 'network-events', table: 'network_events', policy: 'monitor_network', incident: 'network', risk: 'network', event: () => ({
     event_id: uuid(), schema_version: 1, event_type: 'connection_observed', source_type: 'connection_table', observed_at: AT,
     connection_key: `nc-${'a1'.repeat(12)}`, protocol: 'tcp', address_family: 'ipv4', local_ip: '10.0.0.5', local_port: 50000, local_scope: 'private',
     remote_ip: '203.0.113.9', remote_port: 4444, remote_scope: 'public', tcp_state: 'established', direction: 'outbound', first_seen_at: AT,

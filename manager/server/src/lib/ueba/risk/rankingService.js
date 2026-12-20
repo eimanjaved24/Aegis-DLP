@@ -33,6 +33,8 @@ async function getRanking(client, query, now = new Date()) {
     .select('source,source_event_id,score,level,occurred_at,group_key,formula_version,user_id,endpoint_id')
     .gte('occurred_at', from);
   if (o.source) q = q.eq('source', o.source);
+  // rows that cannot contribute must not use up the cap (informational events can be thousands a day)
+  q = q.gte('score', o.kind === 'events' ? o.minScore : config.minEventScore);
   const { data, error } = await q.order('occurred_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
 
@@ -60,7 +62,14 @@ async function getRanking(client, query, now = new Date()) {
       groupKey: r.group_key, formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString() })) },
     config, { asOf: now.toISOString() });
     if (res.status === 'scored' && res.score >= o.minScore) {
-      items.push({ id, score: res.score, level: res.level, sources: res.sources.map((s) => s.source), events: list.length });
+      // the same calculation as of 24 hours ago, from the events that existed then
+      const before = new Date(now.getTime() - 86400000);
+      const prev = computeCompositeRisk({ events: list.filter((r) => Date.parse(r.occurred_at) <= before.getTime()).map((r) => ({
+        key: r.key, score: r.score, source: r.source, groupKey: r.group_key, formulaVersion: r.formula_version,
+        occurredAt: new Date(r.occurred_at).toISOString() })) }, config, { asOf: before.toISOString() });
+      const previous = prev.status === 'scored' ? prev.score : null; // null: nothing significant yesterday
+      items.push({ id, score: res.score, level: res.level, sources: res.sources.map((s) => s.source), events: list.length,
+        previous_score: previous, change: previous === null ? null : res.score - previous });
     }
   }
   items.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));

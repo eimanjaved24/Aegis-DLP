@@ -1050,6 +1050,7 @@ router.post('/screenshot-events', async (req, res) => {
     console.error('[screenshot-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
+  await recordRisk(supabase, 'screenshot', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1128,6 +1129,7 @@ router.post('/network-events', async (req, res) => {
     console.error('[network-events] batch upsert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
+  await recordRisk(supabase, 'network', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1310,6 +1312,7 @@ router.post('/pii-scan-events', async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
 
+  await recordRisk(supabase, 'pii', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1581,6 +1584,7 @@ router.post('/phishing-url-events', async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
 
+  await recordRisk(supabase, 'phishing', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1621,6 +1625,7 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempo
     return res.status(500).json({ error: 'internal error' });
   }
 
+  if (table === 'clipboard_events') await recordRisk(supabase, 'clipboard', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 }
 

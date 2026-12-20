@@ -29,7 +29,7 @@ No central event engine was found in this snapshot.
 Severity rules are in `eventRiskAdapters.js`. Confidence is unknown (x0.7) except
 for browser uploads. File rows have no sensitivity link to PII findings yet.
 A print job can produce several events; later aggregation must group by `job_key`.
-Still not fed: PII, clipboard, phishing, screenshot, network, application, session.
+Not scored: screen text, application and session activity (see "Remaining sources" below for the rules of the others).
 
 ## Formula v2: enforcement-aware rules (supersedes the print and USB rules above)
 | Event | Severity, confidence | Score |
@@ -46,3 +46,13 @@ aggregation must use one row (latest version) per event.
 Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
 (print job or USB connection). Bluetooth is unattributed. Rows stored before
 0063 stay without a user. Apply 0062 and 0063 before deploying this code.
+
+## Remaining sources (proposed rules: review before relying on them)
+| Source | Rule | Notes |
+|---|---|---|
+| PII, clipboard | The agent's own `risk_score`, weighted; numeric confidence 0.9+ high, 0.7+ medium, else low | PII rows have no user |
+| Phishing | blocklist match: high; typosquat: medium | A visit is not a confirmed compromise |
+| Screenshot | capture with classified sensitive content: high; capture: medium; shortcut or suspicion: low (medium if sensitive) | Session id kept; user not attributed |
+| Network | the network module's `risk_score`, only when it is 25 or more and not a baseline snapshot | Unrecorded is not "safe" |
+| Webcam (migration 0067) | phone or camera in view: medium; model score 0.8+ high, 0.5+ medium, else low confidence | Status events not scored; user only when the console user is known |
+| Application, session activity | Not scored | They carry no security signal; they remain behaviour inputs |

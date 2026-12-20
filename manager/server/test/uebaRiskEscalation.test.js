@@ -52,3 +52,27 @@ test('escalation lifecycle: open once, acknowledge, lower, recover, reopen', asy
     await db.close();
   }
 });
+
+test('a manually resolved escalation does not reopen at the same level, but does after the quiet period', async () => {
+  const { db } = await createMigratedDb();
+  settingsLib.resetSettingsCache();
+  try {
+    const endpoint = await createEndpoint(db);
+    const client = supabaseOverDb(db);
+    await db.query(`insert into public.event_risk_scores (source, source_event_id, endpoint_id, occurred_at, status, score, level,
+      formula_version, config_hash, input_hash, factors, missing, user_id) values ('usb','e1',$1,$2,'scored',78,'high',2,'h','i','[]','[]','alice')`,
+    [endpoint, NOW.toISOString()]);
+    assert.strictEqual((await esc.evaluateEscalations(client, NOW)).opened, 2);
+    for (const { id } of (await db.query('select id from public.risk_entity_escalations')).rows) {
+      await esc.actOnEscalation(client, id, 'resolve', null, 'reviewed', NOW);
+    }
+    const later = new Date(NOW.getTime() + 3600 * 1000);
+    const quiet = await esc.evaluateEscalations(client, later);
+    assert.deepStrictEqual([quiet.opened, quiet.suppressed], [0, 2]);
+    const after = new Date(NOW.getTime() + 25 * 3600 * 1000); // quiet period over; the score is still high
+    assert.strictEqual((await esc.evaluateEscalations(client, after)).opened, 2);
+  } finally {
+    settingsLib.resetSettingsCache();
+    await db.close();
+  }
+});

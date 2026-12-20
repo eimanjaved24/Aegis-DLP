@@ -47,3 +47,25 @@ test('ranking orders by score, filters, dedupes and ignores unattributed users',
     await db.close();
   }
 });
+
+test('ranking shows the change since 24 hours ago', async () => {
+  const { db } = await createMigratedDb();
+  settingsLib.resetSettingsCache();
+  try {
+    const endpoint = await createEndpoint(db);
+    const add = (id, user, score, at) => db.query(`insert into public.event_risk_scores (source, source_event_id, endpoint_id, occurred_at, status, score, level,
+      formula_version, config_hash, input_hash, factors, missing, user_id) values ('usb',$1,$2,$3,'scored',$4,'medium',2,'h','i','[]','[]',$5)`, [id, endpoint, at, score, user]);
+    await add('old', 'alice', 60, '2026-01-08T10:00:00Z'); // two days before NOW
+    await add('new', 'alice', 78, '2026-01-10T10:00:00Z');
+    await add('fresh', 'bob', 60, '2026-01-10T10:00:00Z'); // nothing yesterday
+    const items = (await getRanking(supabaseOverDb(db), { kind: 'users' }, NOW)).items;
+    const alice = items.find((i) => i.id === 'alice');
+    assert.deepStrictEqual([alice.previous_score, alice.change], [48, alice.score - 48]);
+    assert.ok(alice.change > 0);
+    const bob = items.find((i) => i.id === 'bob');
+    assert.deepStrictEqual([bob.previous_score, bob.change], [null, null]);
+  } finally {
+    settingsLib.resetSettingsCache();
+    await db.close();
+  }
+});

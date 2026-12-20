@@ -9,7 +9,7 @@ const KINDS = { users: 'user', devices: 'device' };
 
 async function evaluateEscalations(client, now = new Date()) {
   const active = await getActiveSettings(client);
-  const counts = { opened: 0, raised: 0, lowered: 0, unchanged: 0, recovered: 0 };
+  const counts = { opened: 0, raised: 0, lowered: 0, unchanged: 0, recovered: 0, suppressed: 0 };
   const apply = async (kind, id, level, score, hash, reason) => {
     const { data, error } = await client.rpc('risk_escalation_apply', { p_kind: kind, p_entity: id, p_level: level, p_score: score,
       p_config_hash: hash, p_reason: reason, p_now: now.toISOString() });

@@ -28,7 +28,7 @@ export default function UebaRiskEscalations() {
   };
   const evaluate = () => run(async () => {
     const r = await evaluateUebaEscalations();
-    setMessage({ ok: `Evaluated: ${r.opened} opened, ${r.raised} raised, ${r.lowered} lowered, ${r.recovered} recovered, ${r.unchanged} unchanged.` });
+    setMessage({ ok: `Evaluated: ${r.opened} opened, ${r.raised} raised, ${r.lowered} lowered, ${r.recovered} recovered, ${r.unchanged} unchanged, ${r.suppressed || 0} suppressed after a manual resolve.` });
   }, '');
 
   if (state.loading) return <p className="text-sm text-slate-500">Loading…</p>;

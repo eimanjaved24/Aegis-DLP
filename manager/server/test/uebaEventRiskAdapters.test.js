@@ -30,3 +30,27 @@ test('a failed block outranks an enforced one', () => {
   assert.strictEqual(score('usb', { decision: 'block', enforcement_status: 'disabled_confirmed' }), 48);
   assert.strictEqual(score('usb', { decision: 'block', enforcement_status: 'disable_failed' }), 78);
 });
+
+test('PII, clipboard, phishing, screenshot and network rules', () => {
+  const { scoreEvent } = require('../src/lib/ueba/risk/eventRisk');
+  const score = (source, row) => { const e = toRiskEvent(source, { event_id: 'x', ...row }); return e && scoreEvent(e).score; };
+  assert.strictEqual(score('pii', { risk_score: 80, confidence: 0.95 }), 79); // 80 x 1.1 x 0.9
+  assert.strictEqual(score('clipboard', { risk_score: 50, confidence: 0.5 }), 23); // 50 x 0.9 x 0.5 = 22.5, rounded
+  assert.strictEqual(score('phishing', { match_type: 'blocklist' }), 55);
+  assert.strictEqual(score('phishing', { match_type: 'typosquat' }), 34);
+  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'classified', sensitive_categories: ['pii'] }), 41);
+  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'none_found', sensitive_categories: [] }), 25);
+  assert.strictEqual(score('screenshot', { event_type: 'shortcut_blocked' }), 13);
+  assert.strictEqual(score('network', { risk_score: 60, baseline: false }), 42);
+  assert.strictEqual(score('network', { risk_score: 10 }), null); // below medium: not recorded
+  assert.strictEqual(score('network', { risk_score: 90, baseline: true }), null); // baseline snapshot
+});
+
+test('events a source does not record are skipped without error', async () => {
+  const { recordRisk } = require('../src/lib/ueba/risk/eventRiskStore');
+  let upserts = 0;
+  const client = { from: () => ({ upsert: async () => { upserts += 1; return { error: null }; },
+    select: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) };
+  assert.strictEqual(await recordRisk(client, 'network', [{ event_id: 'n1', endpoint_id: 'e', observed_at: new Date().toISOString(), risk_score: 5 }]), true);
+  assert.strictEqual(upserts, 0);
+});

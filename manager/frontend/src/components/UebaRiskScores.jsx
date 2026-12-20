@@ -89,7 +89,7 @@ function Ranking({ onUser, onDevice }) {
       {state.data?.truncated && <p className="text-xs text-amber-700">Very busy period: only the most recent events were ranked.</p>}
       {items.length > 0 && (
         <table className="w-full text-left text-sm">
-          <thead><tr className="text-xs text-slate-500"><th>{kind === 'events' ? 'Event' : kind === 'users' ? 'User' : 'Device'}</th><th>Score</th><th>Level</th><th>{kind === 'events' ? 'When' : 'Sources'}</th></tr></thead>
+          <thead><tr className="text-xs text-slate-500"><th>{kind === 'events' ? 'Event' : kind === 'users' ? 'User' : 'Device'}</th><th>Score</th><th>Level</th>{kind !== 'events' && <th>Since yesterday</th>}<th>{kind === 'events' ? 'When' : 'Sources'}</th></tr></thead>
           <tbody>
             {items.map((i) => {
               const id = kind === 'events' ? `${i.source}:${i.event_id}` : i.id;
@@ -98,6 +98,7 @@ function Ranking({ onUser, onDevice }) {
                 <tr key={id} className="border-t border-slate-100">
                   <td className="py-1">{open ? <button type="button" onClick={open} className="underline">{i.name || i.id}</button> : `${i.source.replace('_', ' ')} · ${i.user_id || 'no user'}`}</td>
                   <td className={TONE[i.level]}>{i.score}</td><td>{i.level}</td>
+                  {kind !== 'events' && <td>{i.change === null ? 'new' : i.change > 0 ? `▲ ${i.change}` : i.change < 0 ? `▼ ${-i.change}` : 'no change'}</td>}
                   <td>{kind === 'events' ? new Date(i.occurred_at).toLocaleString() : i.sources.join(', ')}</td>
                 </tr>
               );
