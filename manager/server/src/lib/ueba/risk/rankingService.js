@@ -33,6 +33,8 @@ async function getRanking(client, query, now = new Date()) {
     .select('source,source_event_id,score,level,occurred_at,group_key,formula_version,user_id,endpoint_id')
     .gte('occurred_at', from);
   if (o.source) q = q.eq('source', o.source);
+  // rows that cannot contribute must not use up the cap (informational events can be thousands a day)
+  q = q.gte('score', o.kind === 'events' ? o.minScore : config.minEventScore);
   const { data, error } = await q.order('occurred_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
 

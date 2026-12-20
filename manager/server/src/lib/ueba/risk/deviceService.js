@@ -20,7 +20,7 @@ async function getDeviceRisk(client, endpointId, now = new Date()) {
   const from = new Date(now.getTime() - config.windowDays * 86400000).toISOString();
   const { data, error } = await client.from('event_risk_scores')
     .select('source,source_event_id,score,occurred_at,group_key,formula_version,user_id')
-    .eq('endpoint_id', endpointId).gte('occurred_at', from)
+    .eq('endpoint_id', endpointId).gte('occurred_at', from).gte('score', config.minEventScore) // rows that cannot contribute must not use up the cap
     .order('occurred_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
   const rows = data.filter((r) => r.score !== null);

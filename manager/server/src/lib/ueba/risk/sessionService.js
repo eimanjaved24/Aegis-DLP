@@ -26,6 +26,7 @@ async function getSessionRisk(client, endpointId, sessionKey, now = new Date()) 
     .select('source,source_event_id,score,occurred_at,group_key,formula_version')
     .eq('endpoint_id', endpointId).eq('windows_session_id', s.windows_session_id)
     .gte('occurred_at', new Date(from).toISOString()).lte('occurred_at', new Date(to).toISOString())
+    .gte('score', config.minEventScore) // rows that cannot contribute must not use up the cap
     .order('occurred_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
   const rows = data.filter((r) => r.score !== null);

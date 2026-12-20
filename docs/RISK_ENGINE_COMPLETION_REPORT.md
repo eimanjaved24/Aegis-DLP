@@ -54,7 +54,9 @@ migration of the old environment-variable thresholds; central engine integration
 ## 6. Known limitations
 Default weights, thresholds and the rules for the newer sources are uncalibrated proposals.
 Composite, device and session scores are calculated on request, not stored. Reads are
-bounded (1000 rows per entity, 5000 for rankings). Events scored before migrations 0060 and
+bounded (1000 rows per entity, 5000 for rankings) and count only events that can contribute to a score
+(25 and above by default), so thousands of informational events do not hide a serious one; a live check
+found the earlier version did (device 86 in the ranking, 90 on the device page). Events scored before migrations 0060 and
 0063 lack a user or session. Bluetooth risk comes from the agent's score; the server weights
 it and does not classify devices. Screenshot and network events are not user-attributed.
 The behaviour part and the event part come from overlapping signals, so they are damped, not
