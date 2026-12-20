@@ -46,7 +46,7 @@ public interface IInteractiveSessionSource
 //
 //   * Nothing starts merely because the agent starts: with monitor_clipboard,
 //     block_sensitive_clipboard, detect_screen_text and the screenshot,
-//     user-activity, phishing-URL and browser-upload policies all off, no helper
+//     user-activity, phishing-URL, browser-upload and webcam policies all off, no helper
 //     process exists and no session is even enumerated.
 //   * Logon / session switch: a new active session gets a helper on the next
 //     tick. Logoff / disconnect: its helper is stopped.
@@ -109,6 +109,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly Action<InteractiveSessionInfo>? _onHelperFailed;
     private readonly UserActivityPolicyState? _userActivityPolicy;
     private readonly BrowserSensingPolicyState? _browserPolicy;
+    private readonly WebcamSessionGate? _webcam;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -127,8 +128,15 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // monitor_user_activity: idle / foreground sensing in the helper.
         UserActivityPolicyState? userActivityPolicy = null,
         // detect_phishing_url / monitor_browser_uploads: browser sensing in the helper.
-        BrowserSensingPolicyState? browserPolicy = null)
+        BrowserSensingPolicyState? browserPolicy = null,
+        // monitor_webcam: which session, if any, may use the camera.
+        WebcamSessionGate? webcam = null)
     {
+        _webcam = webcam;
+        if (_webcam is not null)
+        {
+            _webcam.Changed += () => _wake.Release(); // a lock stops the camera without waiting for the poll
+        }
         _browserPolicy = browserPolicy;
         _userActivityPolicy = userActivityPolicy;
         _logoffs = logoffs;
@@ -168,10 +176,15 @@ public sealed class SessionHelperSupervisor : BackgroundService
             Browser: _browserPolicy?.ToHelperPolicy(_options.CurrentValue.PhishingUrlPollIntervalSeconds));
     }
 
+    // The same for every session, except the webcam part: at most one session
+    // may use the camera.
+    private HelperPolicy PolicyFor(HelperPolicy common, InteractiveSessionInfo session) =>
+        _webcam is { PolicyActive: true } ? common with { Webcam = _webcam.HelperPolicyFor(session) } : common;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "Session helper supervisor starting (no helper runs unless a clipboard, screen-text, screenshot, user-activity, phishing-URL or browser-upload policy is enabled).");
+            "Session helper supervisor starting (no helper runs unless a clipboard, screen-text, screenshot, user-activity, phishing-URL, browser-upload or webcam policy is enabled).");
 
         try
         {
@@ -227,6 +240,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // helper-based policies; off by default.
         var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null
             || policy.Browser is not null
+            || _webcam is { PolicyActive: true }
             || _options.CurrentValue.KeepSessionHelperForNotifications;
         var now = UtcNow();
 
@@ -293,11 +307,12 @@ public sealed class SessionHelperSupervisor : BackgroundService
                 continue;
             }
 
-            if (instance.Policy != policy)
+            var own = PolicyFor(policy, session);
+            if (instance.Policy != own)
             {
                 try
                 {
-                    await instance.UpdatePolicyAsync(policy, ct);
+                    await instance.UpdatePolicyAsync(own, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -334,7 +349,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
             }
 
             _logger.LogInformation("[HELPER] Session {Session}: starting helper.", sessionId);
-            _running[sessionId] = (_factory.Start(session, policy), now);
+            _running[sessionId] = (_factory.Start(session, PolicyFor(policy, session)), now);
         }
 
         foreach (var stale in _backoff.Keys.Where(id => !active.ContainsKey(id)).ToList())

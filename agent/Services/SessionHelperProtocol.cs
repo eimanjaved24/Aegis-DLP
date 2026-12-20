@@ -60,6 +60,7 @@ public static class SessionHelperProtocol
         [UserNotificationResult.TypeName] = typeof(UserNotificationResult),
         [BrowserAddressObserved.TypeName] = typeof(BrowserAddressObserved),
         [BrowserFilesSelected.TypeName] = typeof(BrowserFilesSelected),
+        [WebcamReport.TypeName] = typeof(WebcamReport),
     };
 
     private static readonly Dictionary<string, Type> ServiceToHelper = new(StringComparer.Ordinal)
@@ -474,7 +475,10 @@ public sealed record HelperPolicy(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperUserActivityPolicy? UserActivity = null,
     // detect_phishing_url / monitor_browser_uploads (absent = off). See
     // BrowserHelperSensors.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperBrowserPolicy? Browser = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperBrowserPolicy? Browser = null,
+    // monitor_webcam (absent = off, and always absent for a session that may
+    // not be captured -- see WebcamSessionGate). See WebcamHelperSensors.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperWebcamPolicy? Webcam = null) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;
@@ -484,7 +488,7 @@ public sealed record HelperPolicy(
     public override string? Validate() =>
         InterceptPaste && !WatchClipboard ? "paste interception requires clipboard watching"
         : ScreenIntervalSeconds is < 5 or > 86_400 ? "screen interval out of range"
-        : Paste?.Validate() ?? Screenshot?.Validate() ?? UserActivity?.Validate() ?? Browser?.Validate();
+        : Paste?.Validate() ?? Screenshot?.Validate() ?? UserActivity?.Validate() ?? Browser?.Validate() ?? Webcam?.Validate();
 }
 
 // ReadAddress: sample the foreground browser's address bar every

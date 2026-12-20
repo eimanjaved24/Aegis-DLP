@@ -49,6 +49,9 @@ public record PolicyItem(
     // Only for type="monitor_user_activity" (migration 0058); null = every
     // setting at its default. See UserActivitySettings.From.
     [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null,
+    // Only for type="monitor_webcam" (migration 0067); null = every setting
+    // at its default. See WebcamSecuritySettings.From.
+    [property: JsonPropertyName("webcam_config")] WebcamConfig? WebcamConfig = null,
     // Manager migration 0059: the policy's version number and its content
     // hash (sha256 of its behaviour fields). Null from an older manager.
     // Carried into decisions as provenance (Services/Policy/PolicyEvaluation.cs).

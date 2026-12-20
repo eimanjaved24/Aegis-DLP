@@ -152,6 +152,10 @@ public class AgentOptions
     // (POST /api/agents/screenshot-events). Floor 5 s.
     public int ScreenshotEventFlushIntervalSeconds { get; set; } = 15;
 
+    // How often queued webcam security events are uploaded
+    // (POST /api/agents/webcam-events). Floor 5 s.
+    public int WebcamEventFlushIntervalSeconds { get; set; } = 15;
+
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has
     // to consciously set this, it's never silently assumed.

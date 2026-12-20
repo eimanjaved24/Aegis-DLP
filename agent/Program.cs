@@ -29,6 +29,13 @@ if (InteractiveSessionLauncher.IsSessionHelperInvocation(args))
     return SessionHelperHost.Run(args[1]);
 }
 
+// The process that holds the webcam, started by the session helper above
+// (monitor_webcam). Metadata to its parent over stdout; never the agent.
+if (WebcamWorkerHost.IsInvocation(args))
+{
+    return WebcamWorkerHost.Run();
+}
+
 // Browser upload security, Phase 2: Chrome / Edge launch this executable as
 // the native-messaging host of the Aegis-DLP extension, passing the
 // extension's origin first. It relays between the extension (stdin/stdout)
@@ -275,9 +282,19 @@ builder.Services.AddSingleton<IForegroundApplicationResolver>(sp => new Foregrou
 builder.Services.AddSingleton<UserActivityMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UserActivityMonitor>());
 builder.Services.AddHostedService<UserActivityEventUploader>();
+// Webcam security (monitor_webcam): log only. Capture and detection run in a
+// worker process in the user's session; here only its reports are judged.
+builder.Services.AddSingleton<WebcamPolicyState>();
+builder.Services.AddSingleton<WebcamSessionGate>();
+builder.Services.AddSingleton<WebcamEventQueue>();
+builder.Services.AddSingleton<IWebcamEventSink>(sp => sp.GetRequiredService<WebcamEventQueue>());
+builder.Services.AddSingleton<WebcamDetectionService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WebcamDetectionService>());
+builder.Services.AddHostedService<WebcamEventUploader>();
 builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHelperMessageRouter(
     sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>(),
-    sp.GetRequiredService<UserActivityMonitor>(), sp.GetRequiredService<PhishingUrlDetector>(), sp.GetRequiredService<BrowserUploadDetector>()));
+    sp.GetRequiredService<UserActivityMonitor>(), sp.GetRequiredService<PhishingUrlDetector>(), sp.GetRequiredService<BrowserUploadDetector>(),
+    sp.GetRequiredService<WebcamDetectionService>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
 builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
@@ -285,7 +302,8 @@ builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
     sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
-    sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<BrowserSensingPolicyState>()));
+    sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<BrowserSensingPolicyState>(),
+    sp.GetRequiredService<WebcamSessionGate>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionHelperSupervisor>());
 
 var logFilePath = Path.Combine(

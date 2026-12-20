@@ -37,6 +37,8 @@ const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startNetworkRetention } = require('./lib/networkRetention');
 const { startUserActivityRetention } = require('./lib/userActivityRetention');
+const { startWebcamRetention } = require('./lib/webcamRetention');
+const webcamEventsRouter = require('./routes/webcamEvents');
 const { supabase } = require('./lib/supabaseClient');
 const { startUebaSync } = require('./lib/ueba/sync');
 const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
@@ -89,6 +91,7 @@ app.use('/api', printEventsRouter);
 app.use('/api', usbDevicesRouter);
 app.use('/api', bluetoothDevicesRouter);
 app.use('/api', screenshotEventsRouter);
+app.use('/api', webcamEventsRouter);
 app.use('/api', networkMonitoringRouter);
 app.use('/api', piiScanEventsRouter);
 app.use('/api', incidentsRouter);
@@ -121,6 +124,7 @@ app.listen(PORT, () => {
   startNotifier();
   startNetworkRetention();
   startUserActivityRetention();
+  startWebcamRetention();
   // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
   // (see .env.example): event sync -> baseline refresh -> persistence sweep.
   startUebaSync();

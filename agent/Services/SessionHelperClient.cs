@@ -213,7 +213,8 @@ public static class SessionHelperHost
                 new ClipboardHelperSensors(channel, window),
                 new ScreenshotHelperSensors(channel, window),
                 new UserActivityHelperSensors(channel),
-                new BrowserHelperSensors(channel));
+                new BrowserHelperSensors(channel),
+                new WebcamHelperSensors(channel));
         return SessionHelperClient
             .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)

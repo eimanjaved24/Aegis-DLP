@@ -15,6 +15,7 @@ import PrintActivityPage from './components/PrintActivityPage';
 import UsbDevicesPage from './components/UsbDevicesPage';
 import BluetoothDevicesPage from './components/BluetoothDevicesPage';
 import ScreenshotActivityPage from './components/ScreenshotActivityPage';
+import WebcamSecurityPage from './components/WebcamSecurityPage';
 import NetworkMonitoringPage from './components/NetworkMonitoringPage';
 import IncidentsPage from './components/IncidentsPage';
 import AlertCenter from './components/AlertCenter';
@@ -48,6 +49,8 @@ const NOTIFICATIONS_ROLES = new Set(['admin', 'super_admin']);
 // UEBA reads (routes/ueba*.js, routes/userSessions.js) are admin / auditor /
 // super_admin; read_only gets 403, so the tab is hidden for it.
 const UEBA_ROLES = new Set(['admin', 'auditor', 'super_admin']);
+// Who sat in front of the camera: the same roles as the API and the table's RLS.
+const WEBCAM_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 // Enforcement Center reads (routes/enforcement.js) are admin / auditor /
 // super_admin; remote actions inside it are admin / super_admin only.
 const ENFORCEMENT_ROLES = new Set(['admin', 'auditor', 'super_admin']);
@@ -96,6 +99,7 @@ function AppShell() {
     { id: 'usb-devices', label: 'USB Devices' },
     { id: 'bluetooth-devices', label: 'Bluetooth Devices' },
     { id: 'screenshot-activity', label: 'Screenshot Activity' },
+    ...(WEBCAM_ROLES.has(role) ? [{ id: 'webcam-security', label: 'Webcam Security' }] : []),
     { id: 'network', label: 'Network Monitoring' },
     ...(ENFORCEMENT_ROLES.has(role) ? [{ id: 'enforcement', label: 'Enforcement Center' }] : []),
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
@@ -132,6 +136,7 @@ function AppShell() {
       {tab === 'usb-devices' && <UsbDevicesPage />}
       {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
       {tab === 'screenshot-activity' && <ScreenshotActivityPage />}
+      {tab === 'webcam-security' && WEBCAM_ROLES.has(role) && <WebcamSecurityPage />}
       {tab === 'network' && <NetworkMonitoringPage />}
       {tab === 'enforcement' && ENFORCEMENT_ROLES.has(role) && <EnforcementCenterPage />}
       {tab === 'incidents' && <IncidentsPage />}

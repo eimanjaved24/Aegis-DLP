@@ -333,6 +333,9 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
     public Task<TextFindingEventBatchResponse> UploadScreenTextEventsAsync(string apiToken, ScreenTextEventBatchRequest request, CancellationToken ct) =>
         PostEventBatchAsync<ScreenTextEventBatchRequest, TextFindingEventBatchResponse>(apiToken, "screen-text-events", request, ct);
 
+    public Task<WebcamEventBatchResponse> UploadWebcamEventsAsync(string apiToken, WebcamEventBatchRequest request, CancellationToken ct) =>
+        PostEventBatchAsync<WebcamEventBatchRequest, WebcamEventBatchResponse>(apiToken, "webcam-events", request, ct);
+
     private async Task<TResponse> PostEventBatchAsync<TRequest, TResponse>(string apiToken, string route, TRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/{route}")

@@ -89,4 +89,29 @@
     </None>
   </ItemGroup>
 
+  <!-- Webcam security (Services/Webcam): the existing capture and detection
+       libraries. WebcamPrivacy/Enforcement (screen blackout) is deliberately
+       not referenced. The model files are not in git; only the ones pinned in
+       WebcamModelCatalog are accepted, and without one the module reports
+       model_unavailable and never opens the camera. -->
+  <PropertyGroup>
+    <WebcamModelSource Condition="'$(WebcamModelSource)' == ''">..\WebcamPrivacy\LiveDemo\Model</WebcamModelSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WebcamPrivacy\WebcamPrivacy\Capture\EndpointDlp.WebcamCapture.csproj" />
+    <ProjectReference Include="..\webcam-privacy\Detection\EndpointDlp.WebcamPrivacy.Detection.csproj" />
+    <None Include="$(WebcamModelSource)\**\webcam-detector-*.onnx;$(WebcamModelSource)\**\model-manifest.json"
+          Link="WebcamModel\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- OpenCV and ONNX Runtime ship native files for every platform (about
+       300 MB). The agent's executable is 64-bit Windows, so only those go in
+       the package. -->
+  <Target Name="KeepWindowsX64RuntimesOnly" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+        Condition="'%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' != 'win' and '%(RuntimeTargetsCopyLocalItems.RuntimeIdentifier)' != 'win-x64'" />
+    </ItemGroup>
+  </Target>
+
 </Project>

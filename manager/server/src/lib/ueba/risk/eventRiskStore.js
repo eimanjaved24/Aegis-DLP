@@ -3,11 +3,23 @@ const { scoreEvents } = require('./eventRisk');
 const { getActiveSettings } = require('./riskSettings');
 const { toRiskEvent } = require('./eventRiskAdapters');
 const { normalizeSourceRow } = require('../normalize');
+const { normalizeUserId } = require('../identity');
 
 const TABLES = { file: 'file_events', print: 'print_events', usb: 'usb_device_events', browser_upload: 'browser_upload_events' };
 
+// Webcam is not a behaviour-baseline source, so there is no normalizer for its
+// rows. The user is whoever held the unlocked console: 'inferred', as for USB.
+// Sightings of one class in one session and hour are one activity.
+function webcamAttribution(row) {
+  const { userId } = normalizeUserId(row.user_name);
+  const session = row.windows_session_id ?? null;
+  return { windows_session_id: session, user_id: userId, identity_source: userId ? 'inferred' : null,
+    group_key: `webcam:${row.endpoint_id}:${session}:${row.detection_class}:${new Date(row.occurred_at).toISOString().slice(0, 13)}` };
+}
+
 // Same identity rules as the UEBA sync, so user ids match behaviour scores.
 function attribution(source, row, id) {
+  if (source === 'webcam') return webcamAttribution(row);
   const result = TABLES[source] ? normalizeSourceRow(TABLES[source], { ...row, id }) : null;
   const userId = result?.ok ? result.event.user_id : null;
   const group = (source === 'print' && row.job_key) || (source === 'usb' && row.connection_id) || null;

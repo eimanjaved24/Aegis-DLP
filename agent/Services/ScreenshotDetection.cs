@@ -986,10 +986,13 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
     private readonly UserActivityMonitor? _userActivity;
     private readonly PhishingUrlDetector? _phishing;
     private readonly BrowserUploadDetector? _uploads;
+    private readonly WebcamDetectionService? _webcam;
 
     public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null,
-        PhishingUrlDetector? phishing = null, BrowserUploadDetector? uploads = null)
+        PhishingUrlDetector? phishing = null, BrowserUploadDetector? uploads = null,
+        WebcamDetectionService? webcam = null)
     {
+        _webcam = webcam;
         _phishing = phishing;
         _uploads = uploads;
         _clipboard = clipboard;
@@ -1026,7 +1029,10 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
         _clipboard.OnDisconnected(session);
         _screenshots.OnDisconnected(session);
         _userActivity?.OnHelperDisconnected(session);
+        _webcam?.OnHelperDisconnected(session);
     }
+
+    public void OnWebcamReport(InteractiveSessionInfo session, WebcamReport message) => _webcam?.OnReport(session, message);
 
     public Task OnScreenshotShortcutAsync(InteractiveSessionInfo session, ScreenshotShortcutObserved message, CancellationToken ct)
     {

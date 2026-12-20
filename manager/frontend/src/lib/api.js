@@ -474,6 +474,19 @@ export function fetchScreenshotEvents(filters = {}) {
   return usbQuery('/api/screenshot-events', filters);
 }
 
+// Webcam security (migration 0067; admin / auditor / super_admin).
+export function fetchWebcamEvents(filters = {}) {
+  return usbQuery('/api/webcam-events', filters);
+}
+
+export function fetchWebcamEvent(id) {
+  return usbQuery(`/api/webcam-events/${encodeURIComponent(id)}`);
+}
+
+export function fetchWebcamStatus() {
+  return usbQuery('/api/webcam-security/status');
+}
+
 // UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
 // paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
 function uebaGet(path, query = {}) {

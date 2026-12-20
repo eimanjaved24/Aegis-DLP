@@ -28,9 +28,14 @@ const CONTENT_FIELDS = [
   'bluetooth_config', 'browser_upload_config', 'network_config', 'screenshot_config', 'user_activity_config',
 ];
 
+// Added after the first hashes were recorded (0067): in the content only when
+// set, so the hash of a policy without it never changes.
+const OPTIONAL_CONTENT_FIELDS = ['webcam_config'];
+
 function policyContent(policy) {
   const out = {};
   for (const f of CONTENT_FIELDS) out[f] = policy[f] === undefined ? null : policy[f];
+  for (const f of OPTIONAL_CONTENT_FIELDS) if (policy[f] !== undefined && policy[f] !== null) out[f] = policy[f];
   return out;
 }
 

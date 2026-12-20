@@ -5,14 +5,14 @@ const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
 const EVENT_RISK_VERSION = 2; // 2: enforcement-aware print/USB rules
 const SOURCES = ['pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing',
-  'screenshot', 'bluetooth', 'network', 'application', 'session'];
+  'screenshot', 'bluetooth', 'network', 'application', 'session', 'webcam'];
 
 // Initial, uncalibrated values. Source weights: 1.2 = data can leave the device
 // or credentials are at stake; 1.0 = handling of data; 0.7 = context signals.
 // The narrow 0.5..1.25 range stops one source overwhelming severity.
 const DEFAULTS = Object.freeze({
   sourceWeights: { pii: 1.1, file: 1, clipboard: 0.9, print: 1, usb: 1.2, browser_upload: 1.2,
-    phishing: 1.2, screenshot: 0.9, bluetooth: 0.9, network: 1, application: 0.7, session: 0.7 },
+    phishing: 1.2, screenshot: 0.9, bluetooth: 0.9, network: 1, application: 0.7, session: 0.7, webcam: 1 },
   severityPoints: { informational: 5, low: 20, medium: 40, high: 65, critical: 85 },
   sensitivity: { public: 0.8, internal: 1, confidential: 1.2, restricted: 1.35 },
   confidence: { confirmed: 1, high: 0.9, medium: 0.75, low: 0.5, unknown: 0.7 },

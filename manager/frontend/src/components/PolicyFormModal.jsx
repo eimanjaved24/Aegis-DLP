@@ -18,6 +18,8 @@ import ScreenshotSecuritySettings from './ScreenshotSecuritySettings';
 import { buildScreenshotConfig, screenshotFormState, screenshotImpactWarnings } from '../lib/screenshotConfig';
 import UserActivitySettings from './UserActivitySettings';
 import { buildUserActivityConfig, userActivityFormState } from '../lib/uebaView';
+import WebcamSecuritySettings from './WebcamSecuritySettings';
+import { buildWebcamConfig, webcamFormState } from '../lib/webcamConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 
 const POLICY_TYPES = [
@@ -32,6 +34,7 @@ const POLICY_TYPES = [
   { value: 'monitor_screenshots', label: 'Screenshot security: detect shortcuts, tools and clipboard images (never blocks)' },
   { value: 'monitor_user_activity', label: 'User activity: Windows sessions, idle time and application usage for UEBA (metadata only; never blocks)' },
   { value: 'block_screenshots', label: 'Screenshot security: detect, plus opt-in shortcut suppression / clipboard clearing (best effort)' },
+  { value: 'monitor_webcam', label: 'Webcam security: detect a phone in front of the screen (log only; no images leave the endpoint)' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
   { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
@@ -180,6 +183,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // User activity monitoring (migration 0058).
   const [uaState, setUaState] = useState(() => userActivityFormState(policy?.user_activity_config));
   const isUserActivityType = type === 'monitor_user_activity';
+  // Webcam security settings (migration 0067).
+  const [wcState, setWcState] = useState(() => webcamFormState(policy?.webcam_config));
+  const isWebcamType = type === 'monitor_webcam';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -479,6 +485,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       userActivityConfig = built.config;
     }
 
+    let webcamConfig = null;
+    if (isWebcamType) {
+      const built = buildWebcamConfig(wcState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      webcamConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -500,6 +516,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       network_config: networkConfig,
       screenshot_config: screenshotConfig,
       user_activity_config: userActivityConfig,
+      webcam_config: webcamConfig,
     };
     if (changeNote.trim()) payload.change_note = changeNote.trim();
 
@@ -607,6 +624,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
 
         {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
         {isUserActivityType && <UserActivitySettings state={uaState} onChange={setUaState} />}
+        {isWebcamType && <WebcamSecuritySettings state={wcState} onChange={setWcState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />

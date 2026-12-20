@@ -1,7 +1,7 @@
 // TEST ONLY. A small stand-in for the server's supabase-js client that runs
 // every call as real SQL on a PGlite database with the migrations applied:
 // from(table).select / insert / upsert / update / delete with eq / in / lt /
-// lte / gt / gte / order / limit / range and maybeSingle / single, plus
+// lte / gt / gte / is(null) / order / limit / range and maybeSingle / single, plus
 // rpc(name, args). Embedded relations in a select ("endpoints(hostname)")
 // are ignored (the base row is returned); { count: 'exact' } returns the
 // row count of the page. Errors carry the PostgreSQL
@@ -15,7 +15,7 @@ const ident = (s) => {
 
 function columnsSql(columns) {
   // Drop embedded relations such as ", endpoints(hostname, display_name)".
-  columns = (columns || '*').replace(/,?\s*[a-z_]+\([^)]*\)/g, '').trim() || '*';
+  columns = (columns || '*').replace(/,?\s*(?:[a-z_]+:)?[a-z_]+\([^)]*\)/g, '').trim() || '*';
   if (!columns || columns.trim() === '*') return '*';
   return columns.split(',').map((c) => ident(c.trim())).join(', ');
 }
@@ -46,9 +46,10 @@ function postgrestOverDb(db) {
       upsert(values, opts = {}) {
         state.op = 'insert';
         state.values = Array.isArray(values) ? values : [values];
-        const target = ident(opts.onConflict || 'id');
+        const keys = (opts.onConflict || 'id').split(',').map((c) => ident(c.trim()));
+        const target = keys.join(', ');
         state.conflict = opts.ignoreDuplicates ? ` on conflict (${target}) do nothing` : ` on conflict (${target}) do update set ${
-          Object.keys(state.values[0]).filter((c) => c !== target).map((c) => `${ident(c)} = excluded.${ident(c)}`).join(', ')}`;
+          Object.keys(state.values[0]).filter((c) => !keys.includes(c)).map((c) => `${ident(c)} = excluded.${ident(c)}`).join(', ')}`;
         return b;
       },
       lt(c, v) { state.where.push(`${ident(c)} < ${p(v)}`); return b; },
@@ -60,8 +61,24 @@ function postgrestOverDb(db) {
       update(values) { state.op = 'update'; state.values = values; return b; },
       delete() { state.op = 'delete'; return b; },
       eq(c, v) { state.where.push(`${ident(c)} = ${p(v)}`); return b; },
+      is(c, v) {
+        if (v !== null) throw new Error('postgrestOverDb: is() supports null only');
+        state.where.push(`${ident(c)} is null`);
+        return b;
+      },
       in(c, v) { state.where.push(`${ident(c)} = any(${p(v)})`); return b; },
-      order(c, o = {}) { state.order = ` order by ${ident(c)} ${o.ascending === false ? 'desc' : 'asc'}`; return b; },
+      order(c, o = {}) {
+        const nulls = o.nullsFirst === false ? ' nulls last' : '';
+        state.order += `${state.order ? ',' : ' order by'} ${ident(c)} ${o.ascending === false ? 'desc' : 'asc'}${nulls}`;
+        return b;
+      },
+      or(expr) { // "col.ilike.value,col.eq.value"
+        state.where.push(`(${expr.split(',').map((x) => {
+          const [, c, op, v] = /^([a-z_]+)\.(ilike|eq)\.(.*)$/s.exec(x);
+          return `${ident(c)} ${op === 'eq' ? '=' : 'ilike'} ${p(v)}`;
+        }).join(' or ')})`);
+        return b;
+      },
       limit(n) { state.limit = ` limit ${Number(n)}`; return b; },
       async maybeSingle() { const r = await exec(); return r.error ? r : { data: r.data[0] ?? null, error: null }; },
       async single() {

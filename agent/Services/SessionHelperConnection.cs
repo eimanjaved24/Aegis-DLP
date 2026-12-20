@@ -28,6 +28,10 @@ public interface ISessionHelperMessageHandler
 
     // detect_phishing_url / monitor_browser_uploads. Default no-ops likewise.
     void OnBrowserAddress(InteractiveSessionInfo session, BrowserAddressObserved message) { }
+
+    // monitor_webcam. Default no-op likewise.
+    void OnWebcamReport(InteractiveSessionInfo session, WebcamReport message) { }
+
     void OnBrowserFiles(InteractiveSessionInfo session, BrowserFilesSelected message) { }
 }
 
@@ -314,6 +318,17 @@ public sealed class SessionHelperConnection : ISessionHelperChannel
                     return Task.CompletedTask;
                 }
                 _handler.OnBrowserFiles(_session, files);
+                return Task.CompletedTask;
+
+            case WebcamReport webcam:
+                // "Stopped" is always passed on: it answers the policy part
+                // being taken away.
+                if (policy.Webcam is null && webcam.Kind != WebcamReport.Stopped)
+                {
+                    _logger.LogDebug("[HELPER] Session {Session}: webcam report dropped -- monitor_webcam is off for it.", _session.SessionId);
+                    return Task.CompletedTask;
+                }
+                _handler.OnWebcamReport(_session, webcam);
                 return Task.CompletedTask;
 
             case UserNotificationResult shown:

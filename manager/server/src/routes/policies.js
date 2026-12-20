@@ -13,6 +13,7 @@ const { validateScreenshotConfig } = require('../lib/screenshotSecurity');
 const { validateBrowserUploadConfig } = require('../lib/browserUploadSecurity');
 const { validateNetworkConfig } = require('../lib/networkMonitoring');
 const { validateUserActivityConfig } = require('../lib/userActivity');
+const { validateWebcamConfig } = require('../lib/webcamSecurity');
 
 const router = express.Router();
 
@@ -62,6 +63,9 @@ const VALID_TYPES = new Set([
   // lifecycle, input-idle state and application foreground usage, carrying
   // user_activity_config. Metadata only; never blocks anything.
   'monitor_user_activity',
+  // Migration 0067. Webcam security: phone / camera detection, carrying
+  // webcam_config. Log-only; there is no enforcing mode.
+  'monitor_webcam',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
@@ -71,6 +75,7 @@ const BROWSER_UPLOAD_TYPES = new Set(['monitor_browser_uploads']);
 const NETWORK_TYPES = new Set(['monitor_network']);
 const SCREENSHOT_TYPES = new Set(['monitor_screenshots', 'block_screenshots']);
 const USER_ACTIVITY_TYPES = new Set(['monitor_user_activity']);
+const WEBCAM_TYPES = new Set(['monitor_webcam']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -301,6 +306,7 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -463,6 +469,17 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // webcam_config: optional, only for monitor_webcam.
+  if (webcamConfig !== undefined && webcamConfig !== null) {
+    if (type !== undefined && !WEBCAM_TYPES.has(type)) {
+      return 'webcam_config can only be set on a monitor_webcam policy';
+    }
+    const result = validateWebcamConfig(webcamConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   // screenshot_config: optional, only for the two screenshot policy types;
   // enforcement keys only on block_screenshots.
   if (screenshotConfig !== undefined && screenshotConfig !== null) {
@@ -534,6 +551,7 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -566,6 +584,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(SCREENSHOT_TYPES.has(type) ? { screenshot_config: validateScreenshotConfig(screenshotConfig, type).value } : {}),
       // And the user activity type (0058).
       ...(USER_ACTIVITY_TYPES.has(type) ? { user_activity_config: validateUserActivityConfig(userActivityConfig).value } : {}),
+      // And the webcam type (0067).
+      ...(WEBCAM_TYPES.has(type) ? { webcam_config: validateWebcamConfig(webcamConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
       // Version 1 is recorded by the database (0059) with this author and note.
@@ -628,6 +648,7 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
   } = req.body || {};
   // updated_by / change_note describe the version this write creates, if it
   // changes the policy at all (0059 creates no version for a no-op save).
@@ -670,6 +691,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (USER_ACTIVITY_TYPES.has(type)) {
       update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
     }
+    if (WEBCAM_TYPES.has(type)) {
+      update.webcam_config = validateWebcamConfig(webcamConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -700,6 +724,9 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     }
     if (userActivityConfig !== undefined) {
       update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
+    }
+    if (webcamConfig !== undefined) {
+      update.webcam_config = validateWebcamConfig(webcamConfig).value;
     }
     // screenshot_config without a type change: validated against the stored
     // type below, then set.
@@ -732,6 +759,13 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // And the user activity type's user_activity_config.
   if (type !== undefined && !USER_ACTIVITY_TYPES.has(type) && before && USER_ACTIVITY_TYPES.has(before.type)) {
     update.user_activity_config = null;
+  }
+  // And the webcam type's webcam_config.
+  if (type !== undefined && !WEBCAM_TYPES.has(type) && before && WEBCAM_TYPES.has(before.type)) {
+    update.webcam_config = null;
+  }
+  if (type === undefined && webcamConfig !== undefined && webcamConfig !== null && before && !WEBCAM_TYPES.has(before.type)) {
+    return res.status(400).json({ error: 'webcam_config can only be set on a monitor_webcam policy' });
   }
   if (type === undefined && userActivityConfig !== undefined && userActivityConfig !== null && before && !USER_ACTIVITY_TYPES.has(before.type)) {
     return res.status(400).json({ error: 'user_activity_config can only be set on a monitor_user_activity policy' });
@@ -849,7 +883,7 @@ const VERSION_SUMMARY_COLUMNS =
 const RESTORABLE_FIELDS = [
   'name', 'type', 'enabled', 'target_type', 'target_id', 'excluded_group_id', 'extensions',
   'discovery_config', 'phishing_config', 'clipboard_config', 'print_config', 'usb_config', 'bluetooth_config',
-  'browser_upload_config', 'network_config', 'screenshot_config', 'user_activity_config',
+  'browser_upload_config', 'network_config', 'screenshot_config', 'user_activity_config', 'webcam_config',
 ];
 const AUTHOR_EMAIL_ROLES = new Set(['admin', 'super_admin', 'auditor']);
 
