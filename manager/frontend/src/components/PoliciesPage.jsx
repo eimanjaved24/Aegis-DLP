@@ -5,10 +5,10 @@ import { useGroups } from '../hooks/useGroups';
 import { useAuth } from '../hooks/useAuth';
 import { deletePolicy, fetchPolicySyncStatus } from '../lib/api';
 import PolicyFormModal from './PolicyFormModal';
+import { ModeBadge } from './PolicyTypeSelect';
+import { EXTRA_TYPE_LABELS, policyTypeInfo } from '../lib/policyTypes';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
-
-const TYPE_LABELS = { block_usb_storage: 'Block USB storage', block_file_copy: 'Block file copy', block_printing: 'Block all printing (legacy)', monitor_printing: 'Monitor printing', block_sensitive_printing: 'Block sensitive printing', monitor_usb_devices: 'Monitor USB devices', block_usb_devices: 'Block USB devices', monitor_bluetooth_devices: 'Monitor Bluetooth devices', block_bluetooth_devices: 'Remediate Bluetooth devices (after pairing)', monitor_browser_uploads: 'Browser upload security', monitor_network: 'Network monitoring (alerting only)', monitor_screenshots: 'Monitor screenshots', monitor_user_activity: 'User activity monitoring (UEBA)', block_screenshots: 'Screenshot security (opt-in enforcement)', detect_phishing_url: 'Detect phishing (browser URLs, optional email)', monitor_clipboard: 'Monitor clipboard', block_sensitive_clipboard: 'Block sensitive paste (best effort)', detect_screen_text: 'Detect on-screen text (OCR)', };
 
 const STATUS_LABELS = {
   synced: 'Synced',
@@ -147,7 +147,7 @@ export default function PoliciesPage() {
                 <tr className="hover:bg-slate-50">
                   <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{policy.name}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                    {TYPE_LABELS[policy.type] || policy.type}
+                    <PolicyTypeCell type={policy.type} />
                     {policy.type === 'block_file_copy' && policy.extensions?.length > 0 && (
                       <div className="text-xs text-slate-400">
                         Blocks: {policy.extensions.map((ext) => `*.${ext}`).join(', ')}
@@ -263,6 +263,19 @@ function SyncStatusDetail({ loading, data }) {
         </ul>
       )}
     </div>
+  );
+}
+
+function PolicyTypeCell({ type }) {
+  const info = policyTypeInfo(type);
+  if (!info) return <>{EXTRA_TYPE_LABELS[type] || type}</>;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span>
+        {info.group}: {info.label}
+      </span>
+      <ModeBadge mode={info.mode} />
+    </span>
   );
 }
 

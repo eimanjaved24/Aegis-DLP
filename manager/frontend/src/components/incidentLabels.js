@@ -17,6 +17,7 @@ export const SOURCE_LABELS = {
   bluetooth: 'Bluetooth',
   network: 'Network',
   screenshot: 'Screenshot',
+  correlation: 'Correlated activity',
 };
 
 export const STATUS_LABELS = {

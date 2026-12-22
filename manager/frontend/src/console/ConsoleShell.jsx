@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  Activity, BarChart3, Bell, Bluetooth, Camera, ClipboardCheck, Circle, FileText, Globe, History,
+  LayoutDashboard, Lock, MapPin, Monitor, Network, Printer, ScrollText, TriangleAlert, Usb, Users,
+} from 'lucide-react';
 import AegisLogo from '../components/AegisLogo';
 import { supabase } from '../supabaseClient';
 import './console.css';
@@ -12,11 +16,34 @@ import LiveMap from './LiveMap';
 // Which sidebar group each tab id belongs to. Tabs the App adds later that are
 // not listed here still appear, under "MORE", so nothing silently disappears.
 const GROUPS = [
-  ['OVERVIEW', ['dashboard', 'charts', 'live-map','incidents', 'ueba']],
+  ['OVERVIEW', ['dashboard', 'charts', 'live-map','incidents']],
   ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'network']],
   ['ADMIN', ['reports', 'notifications', 'login-history', 'audit-log', 'users', 'security']],
 ];
 const CONSOLE_TABS = new Set(['dashboard', 'charts', 'live-map']);
+
+// One icon per sidebar tab. Tabs not listed here fall back to a small circle.
+const NAV_ICONS = {
+  dashboard: LayoutDashboard,
+  charts: Activity,
+  'live-map': MapPin,
+  incidents: TriangleAlert,
+  endpoints: Monitor,
+  policies: ClipboardCheck,
+  'file-activity': FileText,
+  'browser-activity': Globe,
+  'print-activity': Printer,
+  'usb-devices': Usb,
+  'bluetooth-devices': Bluetooth,
+  'screenshot-activity': Camera,
+  network: Network,
+  reports: BarChart3,
+  notifications: Bell,
+  'login-history': History,
+  'audit-log': ScrollText,
+  users: Users,
+  security: Lock,
+};
 
 // Open-incident count for the sidebar badge (readable by every role).
 function useOpenIncidents() {
@@ -97,6 +124,12 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, chil
       dir={prefs.dir}
       lang={prefs.lang}
     >
+      <div className="ac-bg" aria-hidden="true">
+        <span className="ac-bg-grid" />
+        <span className="ac-bg-scan" />
+        <span className="ac-bg-orb o1" />
+        <span className="ac-bg-orb o2" />
+      </div>
       <div className="ac-app">
         <aside className="ac-side" aria-label="Main navigation">
           <div className="ac-brand">
@@ -106,12 +139,16 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, chil
             items.length === 0 ? null : (
               <div key={name} style={{ display: 'contents' }}>
                 <div className="ac-grp">{t(name)}</div>
-                {items.map((x) => (
-                  <button key={x.id} type="button" className={`ac-nav${tab === x.id ? ' act' : ''}`} aria-current={tab === x.id ? 'page' : undefined} onClick={() => onTab(x.id)}>
-                    {t(x.label)}
-                    {x.id === 'incidents' && openIncidents > 0 && <b>{openIncidents}</b>}
-                  </button>
-                ))}
+                {items.map((x) => {
+                  const Icon = NAV_ICONS[x.id] || Circle;
+                  return (
+                    <button key={x.id} type="button" className={`ac-nav${tab === x.id ? ' act' : ''}`} aria-current={tab === x.id ? 'page' : undefined} onClick={() => onTab(x.id)}>
+                      <Icon className="ac-ni" aria-hidden="true" />
+                      {t(x.label)}
+                      {x.id === 'incidents' && openIncidents > 0 && <b className="hot">{openIncidents}</b>}
+                    </button>
+                  );
+                })}
               </div>
             ),
           )}
