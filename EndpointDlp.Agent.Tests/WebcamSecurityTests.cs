@@ -686,6 +686,23 @@ public class WebcamSecurityTests
     }
 
     [Fact]
+    public void Blackout_reports_a_sure_sighting_at_once_and_waits_for_a_second_weak_one()
+    {
+        DetectionResult D(double c) => new("phone", c, new BoundingBox(0, 0, 10, 10), T0, "test");
+        var none = Array.Empty<ConfirmedDetection>();
+        // sure (>= 0.30): reported on its own frame
+        var sure = WebcamBlackoutTuning.Report(true, new[] { D(0.2), D(0.34) }, none);
+        Assert.Equal(0.34, Assert.Single(sure).Detection.Confidence);
+        // weak: left to the stabilizer
+        Assert.Empty(WebcamBlackoutTuning.Report(true, new[] { D(0.2) }, none));
+        // log only never short-cuts the stabilizer
+        Assert.Empty(WebcamBlackoutTuning.Report(false, new[] { D(0.9) }, none));
+        // already confirmed: not reported twice
+        var confirmed = new[] { new ConfirmedDetection(D(0.25), 2, 5, false) };
+        Assert.Single(WebcamBlackoutTuning.Report(true, new[] { D(0.5) }, confirmed));
+    }
+
+    [Fact]
     public void Blackout_stabilizer_confirms_on_two_sightings_in_five_frames()
     {
         var o = WebcamBlackoutTuning.Stabilizer();
@@ -694,8 +711,8 @@ public class WebcamSecurityTests
         var phone = new DetectionResult("phone", 0.18, new BoundingBox(0, 0, 10, 10), T0, "test");
         var t = T0;
         Assert.Empty(s.Update(new[] { phone }, t));                       // one noisy frame: not yet
-        Assert.Empty(s.Update(Array.Empty<DetectionResult>(), t = t.AddMilliseconds(200)));
-        Assert.Single(s.Update(new[] { phone }, t = t.AddMilliseconds(200))); // second sighting 0.4 s in: confirmed
+        Assert.Empty(s.Update(Array.Empty<DetectionResult>(), t = t.AddMilliseconds(100)));
+        Assert.Single(s.Update(new[] { phone }, t = t.AddMilliseconds(100))); // second sighting 0.2 s in: confirmed
     }
 
     [Fact]

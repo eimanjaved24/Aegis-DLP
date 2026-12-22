@@ -39,6 +39,7 @@ public sealed class OverlayWebcamBlackout : IWebcamBlackout
     {
         _cameraId = policy.CameraId;
         _overlay = new WpfBlackoutOverlay();
+        _overlay.WarmUp(); // the first blackout must not wait for WPF to start
         _controller = new PrivacyEnforcementController(Options(policy), _overlay, new Win32DisplayProvider());
     }
 

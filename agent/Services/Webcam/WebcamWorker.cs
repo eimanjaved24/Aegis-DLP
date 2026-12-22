@@ -28,7 +28,7 @@ public static class WebcamModelCatalog
     public static double? ThresholdFor(HelperWebcamPolicy p) =>
         p.ConfidenceThreshold ?? (p.Blackout ? WebcamBlackoutTuning.DefaultThreshold : null);
 
-    public static WebcamDetectionEngine Load(string directory, double? threshold)
+    public static WebcamDetectionEngine Load(string directory, double? threshold, int threads = 1)
     {
         var model = Approved.FirstOrDefault(m => File.Exists(Path.Combine(directory, m.Folder, m.File)))
             ?? throw new ModelUnavailableException("No webcam detection model is installed.");
@@ -37,7 +37,9 @@ public static class WebcamModelCatalog
             ModelPath = Path.Combine(directory, model.Folder, model.File),
             PinnedSha256 = model.Sha256,
             ConfidenceThreshold = threshold ?? model.DefaultThreshold,
-            IntraOpThreads = 1, // one frame a second: no reason to take more of the user's CPU
+            // Log only looks at one frame a second: one thread is plenty.
+            // Blackout analyses every frame and must be fast (WebcamBlackoutTuning).
+            IntraOpThreads = threads,
         });
     }
 }
@@ -72,7 +74,8 @@ public static class WebcamWorkerHost
         _ = SetErrorMode(0x0001 | 0x0002);
         using var stdin = new StreamReader(Console.OpenStandardInput());
         using var stdout = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
-        return RunAsync(stdin, stdout, p => WebcamModelCatalog.Load(WebcamModelCatalog.DefaultDirectory, WebcamModelCatalog.ThresholdFor(p)),
+        return RunAsync(stdin, stdout, p => WebcamModelCatalog.Load(WebcamModelCatalog.DefaultDirectory, WebcamModelCatalog.ThresholdFor(p),
+                p.Blackout ? WebcamBlackoutTuning.InferenceThreads : 1),
             provider: null, onStopOverdue: () => Environment.Exit(ExitFailed)).GetAwaiter().GetResult();
     }
 
@@ -229,7 +232,7 @@ public static class WebcamWorkerHost
                     {
                         var found = engine.Detect(new DetectionFrame(frame.Data, frame.Width, frame.Height, frame.Stride, frame.CapturedAtUtc));
                         failures = 0;
-                        foreach (var c in stabilizer.Update(found, frame.CapturedAtUtc))
+                        foreach (var c in WebcamBlackoutTuning.Report(policy.Blackout, found, stabilizer.Update(found, frame.CapturedAtUtc)))
                         {
                             Write(Format(Report(WebcamReport.Detection) with
                             {
@@ -261,19 +264,38 @@ public static class WebcamWorkerHost
 
 // Blackout mode must react before a photo can be taken, so it runs like the
 // standalone live test (WebcamPrivacy/LiveTest) instead of the log-only
-// sampling: every frame at the camera's top supported rate, a lower default
-// cutoff so side-on and partly covered phones still count, and confirmation
-// on 2 sightings in the last 5 frames (about 0.4 s) so a single noisy frame
-// does not cover the screen. An admin's confidence_threshold still wins.
+// sampling: every frame at 10 fps on two inference threads, a lower default
+// cutoff so side-on and partly covered phones still count. A sure sighting
+// (InstantThreshold) covers the screen on its own frame; a weak one needs 2
+// sightings in the last 5 frames (about 0.2 s at 10 fps), so a single noisy
+// frame does not. An admin's confidence_threshold still wins.
 public static class WebcamBlackoutTuning
 {
-    public const int CaptureFps = 5;
+    public const int CaptureFps = 10;
+    public const int InferenceThreads = 2;
     public const double DefaultThreshold = 0.15;
+    // A sighting this sure covers the screen at once, without waiting for a
+    // second frame; weaker ones still need ConfirmationHits in WindowFrames.
+    public const double InstantThreshold = 0.30;
     public const int ConfirmationHits = 2;
     public const int WindowFrames = 5;
     public static readonly TimeSpan MaxObservationAge = TimeSpan.FromSeconds(2);
     // Screen returns this long after the last sighting.
     public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(2);
+
+    // What the worker reports for one frame: the stabilizer's confirmed
+    // classes, plus in blackout mode any class seen at InstantThreshold or
+    // above in this frame (its strongest box).
+    public static IReadOnlyList<ConfirmedDetection> Report(bool blackout, IReadOnlyList<DetectionResult> frame, IReadOnlyList<ConfirmedDetection> confirmed)
+    {
+        if (!blackout) return confirmed;
+        var instant = frame.Where(d => d.Confidence >= InstantThreshold)
+            .GroupBy(d => d.ClassName, StringComparer.Ordinal)
+            .Where(g => !confirmed.Any(c => c.ClassName == g.Key))
+            .Select(g => new ConfirmedDetection(g.MaxBy(d => d.Confidence)!, 1, 1, IsNew: true))
+            .ToList();
+        return instant.Count == 0 ? confirmed : confirmed.Concat(instant).ToList();
+    }
 
     public static StabilizerOptions Stabilizer() => new()
     {
