@@ -94,5 +94,5 @@ their tests; and the documents in `docs/`.
 ## Update, 22 December 2026
 
 - Shown live: behaviour score (78) beside the composite score (79) for one user.
-- Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0066, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
+- Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0069, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
 - Still open: live checks, team review of weights and source rules, related incidents and the central engine adapter, device criticality and ownership, migration of environment thresholds.

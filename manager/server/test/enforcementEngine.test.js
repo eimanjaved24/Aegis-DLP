@@ -33,6 +33,9 @@ after(async () => {
   await db.close();
 });
 
+// One hour ago, so results always fall inside the console summary window.
+const RECENT_BASE = new Date(Date.now() - 3600000);
+
 function result(over = {}) {
   return {
     result_id: crypto.randomUUID(),
@@ -57,9 +60,10 @@ function result(over = {}) {
     user_sid: null,
     adapter_name: 'usb-device-node',
     adapter_version: '1',
-    requested_at: '2026-12-15T10:00:00.000Z',
-    started_at: '2026-12-15T10:00:00.000Z',
-    completed_at: '2026-12-15T10:00:00.120Z',
+    // Relative to now: the console summary only counts the last 7 days.
+    requested_at: RECENT_BASE.toISOString(),
+    started_at: RECENT_BASE.toISOString(),
+    completed_at: new Date(RECENT_BASE.getTime() + 120).toISOString(),
     duration_ms: 120,
     metadata: { device_key: 'dev-1' },
     ...over,
