@@ -415,6 +415,12 @@ export function fetchAuditLogs(filters = {}) {
   return request(`/api/audit-logs?${params.toString()}`);
 }
 
+// Audit log hash-chain check (migration 0073): { ok, checked, total,
+// firstBadSeq, firstBadId, reason, checkedAt }.
+export function fetchAuditLogIntegrity() {
+  return request('/api/audit-logs/integrity');
+}
+
 function usbQuery(path, filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
