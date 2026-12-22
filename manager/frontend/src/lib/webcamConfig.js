@@ -1,10 +1,19 @@
-// Webcam security (monitor_webcam, migration 0067): labels, the policy form's
+// Webcam security (monitor_webcam, migrations 0067 and 0071): labels, the policy form's
 // state <-> webcam_config, and the activity page's query. Mirrors
 // manager/server/src/lib/webcamSecurity.js (checked by webcamConfigForm.test.js).
 
 export const WC_PRIVACY_NOTE =
-  'Log-only. The camera image is analysed in memory on the endpoint and discarded: no image, frame or video is stored or sent. '
-  + 'Monitoring runs only while a person is signed in at the unlocked computer. It never blanks the screen.';
+  'The camera image is analysed in memory on the endpoint and discarded: no image, frame or video is stored or sent. '
+  + 'Monitoring runs only while a person is signed in at the unlocked computer.';
+
+export const WC_MODE_LABELS = {
+  log_only: 'Log only (report detections, never cover the screen)',
+  blackout: 'Blackout (cover the screen while a phone or camera is in view)',
+};
+
+export const WC_BLACKOUT_NOTE =
+  'Blackout covers every monitor with a black screen while the object is in view, and uncovers it a few seconds after it leaves. '
+  + 'The user can always close it with Ctrl+Shift+R (or Esc / Restore), and any overlay failure leaves the screen visible.';
 
 export const WC_EVENT_LABELS = {
   phone_detected: 'Phone detected',
@@ -46,12 +55,14 @@ const NUMBERS = [
   ['detection_interval_seconds', 'Seconds between checks', 1, 10, 1],
   ['throttle_seconds', 'Repeat summary (seconds)', 10, 3600, 60],
   ['incident_window_minutes', 'One incident per (minutes)', 1, 1440, 15],
+  ['blackout_seconds', 'Longest blackout (seconds)', 5, 600, 30],
 ];
 export const WC_NUMBER_FIELDS = NUMBERS.map(([key, label, min, max]) => ({ key, label, min, max }));
 
 export function webcamFormState(config) {
   const c = config || {};
   const state = {
+    mode: c.mode === 'blackout' ? 'blackout' : 'log_only',
     confidence_threshold: c.confidence_threshold === undefined ? '' : String(c.confidence_threshold),
     monitored_users: (c.monitored_users || []).join('\n'),
     excluded_users: (c.excluded_users || []).join('\n'),
@@ -83,6 +94,7 @@ export function buildWebcamConfig(state) {
   }
   if (!state.raise_incidents) config.raise_incidents = false;
   if (state.incident_severity !== 'warning') config.incident_severity = state.incident_severity;
+  if (state.mode === 'blackout') config.mode = 'blackout';
   return { config: Object.keys(config).length > 0 ? config : null };
 }
 

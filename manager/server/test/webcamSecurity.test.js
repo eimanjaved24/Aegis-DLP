@@ -57,8 +57,15 @@ describe('event contract', () => {
 
   test('nothing but the documented metadata is accepted', () => {
     for (const k of ['image', 'frame', 'thumbnail', 'bounding_box', 'video_url', 'window_title']) bad({ ...detection(), [k]: 'aGk=' }, /not an accepted field/);
-    bad(detection({ mode: 'blackout' }), /log_only/);
-    bad(detection({ mode: undefined }), /log_only/);
+    bad(detection({ mode: 'enforce' }), /log_only or blackout/);
+    bad(detection({ mode: undefined }), /log_only or blackout/);
+    // blackout mode (0071): screen_blackout only on a detection in blackout mode
+    ok(detection({ mode: 'blackout', screen_blackout: true }));
+    ok(detection({ mode: 'blackout' }));
+    ok(status('webcam_monitoring_started', null, { mode: 'blackout' }));
+    bad(detection({ mode: 'log_only', screen_blackout: true }), /only for detections in blackout mode/);
+    bad(status('webcam_monitoring_started', null, { mode: 'blackout', screen_blackout: false }), /only for detections in blackout mode/);
+    bad(detection({ mode: 'blackout', screen_blackout: 'yes' }), /true or false/);
     for (const e of [null, [], 'x']) bad(e, /must be an object/);
   });
 
@@ -102,7 +109,8 @@ describe('event contract', () => {
   test('policy settings and console queries are checked', () => {
     assert.deepEqual(validateWebcamConfig(null), { value: null });
     assert.deepEqual(validateWebcamConfig({ confidence_threshold: null }), { value: {} });
-    for (const c of [{ mode: 'blackout' }, { mode: 'enforce' }, { camera_id: 16 }, { capture_fps: 30 }, { confidence_threshold: 0.05 }, { incident_severity: 'high' },
+    assert.deepEqual(validateWebcamConfig({ mode: 'blackout', blackout_seconds: 45 }), { value: { mode: 'blackout', blackout_seconds: 45 } });
+    for (const c of [{ mode: 'enforce' }, { blackout_seconds: 4 }, { blackout_seconds: 601 }, { camera_id: 16 }, { capture_fps: 30 }, { confidence_threshold: 0.05 }, { incident_severity: 'high' },
       { raise_incidents: 'yes' }, { excluded_users: 'bob' }, { blackout: true }, [], 'x']) assert.ok(validateWebcamConfig(c).error, JSON.stringify(c));
     for (const q of [{ endpoint_id: 'x' }, { user_name: 'a,b' }, { event_type: 'x' }, { from: 'x' }, { from: '2026-12-02', to: '2026-12-01' }, { min_confidence: '2' },
       { min_confidence: '0.9', max_confidence: '0.1' }, { sort: 'user_sid' }, { order: 'up' }]) assert.ok(parseWebcamQuery(q).error, JSON.stringify(q));
@@ -167,10 +175,14 @@ describe('manager', () => {
   test('the migration can be applied again', async () => {
     assert.ok(migrationFiles().includes(FILE));
     await db.exec(fs.readFileSync(path.join(__dirname, '../../supabase/migrations', FILE), 'utf8'));
+    // and the later ones that restate its functions (0071 blackout mode), as a real re-run in order would
+    for (const later of migrationFiles().filter((f) => f > FILE)) {
+      await db.exec(fs.readFileSync(path.join(__dirname, '../../supabase/migrations', later), 'utf8'));
+    }
   });
 
   test('policy: created, versioned, hashed like the database, delivered, acknowledged, audited, rolled back', async () => {
-    const refused = await call('POST', '/api/policies', { name: 'w', type: 'monitor_webcam', enabled: true, target_type: 'all', webcam_config: { mode: 'blackout' } }, users.admin);
+    const refused = await call('POST', '/api/policies', { name: 'w', type: 'monitor_webcam', enabled: true, target_type: 'all', webcam_config: { mode: 'enforce' } }, users.admin);
     assert.equal(refused.status, 400);
     assert.equal((await call('POST', '/api/policies', { name: 'w', type: 'monitor_network', enabled: true, target_type: 'all', webcam_config: {} }, users.admin)).status, 400);
 
@@ -216,9 +228,19 @@ describe('manager', () => {
   });
 
   test('the database itself refuses any other mode', async () => {
-    await assert.rejects(q("update public.policies set webcam_config = '{\"mode\":\"blackout\"}' where id = $1", [policy.id]), /policies_webcam_config_shape/);
+    await assert.rejects(q("update public.policies set webcam_config = '{\"mode\":\"enforce\"}' where id = $1", [policy.id]), /policies_webcam_config_shape/);
+    await assert.rejects(q("update public.policies set webcam_config = '{\"mode\":\"blackout\",\"blackout_seconds\":2}' where id = $1", [policy.id]), /policies_webcam_config_shape/);
     await assert.rejects(q(`insert into public.webcam_events (event_id, endpoint_id, event_type, occurred_at, user_attribution, detection_source, mode)
-      values ($1, $2, 'webcam_monitoring_started', now(), 'unresolved', 'agent', 'blackout')`, [uuid(), endpointId]), /mode/);
+      values ($1, $2, 'webcam_monitoring_started', now(), 'unresolved', 'agent', 'enforce')`, [uuid(), endpointId]), /mode/);
+    // 0071: blackout is a mode; screen_blackout only on a detection in that mode
+    await q(`insert into public.webcam_events (event_id, endpoint_id, event_type, occurred_at, user_attribution, detection_source, mode)
+      values ($1, $2, 'webcam_monitoring_started', now(), 'unresolved', 'agent', 'blackout')`, [uuid(), endpointId]);
+    await assert.rejects(q(`insert into public.webcam_events (event_id, endpoint_id, event_type, occurred_at, user_attribution, detection_source, mode, screen_blackout)
+      values ($1, $2, 'webcam_monitoring_started', now(), 'unresolved', 'agent', 'blackout', true)`, [uuid(), endpointId]), /webcam_events_screen_blackout/);
+    await q('delete from public.webcam_events');
+    const [tmp] = await q(`insert into public.policies (name, type, enabled, target_type, webcam_config)
+      values ('b', 'monitor_webcam', false, 'all', '{"mode":"blackout","blackout_seconds":45}') returning id`);
+    await q('delete from public.policies where id = $1', [tmp.id]);
     const columns = await q("select column_name, data_type from information_schema.columns where table_name = 'webcam_events'");
     assert.ok(!columns.some((c) => c.data_type === 'bytea' || /image|frame|picture|video|thumb|box/.test(c.column_name)));
   });
@@ -240,6 +262,14 @@ describe('manager', () => {
     assert.equal((await q('select count(*)::int as n from public.webcam_events'))[0].n, 2);
     assert.equal((await incidents()).length, 1);
     assert.equal((await q("select count(*)::int as n from public.event_risk_scores where source = 'webcam'"))[0].n, 1);
+    await clear();
+  });
+
+  test('blackout mode: a detection whose screen was covered raises a blocked incident that says so', async () => {
+    await send([detection({ occurred_at: at(100), mode: 'blackout', screen_blackout: true })]);
+    const [one] = await incidents();
+    assert.deepEqual([one.action_taken, one.summary], ['blocked', 'Phone seen by the webcam (61% model confidence); screen blacked out']);
+    assert.equal((await q('select screen_blackout from public.webcam_events'))[0].screen_blackout, true);
     await clear();
   });
 

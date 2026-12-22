@@ -100,6 +100,8 @@
   <ItemGroup>
     <ProjectReference Include="..\WebcamPrivacy\WebcamPrivacy\Capture\EndpointDlp.WebcamCapture.csproj" />
     <ProjectReference Include="..\webcam-privacy\Detection\EndpointDlp.WebcamPrivacy.Detection.csproj" />
+    <!-- monitor_webcam blackout mode: the overlay runs in the session helper (WebcamBlackout.cs). -->
+    <ProjectReference Include="..\WebcamPrivacy\Enforcement\src\EndpointDlp.WebcamPrivacy.Enforcement\EndpointDlp.WebcamPrivacy.Enforcement.csproj" />
     <None Include="$(WebcamModelSource)\**\webcam-detector-*.onnx;$(WebcamModelSource)\**\model-manifest.json"
           Link="WebcamModel\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

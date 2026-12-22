@@ -134,6 +134,7 @@ export default function WebcamSecurityPage() {
                   <td className="px-4 py-3">
                     <Pill style={EVENT_STYLE[e.event_type]}>{WC_EVENT_LABELS[e.event_type] || e.event_type}</Pill>
                     {e.recurrence_count > 1 && <div className="mt-0.5 text-xs text-slate-500">seen {e.recurrence_count} times</div>}
+                    {e.screen_blackout && <div className="mt-0.5 text-xs font-medium text-amber-700">screen blacked out</div>}
                     {e.status_reason && <div className="mt-0.5 text-xs text-slate-500">{WC_REASON_LABELS[e.status_reason] || e.status_reason}</div>}
                   </td>
                   <td className="px-4 py-3 text-slate-700">{percent(e.confidence) || '—'}</td>
@@ -249,7 +250,8 @@ function EventDetail({ id }) {
         <Row k="Model detects" v={e.supported_classes?.join(', ')} />
       </Detail>
       <Detail title="Policy, incident and risk">
-        <Row k="Mode" v="log only" />
+        <Row k="Mode" v={e.mode === 'blackout' ? 'blackout' : 'log only'} />
+        {e.screen_blackout !== null && e.screen_blackout !== undefined && <Row k="Screen covered" v={e.screen_blackout ? 'yes' : 'no (overlay unavailable or closed)'} />}
         <Row k="Policy version" v={e.policy_version} />
         <Row k="Policy content" v={e.policy_content_hash && `${e.policy_content_hash.slice(0, 12)}…`} />
         <Row k="Incident" v={incident ? `${incident.summary} (${incident.status.replaceAll('_', ' ')})` : 'none'} />

@@ -40,8 +40,14 @@ public sealed record WebcamEventItem
     [JsonPropertyName("first_seen_at")] public string? FirstSeenAt { get; init; }
     [JsonPropertyName("last_seen_at")] public string? LastSeenAt { get; init; }
 
-    // Always log_only: this module takes no action.
+    // The policy's mode when the event was raised: log_only, or blackout
+    // (the screen is covered while a phone / camera is in view).
     [JsonPropertyName("mode")] public string Mode { get; init; } = "log_only";
+    // blackout mode, detections only: whether the overlay covered the screen
+    // during this event's window. Absent in log_only mode.
+    [JsonPropertyName("screen_blackout")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ScreenBlackout { get; init; }
 
     [JsonPropertyName("policy_id")] public string? PolicyId { get; init; }
     [JsonPropertyName("policy_version")] public int? PolicyVersion { get; init; }
@@ -60,7 +66,7 @@ public record WebcamEventBatchResponse(
 // incident_severity, incident_window_minutes) are applied by the manager and
 // are not read here.
 public record WebcamConfig(
-    // Only log_only exists. Anything else turns the module off.
+    // log_only (default) or blackout. Anything else turns the module off.
     [property: JsonPropertyName("mode")] string? Mode = null,
     [property: JsonPropertyName("camera_id")] int? CameraId = null,
     [property: JsonPropertyName("capture_fps")] int? CaptureFps = null,
@@ -68,4 +74,7 @@ public record WebcamConfig(
     [property: JsonPropertyName("confidence_threshold")] double? ConfidenceThreshold = null,
     [property: JsonPropertyName("throttle_seconds")] int? ThrottleSeconds = null,
     [property: JsonPropertyName("monitored_users")] List<string>? MonitoredUsers = null,
-    [property: JsonPropertyName("excluded_users")] List<string>? ExcludedUsers = null);
+    [property: JsonPropertyName("excluded_users")] List<string>? ExcludedUsers = null,
+    // blackout mode: the longest one blackout lasts (5-600 s, default 30). It
+    // ends sooner once nothing is seen; manual / emergency restore always works.
+    [property: JsonPropertyName("blackout_seconds")] int? BlackoutSeconds = null);

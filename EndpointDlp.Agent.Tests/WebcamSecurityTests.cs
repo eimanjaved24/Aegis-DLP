@@ -63,10 +63,10 @@ public class WebcamSecurityTests
     [Theory]
     [InlineData("log_only", true)]
     [InlineData(null, true)]
-    [InlineData("blackout", false)]
+    [InlineData("blackout", true)]
     [InlineData("enforce", false)]
     [InlineData("", false)]
-    public void Any_mode_but_log_only_turns_the_module_off(string? mode, bool active) =>
+    public void An_unknown_mode_turns_the_module_off(string? mode, bool active) =>
         Assert.Equal(active, Snapshot(new WebcamConfig(Mode: mode)).Active);
 
     [Fact]
@@ -241,10 +241,13 @@ public class WebcamSecurityTests
             Phone() with { DetectionClass = "person" }, Phone() with { Reason = "worker_crashed" }, Phone() with { CameraId = 16 },
             Phone() with { ModelName = "a b" }, Phone() with { ModelVersion = new string('a', 65) },
             new WebcamReport("unavailable", Reason: "worker_crashed"), new WebcamReport("error", Reason: "C:\\x"), new WebcamReport("error"),
-            new WebcamReport("stopped", Confidence: 0.5),
+            new WebcamReport("stopped", Confidence: 0.5), new WebcamReport("stopped", Blackout: true),
         })
             Assert.NotNull(bad.Validate());
         Assert.NotNull(new HelperWebcamPolicy(0, 30, 1, null).Validate());
+        Assert.Null((Phone() with { Blackout = true }).Validate());
+        Assert.NotNull(new HelperWebcamPolicy(0, 2, 1, null, Blackout: true, BlackoutSeconds: 4).Validate());
+        Assert.NotNull(new HelperWebcamPolicy(0, 2, 1, null, Blackout: true, BlackoutSeconds: 601).Validate());
         Assert.NotNull(new HelperPolicy(false, false, false, 60, Webcam: new(0, 2, 0, null)).Validate());
     }
 
@@ -575,6 +578,124 @@ public class WebcamSecurityTests
         await sensor.DisposeAsync();
     }
 
+    private sealed class FakeBlackout : IWebcamBlackout
+    {
+        public int Detections;
+        public int Clears;
+        public bool Disposed;
+        public bool Fail;
+        public bool Covered;
+        public Task<bool> OnDetectionAsync(WebcamReport detection, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Detections);
+            if (Fail) throw new InvalidOperationException("overlay broken");
+            Covered = true;
+            return Task.FromResult(true);
+        }
+        public Task ClearAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref Clears);
+            Covered = false;
+            return Task.CompletedTask;
+        }
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            Covered = false;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static readonly HelperWebcamPolicy BlackoutPolicy = new(0, 2, 1, null, Blackout: true, BlackoutSeconds: 30);
+
+    [Fact]
+    public async Task Blackout_mode_covers_the_screen_on_a_detection_and_says_so_on_the_report()
+    {
+        var channel = new RecordingChannel();
+        var workers = new FakeWorkers { Script = () => new[] { WebcamWorkerHost.Format(Started()), WebcamWorkerHost.Format(Phone()) } };
+        var blackout = new FakeBlackout();
+        var now = T0;
+        var sensor = new WebcamHelperSensors(channel, workers.Start, blackout: _ => blackout, now: () => now, clearPoll: TimeSpan.FromMilliseconds(10));
+        sensor.Apply(BlackoutPolicy);
+        await Until(() => channel.Count("detection") == 1);
+        Assert.True(channel.Sent.Single(r => r.Kind == "detection").Blackout);
+        Assert.True(blackout.Covered);
+
+        // nothing seen for longer than ClearAfter: the screen is uncovered
+        now = now.Add(WebcamHelperSensors.ClearAfter(BlackoutPolicy));
+        await Until(() => blackout.Clears == 1);
+        Assert.False(blackout.Covered);
+
+        sensor.Apply(null);
+        await Until(() => blackout.Disposed); // policy off: overlay gone
+        await sensor.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Log_only_mode_never_creates_an_overlay_and_a_broken_overlay_fails_open()
+    {
+        var channel = new RecordingChannel();
+        var workers = new FakeWorkers { Script = () => new[] { WebcamWorkerHost.Format(Started()), WebcamWorkerHost.Format(Phone()) } };
+        var created = 0;
+        var sensor = new WebcamHelperSensors(channel, workers.Start, blackout: _ => { created++; return new FakeBlackout(); });
+        sensor.Apply(Default);
+        await Until(() => channel.Count("detection") == 1);
+        Assert.Equal(0, created);
+        Assert.Null(channel.Sent.Single(r => r.Kind == "detection").Blackout);
+        await sensor.DisposeAsync();
+
+        var channel2 = new RecordingChannel();
+        var broken = new FakeBlackout { Fail = true };
+        var sensor2 = new WebcamHelperSensors(channel2, workers.Start, blackout: _ => broken);
+        sensor2.Apply(BlackoutPolicy);
+        await Until(() => channel2.Count("detection") == 1);
+        Assert.False(channel2.Sent.Single(r => r.Kind == "detection").Blackout); // still reported, screen not covered
+        await sensor2.DisposeAsync();
+
+        var channel3 = new RecordingChannel();
+        var sensor3 = new WebcamHelperSensors(channel3, workers.Start, blackout: _ => throw new InvalidOperationException("no desktop"));
+        sensor3.Apply(BlackoutPolicy);
+        await Until(() => channel3.Count("detection") == 1);
+        Assert.Null(channel3.Sent.Single(r => r.Kind == "detection").Blackout);
+        await sensor3.DisposeAsync();
+    }
+
+    [Fact]
+    public void Blackout_overlay_options_are_valid_and_confirmed_events_need_one_report()
+    {
+        var o = OverlayWebcamBlackout.Options(BlackoutPolicy);
+        Assert.Empty(o.Validate());
+        Assert.Equal((1, 30, true, true), (o.RequiredConsecutiveDetections, o.BlackoutDurationSeconds, o.RestoreOnDetectionClear, o.ManualOverrideEnabled));
+        var e = OverlayWebcamBlackout.ToEvent(Phone(0.7), 1, T0);
+        Assert.Null(e.Validate());
+        Assert.Equal(("phone", 0.7, "camera-1", true), (e.DetectionType, e.Confidence, e.CameraId, e.Confirmed));
+        Assert.Equal(TimeSpan.FromSeconds(3), WebcamHelperSensors.ClearAfter(BlackoutPolicy));
+        Assert.Equal(TimeSpan.FromSeconds(21), WebcamHelperSensors.ClearAfter(BlackoutPolicy with { DetectionIntervalSeconds = 10 }));
+    }
+
+    [Fact]
+    public void Blackout_mode_reaches_the_helper_policy_and_the_events()
+    {
+        var snap = Snapshot(new WebcamConfig(Mode: "blackout", BlackoutSeconds: 45));
+        Assert.Equal((true, 45), (snap.ToHelperPolicy().Blackout, snap.ToHelperPolicy().BlackoutSeconds));
+        Assert.Equal("blackout", snap.Mode);
+        Assert.Equal(600, Snapshot(new WebcamConfig(Mode: "blackout", BlackoutSeconds: 9999)).Settings.BlackoutSeconds);
+        Assert.False(Snapshot().ToHelperPolicy().Blackout);
+
+        var rig = new Rig(new WebcamConfig(Mode: "blackout", ThrottleSeconds: 60));
+        rig.Report(Started());
+        rig.Report(Phone() with { Blackout = true });
+        var e = rig.Sink.Of("phone_detected").Single();
+        Assert.Equal(("blackout", true), (e.Mode, e.ScreenBlackout));
+        Assert.Equal("blackout", rig.Sink.Items[0].Mode); // status events carry the mode too
+        Assert.Null(rig.Sink.Items[0].ScreenBlackout);
+
+        var logOnly = new Rig();
+        logOnly.Report(Started());
+        logOnly.Report(Phone());
+        Assert.Equal(("log_only", (bool?)null), (logOnly.Sink.Of("phone_detected").Single().Mode, logOnly.Sink.Of("phone_detected").Single().ScreenBlackout));
+    }
+
     [Fact]
     public async Task A_failing_worker_is_retried_with_a_growing_delay_and_reported_once()
     {
@@ -875,12 +996,16 @@ public class WebcamSecurityTests
         Assert.DoesNotContain(typeof(byte[]), types);
     }
 
+    // The overlay ships with the agent (blackout mode), but nothing turns it on
+    // unless the policy's mode says blackout: log_only and an absent mode stay
+    // report-only, and the helper policy omits the flag entirely then.
     [Fact]
-    public void The_agent_does_not_contain_the_blackout_overlay()
+    public void The_blackout_overlay_is_used_only_in_blackout_mode()
     {
-        var agent = typeof(WebcamDetectionService).Assembly;
-        Assert.DoesNotContain(agent.GetReferencedAssemblies(), a => a.Name!.Contains("Enforcement", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(agent.GetTypes(), t => t.Name.Contains("Blackout", StringComparison.OrdinalIgnoreCase));
-        Assert.Empty(Directory.GetFiles(AppContext.BaseDirectory, "*WebcamPrivacy.Enforcement*.dll"));
+        Assert.False(Snapshot().Settings.Blackout);
+        Assert.False(Snapshot(new WebcamConfig(Mode: "log_only")).ToHelperPolicy().Blackout);
+        Assert.False(Default.Blackout);
+        Assert.DoesNotContain("\"blackout\"", System.Text.Json.JsonSerializer.Serialize(Snapshot().ToHelperPolicy(), SessionHelperProtocol.JsonOptions));
+        Assert.True(Snapshot(new WebcamConfig(Mode: "blackout")).ToHelperPolicy().Blackout);
     }
 }

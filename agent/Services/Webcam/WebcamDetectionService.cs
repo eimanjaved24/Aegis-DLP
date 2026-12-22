@@ -32,7 +32,9 @@ public sealed class WebcamEventQueue : EncryptedEventQueue<WebcamEventItem>, IWe
 }
 
 // Turns the helpers' webcam reports into events: policy decision, user
-// attribution, throttling. Takes no action on the endpoint.
+// attribution, throttling. Takes no action itself: in blackout mode the
+// helper covers the screen and says so on each detection (report.Blackout),
+// which is carried to the event as screen_blackout.
 public sealed class WebcamDetectionService : BackgroundService
 {
     // A helper runs as the user, so what it can make the service store is bounded.
@@ -48,6 +50,7 @@ public sealed class WebcamDetectionService : BackgroundService
         public DateTimeOffset Last;
         public int Count;
         public double MaxConfidence;
+        public bool Blackout; // the screen was covered for a detection in this window
     }
 
     private sealed class SessionState
@@ -186,10 +189,11 @@ public sealed class WebcamDetectionService : BackgroundService
             if (w.Count++ == 0) w.First = now;
             w.Last = now;
             w.MaxConfidence = Math.Max(w.MaxConfidence, confidence);
+            w.Blackout |= report.Blackout == true;
             return;
         }
         state.Windows[report.DetectionClass!] = new Window { Report = report, Start = now };
-        Detection(state, report, confidence, 1, now, now);
+        Detection(state, report, confidence, 1, now, now, report.Blackout == true);
     }
 
     private void FlushDue(SessionState state, DateTimeOffset now)
@@ -203,17 +207,18 @@ public sealed class WebcamDetectionService : BackgroundService
                 state.Windows.Remove(cls); // quiet: the next detection is sent at once
                 continue;
             }
-            Detection(state, w.Report, w.MaxConfidence, w.Count, w.First, w.Last);
+            Detection(state, w.Report, w.MaxConfidence, w.Count, w.First, w.Last, w.Blackout);
             w.Start = now;
             w.Count = 0;
             w.MaxConfidence = 0;
+            w.Blackout = false;
         }
     }
 
     // Nothing counted is lost when monitoring ends inside a window.
     private void Flush(SessionState state)
     {
-        foreach (var w in state.Windows.Values.Where(w => w.Count > 0)) Detection(state, w.Report, w.MaxConfidence, w.Count, w.First, w.Last);
+        foreach (var w in state.Windows.Values.Where(w => w.Count > 0)) Detection(state, w.Report, w.MaxConfidence, w.Count, w.First, w.Last, w.Blackout);
         state.Windows.Clear();
     }
 
@@ -248,9 +253,10 @@ public sealed class WebcamDetectionService : BackgroundService
         });
     }
 
-    private void Detection(SessionState state, WebcamReport report, double confidence, int count, DateTimeOffset first, DateTimeOffset last) =>
+    private void Detection(SessionState state, WebcamReport report, double confidence, int count, DateTimeOffset first, DateTimeOffset last, bool blackout) =>
         Enqueue(Base(state, report.DetectionClass == WebcamDetectionClasses.Phone ? WebcamEventTypes.PhoneDetected : WebcamEventTypes.CameraDeviceDetected, report, last) with
         {
+            ScreenBlackout = _policy.Current.Settings.Blackout ? blackout : null,
             DetectionClass = report.DetectionClass,
             Confidence = confidence,
             RecurrenceCount = count,
@@ -258,11 +264,12 @@ public sealed class WebcamDetectionService : BackgroundService
             LastSeenAt = UserActivityValues.Timestamp(last),
         });
 
-    private static WebcamEventItem Base(SessionState state, string type, WebcamReport report, DateTimeOffset at)
+    private WebcamEventItem Base(SessionState state, string type, WebcamReport report, DateTimeOffset at)
     {
         var d = state.LastDecision;
         return new WebcamEventItem
         {
+            Mode = _policy.Current.Mode,
             EventId = Guid.NewGuid().ToString(),
             EventType = type,
             OccurredAt = UserActivityValues.Timestamp(at),
@@ -286,8 +293,9 @@ public sealed class WebcamDetectionService : BackgroundService
         try
         {
             _sink.Add(item);
-            _logger.LogInformation("[WEBCAM] Session {Session}: {Type}{Reason} (log only).",
-                item.WindowsSessionId, item.EventType, item.StatusReason is null ? "" : $" ({item.StatusReason})");
+            _logger.LogInformation("[WEBCAM] Session {Session}: {Type}{Reason} ({Mode}{Blackout}).",
+                item.WindowsSessionId, item.EventType, item.StatusReason is null ? "" : $" ({item.StatusReason})",
+                item.Mode, item.ScreenBlackout == true ? ", screen covered" : "");
         }
         catch (Exception ex)
         {

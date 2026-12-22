@@ -50,3 +50,14 @@ test('the page\'s query is accepted by the API', async () => {
   assert.equal(Date.parse(value.to) - Date.parse(value.from), 2 * 86400000 - 1);
   assert.ok(parseWebcamQuery(f.webcamQuery(f.WC_EMPTY_FILTERS, sort, 1, 50)).value);
 });
+
+test('blackout mode (0071): the form saves mode and duration the API accepts, and log only saves no mode', async () => {
+  const f = await formModule();
+  const { config } = f.buildWebcamConfig({ ...f.webcamFormState(null), mode: 'blackout', blackout_seconds: '45' });
+  assert.deepEqual(config, { mode: 'blackout', blackout_seconds: 45 });
+  assert.deepEqual(validateWebcamConfig(config), { value: config });
+  assert.deepEqual(f.buildWebcamConfig(f.webcamFormState(config)), { config });
+  assert.equal(f.webcamFormState({ mode: 'log_only' }).mode, 'log_only');
+  assert.ok(f.buildWebcamConfig({ ...f.webcamFormState(null), mode: 'blackout', blackout_seconds: '4' }).error);
+  assert.deepEqual(Object.keys(f.WC_MODE_LABELS).sort(), ['blackout', 'log_only']);
+});
