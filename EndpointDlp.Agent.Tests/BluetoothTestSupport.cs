@@ -124,7 +124,9 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         lock (_lock)
         {
             var d = Devices.FirstOrDefault(x => x.InstanceId == instanceId);
-            return d is null ? (false, false) : (true, d.IsDisabled);
+            if (d is not null) return (true, CompanionsOf(d).Count == 0 ? d.IsDisabled : PrimaryDisabled.Contains(instanceId));
+            if (Devices.Any(x => x.CompanionInstanceIds?.Contains(instanceId) == true)) return (true, CompanionDisabled.Contains(instanceId));
+            return (false, false);
         }
     }
 
@@ -138,10 +140,26 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         }
     }
 
+    // Dual-mode devices (CompanionInstanceIds set): each node has its own
+    // state, and the record's IsDisabled is true only when all are disabled,
+    // as WindowsBluetoothDeviceSource reports it.
+    public readonly HashSet<string> PrimaryDisabled = new(StringComparer.OrdinalIgnoreCase);
+    public readonly HashSet<string> CompanionDisabled = new(StringComparer.OrdinalIgnoreCase);
+    private static IReadOnlyList<string> CompanionsOf(BluetoothDeviceRecord d) => d.CompanionInstanceIds ?? Array.Empty<string>();
+
     private void SetDisabled(string id, bool disabled)
     {
-        var i = Devices.FindIndex(d => d.InstanceId == id);
-        if (i >= 0) Devices[i] = Devices[i] with { IsDisabled = disabled };
+        var i = Devices.FindIndex(d => d.InstanceId == id || d.CompanionInstanceIds?.Contains(id) == true);
+        if (i < 0) return;
+        var d = Devices[i];
+        if (CompanionsOf(d).Count == 0)
+        {
+            Devices[i] = d with { IsDisabled = disabled };
+            return;
+        }
+        var set = id == d.InstanceId ? PrimaryDisabled : CompanionDisabled;
+        if (disabled) set.Add(id); else set.Remove(id);
+        Devices[i] = d with { IsDisabled = PrimaryDisabled.Contains(d.InstanceId!) && CompanionsOf(d).All(CompanionDisabled.Contains) };
     }
 }
 

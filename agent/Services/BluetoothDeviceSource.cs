@@ -63,10 +63,9 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
                 if (dm.Success)
                 {
                     var b = Get(devices, dm.Groups["addr"].Value.ToUpperInvariant());
-                    b.InstanceId = n.Id;
-                    b.Transport = dm.Groups["kind"].Value.Equals("BTHLE", StringComparison.OrdinalIgnoreCase) ? BluetoothTransports.LowEnergy : BluetoothTransports.Classic;
+                    var le = dm.Groups["kind"].Value.Equals("BTHLE", StringComparison.OrdinalIgnoreCase);
+                    b.Nodes.Add((n.Id, le, n.Disabled));
                     b.Name ??= n.Name;
-                    b.Disabled = n.Disabled;
                     b.Paired ??= true; // Windows creates these nodes for paired devices
                     b.Sources.Add("device_tree");
                     continue;
@@ -132,18 +131,28 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
 
     private sealed class Builder
     {
-        public string? InstanceId, Transport, Name, VendorId, VendorSource, ProductId;
+        public string? Transport, Name, VendorId, VendorSource, ProductId;
         public uint? Cod;
         public bool? Paired, Connected;
-        public bool Disabled;
+        // Device nodes for this address: a dual-mode device has a Classic and an LE one.
+        public readonly List<(string Id, bool Le, bool Disabled)> Nodes = new();
+        // The Classic node when there is one (fixed order, so the device does
+        // not flip between transports from scan to scan), else the LE one.
+        private (string Id, bool Le, bool Disabled)? Primary => Nodes.Count == 0 ? null : Nodes.OrderBy(x => x.Le).ThenBy(x => x.Id, StringComparer.Ordinal).First();
+        public string? InstanceId => Primary?.Id;
         public readonly HashSet<string> Services = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> Sources = new();
 
-        public BluetoothDeviceRecord ToRecord(string addr) => new(
+        public BluetoothDeviceRecord ToRecord(string addr) => ToRecordCore(addr,
+            Primary is { } p ? (p.Le ? BluetoothTransports.LowEnergy : BluetoothTransports.Classic) : Transport);
+
+        private BluetoothDeviceRecord ToRecordCore(string addr, string? Transport) => new(
             InstanceId, BluetoothIdentifiers.NormalizeAddress(addr), Transport ?? BluetoothTransports.Unknown,
             BluetoothIdentifiers.Sanitize(Name, 128), Cod, Services.OrderBy(s => s).Take(64).ToList(), VendorId, VendorSource, ProductId,
-            Paired, Transport == BluetoothTransports.LowEnergy ? null : Connected, Disabled, Sources.OrderBy(s => s).ToList(),
-            Sources.Contains("bluetooth_api") || Transport == BluetoothTransports.LowEnergy ? Array.Empty<string>() : new[] { "not in the Bluetooth API's device list" });
+            Paired, Transport == BluetoothTransports.LowEnergy ? null : Connected,
+            Nodes.Count > 0 && Nodes.All(x => x.Disabled), Sources.OrderBy(s => s).ToList(),
+            Sources.Contains("bluetooth_api") || Transport == BluetoothTransports.LowEnergy ? Array.Empty<string>() : new[] { "not in the Bluetooth API's device list" },
+            Nodes.Count > 1 ? Nodes.Select(x => x.Id).Where(id => id != InstanceId).OrderBy(id => id, StringComparer.Ordinal).ToList() : null);
     }
 
     // --- device tree --------------------------------------------------------------------------

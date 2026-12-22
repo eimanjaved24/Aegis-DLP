@@ -342,6 +342,53 @@ public sealed class BluetoothMonitorTests : IDisposable
         Assert.Single(_source.Enabled);
     }
 
+    // A phone paired as a Bluetooth mouse (found on real hardware): Windows has a
+    // Classic node (BTHENUM\DEV_, carries the HID link) and an LE node
+    // (BTHLE\DEV_) for the same address. Disabling only one left the mouse working.
+    private static BluetoothDeviceRecord DualModePhoneMouse(string address = "C4710F2FF8E9") =>
+        Rec(address, name: "Phone", cod: 0x5a020c, services: new[] { "1105", "1115", "111f", "1124" }) with
+        {
+            CompanionInstanceIds = new[] { $@"BTHLE\DEV_{address}\7&111822dc&0&{address}" },
+        };
+
+    [Fact]
+    public void Blocking_a_dual_mode_device_disables_every_node_and_restores_every_node()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        Assert.NotNull(Dev(phone).Spoof); // declares input, offers file transfer and networking
+        _source.Pair(phone);
+        Tick(m);
+        var e = Assert.Single(_sink.Take());
+        Assert.Equal((BluetoothActions.Block, "remediated_confirmed"), (e.Decision, e.EnforcementStatus));
+        Assert.Equal(phone.AllInstanceIds.OrderBy(x => x), _source.Disabled.OrderBy(x => x)); // both nodes, not just one
+        Tick(m);
+        Assert.Empty(_sink.Take());
+
+        m.Apply(Policy(monitor: true));
+        Tick(m);
+        Assert.Equal("restored", Assert.Single(_sink.Take()).EnforcementStatus);
+        Assert.Equal(phone.AllInstanceIds.OrderBy(x => x), _source.Enabled.OrderBy(x => x));
+    }
+
+    [Fact]
+    public void A_node_left_enabled_after_remediation_is_disabled_again()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        _source.Pair(phone);
+        Tick(m);
+        _sink.Take();
+        _source.EnableNode(phone.InstanceId!); // the Classic node comes back (by hand, or an older agent only disabled LE)
+        Tick(m);
+        Assert.Equal(2, _source.Disabled.Count(x => x == phone.InstanceId));
+        Assert.True(_source.Snapshot().Devices.Single().IsDisabled);
+    }
+
     [Fact]
     public void RemovePairing_IsVerified_AndTheRemovalIsReportedAsRemediation()
     {

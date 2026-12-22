@@ -153,7 +153,16 @@ public sealed record BluetoothDeviceRecord(
     bool? Connected,
     bool IsDisabled,
     IReadOnlyList<string> Sources,     // device_tree | bluetooth_api
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    // A dual-mode device (most phones, many headsets) has a Classic AND a Low
+    // Energy device node with the same address. InstanceId is the Classic one
+    // (it carries HID, audio, file transfer); this holds the other(s), which
+    // remediation must disable too. IsDisabled is true only when every node is.
+    IReadOnlyList<string>? CompanionInstanceIds = null)
+{
+    public IEnumerable<string> AllInstanceIds =>
+        (InstanceId is null ? Enumerable.Empty<string>() : new[] { InstanceId }).Concat(CompanionInstanceIds ?? Array.Empty<string>());
+}
 
 public sealed record BluetoothSnapshot(IReadOnlyList<BluetoothDeviceRecord> Devices, bool RadioPresent, string? Error = null)
 {
