@@ -69,3 +69,41 @@ test('ranking shows the change since 24 hours ago', async () => {
     await db.close();
   }
 });
+
+test('user ranking includes behaviour risk, like the lookup', async () => {
+  const { db } = await createMigratedDb();
+  settingsLib.resetSettingsCache();
+  try {
+    const endpoint = await createEndpoint(db);
+    await db.query(`insert into public.event_risk_scores (source, source_event_id, endpoint_id, occurred_at, status, score, level,
+      formula_version, config_hash, input_hash, factors, missing, user_id) values ('file','e1',$1,$2,'scored',28,'medium',2,'h','i','[]','[]','alice')`,
+    [endpoint, NOW.toISOString()]);
+    // in-memory behaviour rows: the composite only needs status and score
+    const real = supabaseOverDb(db);
+    const rows = {
+      ueba_user_risk_state: [{ user_id: 'alice', status: 'scored', score: 78 }, { user_id: 'carol', status: 'scored', score: 60 }],
+      ueba_user_risk_scores: [{ user_id: 'alice', status: 'scored', score: 50, as_of: '2026-01-09T00:00:00Z' }],
+    };
+    const fake = (list) => {
+      const q = { select: () => q, order: () => q, limit: () => q,
+        eq: (k, v) => fake(list.filter((r) => r[k] === v)), in: (k, v) => fake(list.filter((r) => v.includes(r[k]))),
+        lte: (k, v) => fake(list.filter((r) => Date.parse(r[k]) <= Date.parse(v))),
+        then: (ok, no) => Promise.resolve({ data: list, error: null }).then(ok, no) };
+      return q;
+    };
+    const client = { from: (n) => (rows[n] ? fake(rows[n]) : real.from(n)), rpc: (...a) => real.rpc(...a) };
+
+    const items = (await getRanking(client, { kind: 'users' }, NOW)).items;
+    assert.deepStrictEqual(items.map((i) => [i.id, i.behaviour_score]), [['alice', 78], ['carol', 60]]);
+    assert.ok(items[0].score > 78); // composite, not the event score of 28
+    assert.deepStrictEqual([items[0].previous_score, items[0].change], [50, items[0].score - 50]);
+    assert.strictEqual(items[1].previous_score, null); // no snapshot yesterday
+    const eventOnly = (await getRanking(client, { kind: 'users' }, NOW, { includeBehaviour: false })).items;
+    assert.deepStrictEqual(eventOnly.map((i) => [i.id, i.score]), [['alice', 28]]);
+    const filtered = (await getRanking(client, { kind: 'users', source: 'file' }, NOW)).items;
+    assert.deepStrictEqual(filtered.map((i) => [i.id, i.score]), [['alice', 28]]);
+  } finally {
+    settingsLib.resetSettingsCache();
+    await db.close();
+  }
+});

@@ -1,7 +1,7 @@
 // SOC ranking: highest-risk users, devices and events from stored event scores.
-// User and device scores here are event-based (no behaviour part); the lookup
-// endpoints show the full composite. Bounded read, so very busy periods set
-// `truncated`.
+// User scores are the same composite as the user lookup (behaviour + events).
+// With a source filter, or with includeBehaviour:false (escalations), and for
+// devices, they are event-based only. Bounded reads; `truncated` says so.
 'use strict';
 const readModel = require('../api/readModel');
 const { SOURCES } = require('./eventRisk');
@@ -10,6 +10,28 @@ const { getActiveSettings } = require('./riskSettings');
 
 const MAX_ROWS = 5000;
 const KINDS = ['users', 'devices', 'events'];
+
+// Stored behaviour snapshots, keyed by user: everyone in `ids` plus the highest scorers.
+async function currentBehaviour(client, ids) {
+  const read = async (q) => {
+    const { data, error } = await q;
+    if (error) throw new Error(`ueba_user_risk_state: ${error.message}`);
+    return data || [];
+  };
+  const state = () => client.from('ueba_user_risk_state').select('user_id,status,score');
+  const top = await read(state().eq('status', 'scored').order('score', { ascending: false }).limit(100));
+  const mine = [];
+  for (let i = 0; i < ids.length; i += 100) mine.push(...await read(state().in('user_id', ids.slice(i, i + 100))));
+  return new Map([...top, ...mine].map((r) => [r.user_id, { status: r.status, score: r.score }]));
+}
+
+// The snapshot that was current at `at`, or null if there was none yet.
+async function behaviourAt(client, userId, at) {
+  const { data, error } = await client.from('ueba_user_risk_scores').select('status,score')
+    .eq('user_id', userId).lte('as_of', at.toISOString()).order('as_of', { ascending: false }).limit(1);
+  if (error) throw new Error(`ueba_user_risk_scores: ${error.message}`);
+  return data?.[0] || null;
+}
 
 function parseOptions(q = {}) {
   const num = (name, def, min, max) => {
@@ -24,7 +46,7 @@ function parseOptions(q = {}) {
   return { kind, source: q.source, limit: num('limit', 20, 1, 100), days: num('days', 7, 1, 90), minScore: num('min_score', 0, 0, 100) };
 }
 
-async function getRanking(client, query, now = new Date()) {
+async function getRanking(client, query, now = new Date(), { includeBehaviour = true } = {}) {
   const o = parseOptions(query);
   const active = await getActiveSettings(client);
   const config = o.kind === 'devices' ? active.resolved.device : active.resolved.user;
@@ -56,24 +78,32 @@ async function getRanking(client, query, now = new Date()) {
   const idOf = (r) => (o.kind === 'users' ? r.user_id : r.endpoint_id);
   const groups = new Map();
   for (const r of rows) if (idOf(r)) groups.set(idOf(r), [...(groups.get(idOf(r)) || []), r]);
+  const withBehaviour = includeBehaviour && o.kind === 'users' && !o.source;
+  const behaviour = withBehaviour ? await currentBehaviour(client, [...groups.keys()]) : new Map();
+  for (const id of behaviour.keys()) if (!groups.has(id)) groups.set(id, []);
+  const toEvents = (list) => list.map((r) => ({ key: r.key, score: r.score, source: r.source,
+    groupKey: r.group_key, formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString() }));
   const items = [];
   for (const [id, list] of groups) {
-    const res = computeCompositeRisk({ events: list.map((r) => ({ key: r.key, score: r.score, source: r.source,
-      groupKey: r.group_key, formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString() })) },
-    config, { asOf: now.toISOString() });
+    const res = computeCompositeRisk({ behaviour: behaviour.get(id) || null, events: toEvents(list) }, config, { asOf: now.toISOString() });
     if (res.status === 'scored' && res.score >= o.minScore) {
-      // the same calculation as of 24 hours ago, from the events that existed then
-      const before = new Date(now.getTime() - 86400000);
-      const prev = computeCompositeRisk({ events: list.filter((r) => Date.parse(r.occurred_at) <= before.getTime()).map((r) => ({
-        key: r.key, score: r.score, source: r.source, groupKey: r.group_key, formulaVersion: r.formula_version,
-        occurredAt: new Date(r.occurred_at).toISOString() })) }, config, { asOf: before.toISOString() });
-      const previous = prev.status === 'scored' ? prev.score : null; // null: nothing significant yesterday
       items.push({ id, score: res.score, level: res.level, sources: res.sources.map((s) => s.source), events: list.length,
-        previous_score: previous, change: previous === null ? null : res.score - previous });
+        ...(withBehaviour ? { behaviour_score: res.behaviour_score } : {}) });
     }
   }
   items.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
   const top = items.slice(0, o.limit);
+  // the same calculation as of 24 hours ago, from what existed then
+  const before = new Date(now.getTime() - 86400000);
+  for (const t of top) {
+    const then = withBehaviour && behaviour.has(t.id) ? await behaviourAt(client, t.id, before) : null;
+    // behaviour counts today but had no snapshot then: no comparison, not a false jump
+    const comparable = !(withBehaviour && t.behaviour_score !== null && !then);
+    const prev = computeCompositeRisk({ behaviour: then,
+      events: toEvents(groups.get(t.id).filter((r) => Date.parse(r.occurred_at) <= before.getTime())) }, config, { asOf: before.toISOString() });
+    t.previous_score = comparable && prev.status === 'scored' ? prev.score : null;
+    t.change = t.previous_score === null ? null : t.score - t.previous_score;
+  }
   if (o.kind === 'devices' && top.length) {
     const names = await client.from('endpoints').select('id,hostname,display_name').in('id', top.map((t) => t.id));
     if (names.error) throw new Error(`endpoints: ${names.error.message}`);

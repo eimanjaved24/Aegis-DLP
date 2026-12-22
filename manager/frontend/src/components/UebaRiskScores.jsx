@@ -55,7 +55,7 @@ function Status({ state }) {
 
 const SOURCES = ['', 'pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing', 'screenshot', 'bluetooth', 'network', 'application', 'session'];
 
-// Highest-risk users, devices and events. Scores here come from event risk only.
+// Highest-risk users, devices and events. User scores include behaviour unless a source is filtered.
 function Ranking({ onUser, onDevice }) {
   const [kind, setKind] = useState('users');
   const [source, setSource] = useState('');
@@ -98,8 +98,8 @@ function Ranking({ onUser, onDevice }) {
                 <tr key={id} className="border-t border-slate-100">
                   <td className="py-1">{open ? <button type="button" onClick={open} className="underline">{i.name || i.id}</button> : `${i.source.replace('_', ' ')} · ${i.user_id || 'no user'}`}</td>
                   <td className={TONE[i.level]}>{i.score}</td><td>{i.level}</td>
-                  {kind !== 'events' && <td>{i.change === null ? 'new' : i.change > 0 ? `▲ ${i.change}` : i.change < 0 ? `▼ ${-i.change}` : 'no change'}</td>}
-                  <td>{kind === 'events' ? new Date(i.occurred_at).toLocaleString() : i.sources.join(', ')}</td>
+                  {kind !== 'events' && <td>{i.change === null ? '—' : i.change > 0 ? `▲ ${i.change}` : i.change < 0 ? `▼ ${-i.change}` : 'no change'}</td>}
+                  <td>{kind === 'events' ? new Date(i.occurred_at).toLocaleString() : [...(i.behaviour_score > 0 ? ['behaviour'] : []), ...i.sources].join(', ')}</td>
                 </tr>
               );
             })}

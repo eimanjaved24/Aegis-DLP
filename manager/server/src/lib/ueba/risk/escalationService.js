@@ -17,7 +17,7 @@ async function evaluateEscalations(client, now = new Date()) {
     if (data in counts) counts[data] += 1;
   };
   for (const [rankKind, kind] of Object.entries(KINDS)) {
-    const ranking = await getRanking(client, { kind: rankKind, limit: 100 }, now);
+    const ranking = await getRanking(client, { kind: rankKind, limit: 100 }, now, { includeBehaviour: false });
     const seen = new Set();
     for (const item of ranking.items) {
       seen.add(item.id);
