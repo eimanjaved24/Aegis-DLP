@@ -19,3 +19,7 @@ Overlap between anomalies and their events is damped, not removed.
 `GET /api/ueba/risk/users/:userId/composite` (admin, auditor, super_admin; MFA
 rules as other UEBA routes). Calculated on request from the stored behaviour
 score and up to 1000 recent event scores. No history, settings or incident input.
+
+## SOC ranking
+
+The user ranking uses the same composite (behaviour + events) as the user lookup. A source filter gives an event-only ranking. Escalations still use event-only scores, pending a team decision.

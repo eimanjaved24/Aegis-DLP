@@ -34,9 +34,11 @@ test('retention: validated, runs once a day after a good evaluation, never delet
   await assert.rejects(pruneRiskScores({}, 7), RangeError);
 
   let cutoff;
-  const client = { from: (t) => ({ delete: () => ({ lt: async (col, v) => { cutoff = [t, col, v]; return { error: null, count: 3 }; } }) }) };
+  const tables = [];
+  const client = { from: (t) => ({ delete: () => ({ lt: async (col, v) => { tables.push(t); if (t === 'event_risk_scores') cutoff = [t, col, v]; return { error: null, count: 3 }; } }) }) };
   const out = await pruneRiskScores(client, 30, new Date('2026-02-01T00:00:00Z'));
   assert.deepStrictEqual([out.deleted, cutoff[0], cutoff[1], cutoff[2]], [3, 'event_risk_scores', 'occurred_at', '2026-01-02T00:00:00.000Z']);
+  assert.deepStrictEqual(tables, ['event_risk_scores', 'risk_score_history']);
 
   let prunes = 0;
   const job = startRiskEscalationJob({}, { RISK_ESCALATION_JOB_ENABLED: 'true', RISK_SCORE_RETENTION_DAYS: '90' }, async () => ({}), async () => { prunes += 1; return {}; });

@@ -12,14 +12,16 @@ export default function UebaRiskEscalations() {
   const { endpoints = [] } = useEndpoints();
   const names = new Map(endpoints.map((e) => [e.id, e.display_name || e.hostname]));
   const [status, setStatus] = useState('unresolved');
+  const [kind, setKind] = useState('');
+  const [level, setLevel] = useState('');
   const [state, setState] = useState({ loading: true });
   const [notes, setNotes] = useState({});
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => fetchUebaEscalations(status)
+  const load = useCallback(() => fetchUebaEscalations(status, { kind, level })
     .then((data) => setState({ data }))
-    .catch((e) => setState({ error: e.message })), [status]);
+    .catch((e) => setState({ error: e.message })), [status, kind, level]);
   useEffect(() => { setState({ loading: true }); load(); }, [load]);
 
   const run = async (fn, done) => {
@@ -43,6 +45,12 @@ export default function UebaRiskEscalations() {
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
           {FILTERS.map(([v, l]) => <option key={l} value={v}>{l}</option>)}
+        </select>
+        <select aria-label="Entity type" value={kind} onChange={(e) => setKind(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+          <option value="">Users and devices</option><option value="user">Users</option><option value="device">Devices</option>
+        </select>
+        <select aria-label="Level" value={level} onChange={(e) => setLevel(e.target.value)} className="rounded-md border border-slate-300 px-2 py-1">
+          <option value="">All levels</option><option value="high">high</option><option value="critical">critical</option>
         </select>
         {canAct && <button type="button" disabled={busy} onClick={evaluate} className="rounded border border-slate-300 px-3 py-1 hover:bg-slate-50 disabled:opacity-50">Evaluate now</button>}
         {message?.ok && <span className="text-green-700">{message.ok}</span>}
