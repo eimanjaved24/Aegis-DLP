@@ -159,7 +159,11 @@ public record BluetoothConfig(
     // 0-100: risk at/above which an event raises an alert (default 50).
     [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
     // Apply a policy change to devices already paired (default true).
-    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null);
+    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null,
+    // alert | block (default block) for a device whose declared class is an
+    // input device but whose services include file transfer, serial or
+    // networking (a spoofed keyboard / mouse). Such a device is not protected.
+    [property: JsonPropertyName("spoofed_device_action")] string? SpoofedDeviceAction = null);
 
 // USB device security settings (all optional; see UsbSecuritySettings.From).
 public record UsbConfig(

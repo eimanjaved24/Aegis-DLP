@@ -388,6 +388,65 @@ public sealed class BluetoothMonitorTests : IDisposable
         Assert.Contains(_sink.Take(), x => x.Device.Name == "Speaker" && x.EnforcementStatus == "remediation_unverified");
     }
 
+    // FYP-1 Module 5: a "keyboard" that also offers OBEX / Serial / PAN.
+    private static BluetoothDeviceRecord SpoofedKeyboard(string address = "B1B2C3D4E5F6") =>
+        Rec(address, name: "Keyboard", cod: 0x002540, services: new[] { "1124", "1101", "1105" });
+
+    [Fact]
+    public void SpoofCheck_FlagsAnInputClassOfferingADataChannel_AndNothingElse()
+    {
+        var spoofed = Dev(SpoofedKeyboard());
+        Assert.NotNull(spoofed.Spoof);
+        Assert.Contains("declares keyboard", spoofed.Spoof);
+        Assert.Contains("file_transfer (service:1105)", spoofed.Spoof);
+        Assert.Contains("serial (service:1101)", spoofed.Spoof);
+        Assert.False(spoofed.Protected); // loses the input protection
+
+        // genuine devices are not flagged
+        foreach (var r in new[] { Keyboard(), Mouse(), BleMouse(), Headphones(), Phone(), Band(), Serial() })
+            Assert.Null(Dev(r).Spoof);
+        // the Class of Device object-transfer bit on a keyboard counts too; so does HID-over-GATT with a serial GATT service
+        Assert.NotNull(Dev(Rec("B1B2C3D4E5F7", name: "Kbd", cod: 0x102540, services: new[] { "1124" })).Spoof);
+        Assert.NotNull(Dev(Rec("B1B2C3D4E5F8", BluetoothTransports.LowEnergy, "BLE kbd", services: new[] { "1812", "1101" })).Spoof);
+    }
+
+    [Fact]
+    public void SpoofedDevice_IsBlockedByDefault_BeatsAnAllowedCategory_ButNotAnAllowRuleForThatDevice()
+    {
+        var d = Dev(SpoofedKeyboard());
+        var decision = BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(AllowedCategories: new() { "keyboard" })), d);
+        Assert.Equal((BluetoothActions.Block, BluetoothDecisionReasons.SpoofedDevice), (decision.Action, decision.Reason));
+        Assert.Equal(BluetoothActions.Alert,
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(SpoofedDeviceAction: "alert")), d).Action);
+        Assert.Equal(BluetoothActions.Block, // "allow" is not a valid spoofed action: falls back to block
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(SpoofedDeviceAction: "allow")), d).Action);
+        Assert.Equal(BluetoothDecisionReasons.AllowedDeviceRule,
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(AllowedDevices: new() { d.DeviceKey })), d).Reason);
+
+        var risk = BluetoothRiskScorer.Score(d, decision, Policy(monitor: true), BluetoothEnforcementStatuses.NotRequested, 0);
+        var f = Assert.Single(risk.Factors, x => x.Code == "identity:class_mismatch");
+        Assert.Equal(50, f.Points);
+        Assert.True(f.Description.Length <= 160);
+        Assert.Equal(risk.Score, risk.Factors.Sum(x => x.Points));
+    }
+
+    [Fact]
+    public void SpoofedKeyboard_IsRemediated_UnderTheBlockPolicy_WhileARealKeyboardStaysProtected()
+    {
+        _source.Pair(SpoofedKeyboard());
+        _source.Pair(Keyboard());
+        var m = Monitor();
+        m.Apply(Policy(block: true));
+        Tick(m);
+        var events = _sink.Take();
+        var spoof = Assert.Single(events, e => e.DecisionReason == BluetoothDecisionReasons.SpoofedDevice);
+        Assert.Equal(BluetoothActions.Block, spoof.Decision);
+        Assert.False(spoof.Device.Protected);
+        Assert.NotEqual("protected_input", spoof.EnforcementStatus);
+        Assert.Single(_source.Disabled);
+        Assert.DoesNotContain(events, e => e.Device.Name == "Keyboard" && e.Decision == BluetoothActions.Block && e.DecisionReason != BluetoothDecisionReasons.SpoofedDevice);
+    }
+
     [Fact]
     public void InputDevices_AreNeverRemediated_EvenByAnExplicitRule()
     {

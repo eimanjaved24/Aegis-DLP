@@ -95,6 +95,9 @@ public static class BluetoothDecisionReasons
     public const string AllowedCategory = "allowed_category";
     public const string UnknownDevice = "unknown_device";
     public const string UnapprovedDevice = "unapproved_device";
+    // Declares keyboard / mouse / input but offers file transfer, serial or
+    // networking services (BluetoothSpoofCheck).
+    public const string SpoofedDevice = "spoofed_device";
     public const string DefaultAllow = "default_allow";
 }
 
@@ -171,7 +174,12 @@ public sealed record BluetoothDevice(
     string MetadataStatus,
     IReadOnlyList<string> MetadataErrors)
 {
-    public bool Protected => Categories.Any(BluetoothCategories.Protected.Contains);
+    // A spoofed input device (BluetoothSpoofCheck) loses the input protection:
+    // it exists so a real keyboard is never disabled, not to shield a device
+    // that only claims to be one.
+    public bool Protected => Categories.Any(BluetoothCategories.Protected.Contains) && Spoof is null;
+    // Why the declared class does not match the services, or null.
+    public string? Spoof => BluetoothSpoofCheck.Check(Capabilities);
     public bool HasAddress => Record.Address is not null;
     public bool UnknownCategory => Categories.Count == 1 && Categories[0] == BluetoothCategories.Unknown;
     public string Paired => BluetoothTriStates.Of(Record.Paired);
@@ -325,6 +333,34 @@ public static class BluetoothClassifier
     }
 }
 
+// FYP-1 Module 5: "validates that the declared device class matches the actual
+// service profile, flagging spoofed devices". Deterministic (no model): a
+// device that declares an input class -- keyboard, mouse or other HID, from
+// its Class of Device or a HID service -- must not also offer a channel that
+// can move data out: OBEX file transfer, Serial Port, or PAN / dial-up
+// networking (from its installed services, GATT services or the Class of
+// Device service bits). Real keyboards and mice do not; a "keyboard" that
+// does is the attack the proposal describes (e.g. a HID that also exposes
+// SPP or OBEX). Audio and other classes are not checked: phones and car kits
+// legitimately combine audio with file transfer.
+public static class BluetoothSpoofCheck
+{
+    private static readonly IReadOnlySet<string> DataChannels = new HashSet<string>
+        { BluetoothCategories.FileTransfer, BluetoothCategories.Serial, BluetoothCategories.Network };
+
+    public static string? Check(IReadOnlyList<BluetoothCapability> caps)
+    {
+        var declared = caps.Where(c => BluetoothCategories.Protected.Contains(c.Category)).ToList();
+        if (declared.Count == 0) return null;
+        var channels = caps.Where(c => DataChannels.Contains(c.Category)).ToList();
+        if (channels.Count == 0) return null;
+        var claim = declared.Select(c => c.Category).Distinct().OrderBy(c => c, StringComparer.Ordinal);
+        var offers = channels.Select(c => $"{c.Category} ({c.Evidence})").Distinct().OrderBy(c => c, StringComparer.Ordinal);
+        var text = $"declares {string.Join("/", claim)} but offers {string.Join(", ", offers)}";
+        return text.Length <= 150 ? text : text[..149] + "…";
+    }
+}
+
 // ------------------------------------------------------------------------------------------
 // Rules and settings
 // ------------------------------------------------------------------------------------------
@@ -365,7 +401,8 @@ public sealed record BluetoothSecuritySettings(
     string UnapprovedDeviceAction,
     string Remediation,
     int AlertMinRisk,
-    bool ApplyToPairedDevices)
+    bool ApplyToPairedDevices,
+    string SpoofedDeviceAction = BluetoothActions.Block)
 {
     public const int MaxRules = 500;
     public static readonly BluetoothSecuritySettings Default = From(null, null);
@@ -395,7 +432,8 @@ public sealed record BluetoothSecuritySettings(
             Action(Pick(c => c.UnapprovedDeviceAction), BluetoothActions.Alert, allowAllow: false),
             remediation is BluetoothRemediations.DisableDevice or BluetoothRemediations.RemovePairing ? remediation : BluetoothRemediations.DisableDevice,
             risk is >= 0 and <= 100 ? risk.Value : 50,
-            PickV(c => c.ApplyToPairedDevices) ?? true);
+            PickV(c => c.ApplyToPairedDevices) ?? true,
+            Action(Pick(c => c.SpoofedDeviceAction), BluetoothActions.Block, allowAllow: false));
     }
 }
 
@@ -458,6 +496,7 @@ public static class BluetoothPolicyEvaluator
     // First match wins:
     //   1. a block device rule                         -> block
     //   2. an allow device rule                        -> allow
+    //   2a. declared class does not match its services -> spoofed_device_action
     //   3. any of the device's categories is blocked   -> block
     //   4. any of its categories is allowed            -> allow
     //   5. unknown device (no address, or no category) -> unknown_device_action
@@ -471,6 +510,8 @@ public static class BluetoothPolicyEvaluator
         var s = snapshot.Settings;
         if (Best(s.BlockedDevices, d) is { } b) return new(BluetoothActions.Block, BluetoothDecisionReasons.BlockedDeviceRule, b);
         if (Best(s.AllowedDevices, d) is { } a) return new(BluetoothActions.Allow, BluetoothDecisionReasons.AllowedDeviceRule, a);
+        // before category allows: "keyboard" is often an allowed category, and that is what a spoofed device claims
+        if (d.Spoof is not null) return new(s.SpoofedDeviceAction, BluetoothDecisionReasons.SpoofedDevice, null);
         if (d.Categories.FirstOrDefault(s.BlockedCategories.Contains) is { } bc) return new(BluetoothActions.Block, BluetoothDecisionReasons.BlockedCategory, "category:" + bc);
         if (d.Categories.FirstOrDefault(s.AllowedCategories.Contains) is { } ac) return new(BluetoothActions.Allow, BluetoothDecisionReasons.AllowedCategory, "category:" + ac);
         if (!d.HasAddress || d.UnknownCategory) return new(s.UnknownDeviceAction, BluetoothDecisionReasons.UnknownDevice, null);
@@ -504,6 +545,9 @@ public static class BluetoothRiskScorer
                 break;
             case BluetoothDecisionReasons.BlockedCategory:
                 f.Add(new("rule:blocked_category", 45, $"device category {decision.MatchedRule?.Replace("category:", "")} is blocked"));
+                break;
+            case BluetoothDecisionReasons.SpoofedDevice:
+                f.Add(new("identity:class_mismatch", 50, d.Spoof ?? "declared class does not match its services"));
                 break;
             case BluetoothDecisionReasons.UnapprovedDevice:
                 f.Add(new("policy:unapproved", 30, "not on the approved device list"));

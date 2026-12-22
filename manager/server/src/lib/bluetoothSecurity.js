@@ -18,11 +18,15 @@ const BT_CATEGORIES = [
 ];
 // Never remediated: a policy must not take away a keyboard or mouse.
 const BT_PROTECTED_CATEGORIES = ['keyboard', 'mouse', 'input'];
+// Agent's BluetoothSpoofCheck: an input class next to one of these is spoofed (0072).
+const BT_DATA_CHANNEL_CATEGORIES = ['file_transfer', 'serial', 'network'];
 const BT_BLOCKABLE_CATEGORIES = BT_CATEGORIES.filter((c) => !BT_PROTECTED_CATEGORIES.includes(c));
 const BT_ACTIONS = ['allow', 'alert', 'block'];
 const BT_EVENT_TYPES = ['discovered', 'paired', 'removed', 'connected', 'disconnected', 'metadata_updated', 'policy_applied'];
 const BT_DECISION_REASONS = [
   'blocked_device_rule', 'allowed_device_rule', 'blocked_category', 'allowed_category', 'unknown_device', 'unapproved_device', 'default_allow',
+  // 0072: declares keyboard / mouse / input but offers file transfer, serial or networking
+  'spoofed_device',
 ];
 const BT_ENFORCEMENT_STATUSES = [
   'not_requested', 'remediated_confirmed', 'already_remediated', 'remediation_unverified', 'remediation_failed',
@@ -69,7 +73,7 @@ function validateBluetoothConfig(rawConfig, type) {
   if (rawConfig === undefined || rawConfig === null) return { value: null };
   if (typeof rawConfig !== 'object' || Array.isArray(rawConfig)) return { error: 'bluetooth_config must be an object' };
   const allowed = new Set(['allowed_devices', 'blocked_devices', 'allowed_categories', 'blocked_categories', 'unknown_device_action',
-    'require_approval', 'unapproved_device_action', 'remediation', 'alert_min_risk', 'apply_to_paired_devices']);
+    'require_approval', 'unapproved_device_action', 'remediation', 'alert_min_risk', 'apply_to_paired_devices', 'spoofed_device_action']);
   for (const key of Object.keys(rawConfig)) {
     if (!allowed.has(key)) return { error: `bluetooth_config.${key} is not a recognized setting` };
   }
@@ -119,6 +123,12 @@ function validateBluetoothConfig(rawConfig, type) {
   if (unapproved !== undefined && unapproved !== null) {
     if (!['alert', 'block'].includes(unapproved)) return { error: 'bluetooth_config.unapproved_device_action must be one of: alert, block' };
     if (unapproved !== 'alert') value.unapproved_device_action = unapproved;
+  }
+  // A spoofed input device (declared class vs services, migration 0072): block by default.
+  const spoofed = rawConfig.spoofed_device_action;
+  if (spoofed !== undefined && spoofed !== null) {
+    if (!['alert', 'block'].includes(spoofed)) return { error: 'bluetooth_config.spoofed_device_action must be one of: alert, block' };
+    if (spoofed !== 'block') value.spoofed_device_action = spoofed;
   }
   for (const key of ['require_approval', 'apply_to_paired_devices']) {
     const v = rawConfig[key];
@@ -194,7 +204,10 @@ function validateDevice(d, at) {
   }
   for (const k of ['paired', 'connected']) if (!TRI.includes(d[k])) return `${at}.device.${k} must be yes, no or unknown`;
   if (typeof d.protected !== 'boolean') return `${at}.device.protected must be a boolean`;
-  if (d.protected !== d.categories.some((c) => BT_PROTECTED_CATEGORIES.includes(c))) return `${at}.device.protected must match its categories`;
+  // An input device is protected unless it also offers a data channel: then it is a spoofed input device (0072).
+  const declaresInput = d.categories.some((c) => BT_PROTECTED_CATEGORIES.includes(c));
+  const offersDataChannel = d.categories.some((c) => BT_DATA_CHANNEL_CATEGORIES.includes(c));
+  if (d.protected !== (declaresInput && !offersDataChannel)) return `${at}.device.protected must match its categories`;
   for (const k of ['first_seen_at', 'last_seen_at', 'last_changed_at']) if (!ts(d[k])) return `${at}.device.${k} must be a valid timestamp`;
   if (!Array.isArray(d.metadata_sources) || !d.metadata_sources.every((s) => ['device_tree', 'bluetooth_api'].includes(s))) {
     return `${at}.device.metadata_sources contains an unknown source`;
