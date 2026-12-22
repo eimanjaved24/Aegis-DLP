@@ -14,6 +14,10 @@
     <RootNamespace>EndpointDlp.Agent</RootNamespace>
     <AssemblyName>EndpointDlp.Agent</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- install.ps1 publishes into .\publish inside this folder. The Worker SDK
+         treats every *.json under the project as content, so without this a
+         second publish copies the first one's output (publish\publish\...). -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish\**;publish-output\**</DefaultItemExcludes>
     <!-- This agent's real, compiled version — see UpdateWorker.BuildVersion,
          which mirrors this by hand (no CI version-bumping in this project
          yet; bump both together at each real release). Format matches the
