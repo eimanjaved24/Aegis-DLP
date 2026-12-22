@@ -23,6 +23,11 @@ public static class WebcamModelCatalog
 
     public static string DefaultDirectory => Path.Combine(AppContext.BaseDirectory, "WebcamModel");
 
+    // The threshold the worker uses: the policy's, else in blackout mode the
+    // more sensitive blackout default, else the model's own (null).
+    public static double? ThresholdFor(HelperWebcamPolicy p) =>
+        p.ConfidenceThreshold ?? (p.Blackout ? WebcamBlackoutTuning.DefaultThreshold : null);
+
     public static WebcamDetectionEngine Load(string directory, double? threshold)
     {
         var model = Approved.FirstOrDefault(m => File.Exists(Path.Combine(directory, m.Folder, m.File)))
@@ -67,7 +72,7 @@ public static class WebcamWorkerHost
         _ = SetErrorMode(0x0001 | 0x0002);
         using var stdin = new StreamReader(Console.OpenStandardInput());
         using var stdout = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
-        return RunAsync(stdin, stdout, p => WebcamModelCatalog.Load(WebcamModelCatalog.DefaultDirectory, p.ConfidenceThreshold),
+        return RunAsync(stdin, stdout, p => WebcamModelCatalog.Load(WebcamModelCatalog.DefaultDirectory, WebcamModelCatalog.ThresholdFor(p)),
             provider: null, onStopOverdue: () => Environment.Exit(ExitFailed)).GetAwaiter().GetResult();
     }
 
@@ -162,13 +167,15 @@ public static class WebcamWorkerHost
             {
                 Enabled = true,
                 PreferredCameraId = policy.CameraId,
-                CaptureFps = policy.CaptureFps,
+                CaptureFps = policy.Blackout ? WebcamBlackoutTuning.CaptureFps : policy.CaptureFps,
                 BufferSize = 1,
                 ReconnectIntervalSeconds = ReconnectSeconds,
             }, provider);
 
             var interval = TimeSpan.FromSeconds(policy.DetectionIntervalSeconds);
-            var stabilizer = new DetectionStabilizer(new StabilizerOptions { MaxObservationAge = interval * 3 + TimeSpan.FromSeconds(1) });
+            var stabilizer = new DetectionStabilizer(policy.Blackout
+                ? WebcamBlackoutTuning.Stabilizer()
+                : new StabilizerOptions { MaxObservationAge = interval * 3 + TimeSpan.FromSeconds(1) });
             var opened = false;
             var faulted = false;
             string? reported = null;
@@ -239,7 +246,9 @@ public static class WebcamWorkerHost
                             return ExitFailed;
                         }
                     }
-                    await Task.Delay(interval, stop.Token);
+                    // Blackout analyses every frame (paced by the capture rate);
+                    // log only samples one frame per detection interval.
+                    if (!policy.Blackout) await Task.Delay(interval, stop.Token);
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -248,4 +257,28 @@ public static class WebcamWorkerHost
             return Volatile.Read(ref faulted) ? ExitFailed : ExitStopped;
         }
     }
+}
+
+// Blackout mode must react before a photo can be taken, so it runs like the
+// standalone live test (WebcamPrivacy/LiveTest) instead of the log-only
+// sampling: every frame at the camera's top supported rate, a lower default
+// cutoff so side-on and partly covered phones still count, and confirmation
+// on 2 sightings in the last 5 frames (about 0.4 s) so a single noisy frame
+// does not cover the screen. An admin's confidence_threshold still wins.
+public static class WebcamBlackoutTuning
+{
+    public const int CaptureFps = 5;
+    public const double DefaultThreshold = 0.15;
+    public const int ConfirmationHits = 2;
+    public const int WindowFrames = 5;
+    public static readonly TimeSpan MaxObservationAge = TimeSpan.FromSeconds(2);
+    // Screen returns this long after the last sighting.
+    public static readonly TimeSpan ClearAfter = TimeSpan.FromSeconds(2);
+
+    public static StabilizerOptions Stabilizer() => new()
+    {
+        ConfirmationHits = ConfirmationHits,
+        WindowFrames = WindowFrames,
+        MaxObservationAge = MaxObservationAge,
+    };
 }

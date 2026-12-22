@@ -150,10 +150,12 @@ public sealed class WebcamHelperSensors : IAsyncDisposable
         }
     }
 
-    // How long without a sighting before the screen is uncovered: longer than
+    // How long without a sighting before the screen is uncovered. Blackout
+    // analyses every frame, so a short gap is enough; otherwise longer than
     // two detection intervals, so one missed frame does not flicker it.
-    internal static TimeSpan ClearAfter(HelperWebcamPolicy policy) =>
-        TimeSpan.FromSeconds(Math.Max(3, 2 * policy.DetectionIntervalSeconds + 1));
+    internal static TimeSpan ClearAfter(HelperWebcamPolicy policy) => policy.Blackout
+        ? WebcamBlackoutTuning.ClearAfter
+        : TimeSpan.FromSeconds(Math.Max(3, 2 * policy.DetectionIntervalSeconds + 1));
 
     private async Task RunAsync(HelperWebcamPolicy policy, CancellationToken ct)
     {

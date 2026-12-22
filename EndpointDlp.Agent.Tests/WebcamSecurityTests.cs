@@ -669,8 +669,33 @@ public class WebcamSecurityTests
         var e = OverlayWebcamBlackout.ToEvent(Phone(0.7), 1, T0);
         Assert.Null(e.Validate());
         Assert.Equal(("phone", 0.7, "camera-1", true), (e.DetectionType, e.Confidence, e.CameraId, e.Confirmed));
-        Assert.Equal(TimeSpan.FromSeconds(3), WebcamHelperSensors.ClearAfter(BlackoutPolicy));
-        Assert.Equal(TimeSpan.FromSeconds(21), WebcamHelperSensors.ClearAfter(BlackoutPolicy with { DetectionIntervalSeconds = 10 }));
+        // blackout analyses every frame: the screen returns 2 s after the last sighting, whatever the interval
+        Assert.Equal(TimeSpan.FromSeconds(2), WebcamHelperSensors.ClearAfter(BlackoutPolicy));
+        Assert.Equal(TimeSpan.FromSeconds(2), WebcamHelperSensors.ClearAfter(BlackoutPolicy with { DetectionIntervalSeconds = 10 }));
+        var logOnly = BlackoutPolicy with { Blackout = false };
+        Assert.Equal(TimeSpan.FromSeconds(3), WebcamHelperSensors.ClearAfter(logOnly));
+        Assert.Equal(TimeSpan.FromSeconds(21), WebcamHelperSensors.ClearAfter(logOnly with { DetectionIntervalSeconds = 10 }));
+    }
+
+    [Fact]
+    public void Blackout_mode_uses_the_sensitive_threshold_unless_the_admin_set_one()
+    {
+        Assert.Equal(0.15, WebcamModelCatalog.ThresholdFor(BlackoutPolicy));
+        Assert.Equal(0.4, WebcamModelCatalog.ThresholdFor(BlackoutPolicy with { ConfidenceThreshold = 0.4 }));
+        Assert.Null(WebcamModelCatalog.ThresholdFor(BlackoutPolicy with { Blackout = false })); // the model's own default
+    }
+
+    [Fact]
+    public void Blackout_stabilizer_confirms_on_two_sightings_in_five_frames()
+    {
+        var o = WebcamBlackoutTuning.Stabilizer();
+        Assert.Empty(o.Validate());
+        var s = new DetectionStabilizer(o);
+        var phone = new DetectionResult("phone", 0.18, new BoundingBox(0, 0, 10, 10), T0, "test");
+        var t = T0;
+        Assert.Empty(s.Update(new[] { phone }, t));                       // one noisy frame: not yet
+        Assert.Empty(s.Update(Array.Empty<DetectionResult>(), t = t.AddMilliseconds(200)));
+        Assert.Single(s.Update(new[] { phone }, t = t.AddMilliseconds(200))); // second sighting 0.4 s in: confirmed
     }
 
     [Fact]
