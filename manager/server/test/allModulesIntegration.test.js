@@ -36,7 +36,7 @@ const POLICIES = {
   detect_phishing_url: {}, monitor_clipboard: {}, block_sensitive_clipboard: {}, detect_screen_text: {},
   monitor_printing: {}, block_sensitive_printing: {}, monitor_usb_devices: {}, block_usb_devices: {},
   monitor_bluetooth_devices: {}, block_bluetooth_devices: {}, monitor_browser_uploads: {}, monitor_network: {},
-  monitor_screenshots: {}, block_screenshots: {}, monitor_user_activity: {}, monitor_webcam: {},
+  monitor_screenshots: {}, block_screenshots: {}, monitor_user_activity: {}, monitor_webcam: {}, email_dlp: {},
 };
 
 // One event per module, in the shape the agent sends. `policy` is the policy
@@ -141,6 +141,11 @@ const MODULES = [
     user_attribution: 'console_session', webcam_device_id: 'camera-0', detection_class: 'phone', confidence: 0.61, model_name: 'webcam-detector-pretrained',
     model_version: 'pretrained-6ac2849833dc', supported_classes: null, detection_source: 'webcam_model', status_reason: null, recurrence_count: 1,
     first_seen_at: AT, last_seen_at: AT, mode: 'log_only' }) },
+  // Not risk-scored (yet): it raises incidents only.
+  { name: 'email dlp', path: 'email-dlp-events', table: 'email_dlp_events', policy: 'email_dlp', incident: 'email_dlp', risk: null, event: () => ({
+    event_id: uuid(), occurred_at: AT, decision: 'quarantined', decision_reason: 'untrusted_recipient', sender_domain: 'corp.example',
+    recipient_count: 1, recipient_domains: ['mail.test'], untrusted_domains: ['mail.test'], findings: [{ type: 'card_number', count: 1, sample: '****1111' }],
+    attachment_count: 0, message_hash: 'b'.repeat(64), quarantine_id: 'q-1.eml', sender_notified: false }) },
   { name: 'network', path: 'network-events', table: 'network_events', policy: 'monitor_network', incident: 'network', risk: 'network', event: () => ({
     event_id: uuid(), schema_version: 1, event_type: 'connection_observed', source_type: 'connection_table', observed_at: AT,
     connection_key: `nc-${'a1'.repeat(12)}`, protocol: 'tcp', address_family: 'ipv4', local_ip: '10.0.0.5', local_port: 50000, local_scope: 'private',

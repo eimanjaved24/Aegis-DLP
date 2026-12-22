@@ -56,7 +56,10 @@ public record PolicyItem(
     // hash (sha256 of its behaviour fields). Null from an older manager.
     // Carried into decisions as provenance (Services/Policy/PolicyEvaluation.cs).
     [property: JsonPropertyName("version")] int? Version = null,
-    [property: JsonPropertyName("content_hash")] string? ContentHash = null);
+    [property: JsonPropertyName("content_hash")] string? ContentHash = null,
+    // Only for type="email_dlp" (migration 0074); null = every setting at
+    // its default. See EmailDlpSettings.From.
+    [property: JsonPropertyName("email_dlp_config")] EmailDlpConfig? EmailDlpConfig = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.

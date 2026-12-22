@@ -18,6 +18,7 @@ export const SOURCE_LABELS = {
   network: 'Network',
   screenshot: 'Screenshot',
   webcam: 'Webcam',
+  email_dlp: 'Email DLP',
 };
 
 export const STATUS_LABELS = {

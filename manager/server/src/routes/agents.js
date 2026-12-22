@@ -22,6 +22,7 @@ const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetooth
 const { recordBluetoothRisk, recordRisk } = require('../lib/ueba/risk/eventRiskStore');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateWebcamEventItem, toWebcamRow, MAX_EVENTS_PER_BATCH: MAX_WEBCAM_EVENTS_PER_BATCH } = require('../lib/webcamSecurity');
+const { validateEmailDlpEventItem, toEmailDlpRow, MAX_EVENTS_PER_BATCH: MAX_EMAIL_DLP_EVENTS_PER_BATCH } = require('../lib/emailDlp');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
@@ -355,6 +356,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_webcam (migration 0067); null = every
       // webcam setting at its default (log-only).
       webcam_config: p.webcam_config ?? null,
+      // Only meaningful for email_dlp (migration 0074); null = every email
+      // DLP setting at its default.
+      email_dlp_config: p.email_dlp_config ?? null,
     })),
     resolved_hash: resolvedHash,
     // Format of resolved_hash (lib/policyHash.js). Agents treat the hash as
@@ -1090,6 +1094,41 @@ router.post('/webcam-events', async (req, res) => {
   }
   // Monitoring status is not a risk.
   await recordRisk(supabase, 'webcam', rows.filter((r) => r.detection_class));
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/email-dlp-events -- email_dlp (migration 0074): one
+// event per outbound message with findings, ingested once per event_id;
+// quarantines and alerts raise incidents by trigger. Metadata only: unknown
+// fields (subjects, addresses, content) are refused.
+router.post('/email-dlp-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_EMAIL_DLP_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_EMAIL_DLP_EVENTS_PER_BATCH} per batch` });
+  }
+  const now = Date.now();
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateEmailDlpEventItem(events[i], i, now);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+  const rows = events.map((item) => toEmailDlpRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('email_dlp_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[email-dlp-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 

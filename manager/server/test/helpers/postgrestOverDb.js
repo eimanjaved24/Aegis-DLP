@@ -1,7 +1,7 @@
 // TEST ONLY. A small stand-in for the server's supabase-js client that runs
 // every call as real SQL on a PGlite database with the migrations applied:
 // from(table).select / insert / upsert / update / delete with eq / in / lt /
-// lte / gt / gte / is(null) / order / limit / range and maybeSingle / single, plus
+// lte / gt / gte / is(null) / contains (arrays) / order / limit / range and maybeSingle / single, plus
 // rpc(name, args). Embedded relations in a select ("endpoints(hostname)")
 // are ignored (the base row is returned); { count: 'exact' } returns the
 // row count of the page. Errors carry the PostgreSQL
@@ -67,6 +67,7 @@ function postgrestOverDb(db) {
         return b;
       },
       in(c, v) { state.where.push(`${ident(c)} = any(${p(v)})`); return b; },
+      contains(c, v) { state.where.push(`${ident(c)} @> ${p(v)}`); return b; }, // array columns
       order(c, o = {}) {
         const nulls = o.nullsFirst === false ? ' nulls last' : '';
         state.order += `${state.order ? ',' : ' order by'} ${ident(c)} ${o.ascending === false ? 'desc' : 'asc'}${nulls}`;

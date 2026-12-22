@@ -16,6 +16,7 @@ import UsbDevicesPage from './components/UsbDevicesPage';
 import BluetoothDevicesPage from './components/BluetoothDevicesPage';
 import ScreenshotActivityPage from './components/ScreenshotActivityPage';
 import WebcamSecurityPage from './components/WebcamSecurityPage';
+import EmailDlpPage from './components/EmailDlpPage';
 import NetworkMonitoringPage from './components/NetworkMonitoringPage';
 import IncidentsPage from './components/IncidentsPage';
 import AlertCenter from './components/AlertCenter';
@@ -100,6 +101,7 @@ function AppShell() {
     { id: 'bluetooth-devices', label: 'Bluetooth Devices' },
     { id: 'screenshot-activity', label: 'Screenshot Activity' },
     ...(WEBCAM_ROLES.has(role) ? [{ id: 'webcam-security', label: 'Webcam Security' }] : []),
+    ...(WEBCAM_ROLES.has(role) ? [{ id: 'email-dlp', label: 'Email DLP' }] : []),
     { id: 'network', label: 'Network Monitoring' },
     ...(ENFORCEMENT_ROLES.has(role) ? [{ id: 'enforcement', label: 'Enforcement Center' }] : []),
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
@@ -137,6 +139,7 @@ function AppShell() {
       {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
       {tab === 'screenshot-activity' && <ScreenshotActivityPage />}
       {tab === 'webcam-security' && WEBCAM_ROLES.has(role) && <WebcamSecurityPage />}
+      {tab === 'email-dlp' && WEBCAM_ROLES.has(role) && <EmailDlpPage />}
       {tab === 'network' && <NetworkMonitoringPage />}
       {tab === 'enforcement' && ENFORCEMENT_ROLES.has(role) && <EnforcementCenterPage />}
       {tab === 'incidents' && <IncidentsPage />}

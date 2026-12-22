@@ -493,6 +493,11 @@ export function fetchWebcamStatus() {
   return usbQuery('/api/webcam-security/status');
 }
 
+// Outbound email DLP (migration 0074; admin / auditor / super_admin).
+export function fetchEmailDlpEvents(filters = {}) {
+  return usbQuery('/api/email-dlp-events', filters);
+}
+
 // UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
 // paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
 function uebaGet(path, query = {}) {

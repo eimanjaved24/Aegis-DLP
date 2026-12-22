@@ -2,6 +2,7 @@ using System.Net;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Services;
+using EndpointDlp.Agent.Services.EmailDlp;
 using Microsoft.Extensions.Options;
 
 namespace EndpointDlp.Agent;
@@ -37,6 +38,7 @@ public class PolicyWorker : BackgroundService
     private readonly UserActivityPolicyState? _userActivityPolicyState;
     private readonly BrowserSensingPolicyState? _browserSensingState;
     private readonly WebcamPolicyState? _webcamPolicyState;
+    private readonly EmailDlpPolicyState? _emailDlpPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -56,9 +58,11 @@ public class PolicyWorker : BackgroundService
         ScreenshotPolicyState? screenshotPolicyState = null,
         UserActivityPolicyState? userActivityPolicyState = null,
         BrowserSensingPolicyState? browserSensingState = null,
-        WebcamPolicyState? webcamPolicyState = null)
+        WebcamPolicyState? webcamPolicyState = null,
+        EmailDlpPolicyState? emailDlpPolicyState = null)
     {
         _webcamPolicyState = webcamPolicyState;
+        _emailDlpPolicyState = emailDlpPolicyState;
         _browserSensingState = browserSensingState;
         _screenshotPolicyState = screenshotPolicyState;
         _userActivityPolicyState = userActivityPolicyState;
@@ -424,6 +428,15 @@ public class PolicyWorker : BackgroundService
             webcam.Active, webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
             webcam.Settings.MonitoredUsers.Count, webcam.Settings.ExcludedUsers.Count);
 
+        // Outbound email DLP over the pickup folder (EmailDlpWorker).
+        var emailDlp = EmailDlpPolicySnapshot.FromPolicies(policy.Policies);
+        _emailDlpPolicyState?.Apply(emailDlp);
+        _logger.LogInformation(
+            "[POLICY] email_dlp = {Active} ({Action}; {Types}; {Internal} internal / {Trusted} trusted domain(s), learn after {Learn}, notify sender {Notify}).",
+            emailDlp.Enabled, emailDlp.Settings.Quarantine ? "quarantine" : "alert", string.Join(",", emailDlp.Settings.DetectionTypes),
+            emailDlp.Settings.InternalDomains.Count, emailDlp.Settings.TrustedDomains.Count, emailDlp.Settings.LearnTrustedAfter,
+            emailDlp.Settings.NotifySender);
+
         foreach (var item in policy.Policies)
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
@@ -438,7 +451,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != NetworkPolicyTypes.MonitorNetwork
                 && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block
                 && item.Type != "monitor_user_activity"
-                && item.Type != WebcamPolicyTypes.MonitorWebcam)
+                && item.Type != WebcamPolicyTypes.MonitorWebcam
+                && item.Type != EmailDlpPolicyTypes.EmailDlp)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

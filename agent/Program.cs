@@ -5,6 +5,7 @@ using EndpointDlp.Agent.Security;
 using EndpointDlp.Agent.Services.Enforcement;
 using EndpointDlp.Agent.Services.Policy;
 using EndpointDlp.Agent.Services;
+using EndpointDlp.Agent.Services.EmailDlp;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
 // Internal-only re-invocation of this same executable, launched by
@@ -223,6 +224,12 @@ builder.Services.AddSingleton(sp => new PhishingAnalyzer(sp.GetRequiredService<P
 // Email phishing: the same URL pipeline plus the CEAS-trained email model.
 builder.Services.AddSingleton(sp => new EmailPhishingAnalyzer(sp.GetRequiredService<PhishingAnalyzer>(), EmailMlModel.Shared));
 builder.Services.AddHostedService<EmailPhishingWorker>();
+// Outbound email DLP (email_dlp): pickup-folder filter, quarantine, sender notice.
+builder.Services.AddSingleton<EmailDlpPolicyState>();
+builder.Services.AddSingleton(_ => new RecipientTrustStore(RecipientTrustStore.DefaultPath));
+builder.Services.AddSingleton<EmailDlpEventQueue>();
+builder.Services.AddHostedService<EmailDlpWorker>();
+builder.Services.AddHostedService<EmailDlpEventUploader>();
 builder.Services.AddSingleton(sp => new PhishingUrlEventQueue(
     secureFileStore: sp.GetRequiredService<ISecureFileStore>(), logger: sp.GetRequiredService<ILogger<PhishingUrlEventQueue>>())
 {
