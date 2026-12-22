@@ -323,6 +323,29 @@ public class PasteInterceptionTests
     private static readonly HelperPolicy Block = new(true, true, false, 30);
 
     [Fact]
+    public async Task Lockdown_InstallsTheHook_WithoutWatching_AndBlocksEveryPaste()
+    {
+        await using var s = new Sensors();
+        var status = s.Instance.Apply(HelperPolicy.AllOff with { PasteLockdown = true });
+        Assert.False(status.ClipboardWatching); // nothing is read for a lockdown
+        Assert.True(status.PasteHookInstalled);
+        // no verdict exists for this content: without the lockdown it would be ignored
+        Assert.Equal(PasteDecision.Block, s.Instance.DecideKeyboardPaste(1, 42));
+        Assert.Empty(s.Channel.Sent.OfType<PasteAttempted>());
+    }
+
+    [Fact]
+    public async Task Lockdown_Cleared_RemovesTheHook_AndPastesAreNoLongerBlocked()
+    {
+        await using var s = new Sensors();
+        s.Instance.Apply(HelperPolicy.AllOff with { PasteLockdown = true });
+        var status = s.Instance.Apply(HelperPolicy.AllOff);
+        Assert.False(status.PasteHookInstalled);
+        Assert.True(Assert.Single(s.Hooks).Disposed);
+        Assert.Equal(PasteDecision.Ignore, s.Instance.DecideKeyboardPaste(1, 42));
+    }
+
+    [Fact]
     public async Task MonitoringOnly_InstallsTheHook_ForReportingPastes()
     {
         await using var s = new Sensors();

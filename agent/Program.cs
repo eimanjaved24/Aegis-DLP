@@ -211,6 +211,7 @@ builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
 builder.Services.AddSingleton(sp => new BrowserSensingPolicyState(sp.GetRequiredService<PhishingDetectionState>(), AgentDesktop.Available));
 builder.Services.AddSingleton<ClipboardPolicyState>();
+builder.Services.AddSingleton<ClipboardLockdownState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();
 builder.Services.AddSingleton<PhishingBlocklistFeed>();
 builder.Services.AddSingleton<PhishTankFeed>();
@@ -303,7 +304,7 @@ builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
     sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
     sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<BrowserSensingPolicyState>(),
-    sp.GetRequiredService<WebcamSessionGate>()));
+    sp.GetRequiredService<WebcamSessionGate>(), sp.GetRequiredService<ClipboardLockdownState>()));
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionHelperSupervisor>());
 
 var logFilePath = Path.Combine(

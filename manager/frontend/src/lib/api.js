@@ -504,6 +504,7 @@ export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encod
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
 export const fetchUebaRanking = (params) => uebaGet(`/api/ueba/risk/ranking?${new URLSearchParams(params)}`);
 export const fetchUebaRiskSettings = () => uebaGet('/api/ueba/risk/settings');
+export const fetchUebaAutoEnforcements = (limit = 20) => uebaGet('/api/ueba/risk/auto-enforcements', { limit });
 export const saveUebaRiskSettings = (settings, note) => request('/api/ueba/risk/settings', { method: 'PUT', body: JSON.stringify({ settings, note }) });
 export const fetchUebaEscalations = (status, filters = {}) => uebaGet('/api/ueba/risk/escalations', { status, ...filters });
 export const fetchUebaExplain = (kind, id) => uebaGet(`/api/ueba/risk/explain/${kind}/${String(id).split('/').map(encodeURIComponent).join('/')}`);

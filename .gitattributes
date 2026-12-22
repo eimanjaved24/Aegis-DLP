@@ -1,0 +1,3 @@
+# Hash-pinned model files: the agent checks their SHA-256, so checkouts must keep
+# the exact bytes (no CRLF conversion on Windows).
+agent/PhishingModel/*.json -text
