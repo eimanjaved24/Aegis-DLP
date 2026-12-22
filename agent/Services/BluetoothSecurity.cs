@@ -155,9 +155,12 @@ public sealed record BluetoothDeviceRecord(
     IReadOnlyList<string> Sources,     // device_tree | bluetooth_api
     IReadOnlyList<string> Errors,
     // A dual-mode device (most phones, many headsets) has a Classic AND a Low
-    // Energy device node with the same address. InstanceId is the Classic one
-    // (it carries HID, audio, file transfer); this holds the other(s), which
-    // remediation must disable too. IsDisabled is true only when every node is.
+    // Energy device node with the same address. InstanceId is the Classic one;
+    // this holds the other device node and the device's running service nodes
+    // (HID, OBEX, audio...), which Windows keeps as siblings of the device
+    // node, not children: disabling only the device node leaves a phone's HID
+    // mouse working. Remediation disables them all; IsDisabled is true only
+    // when every one is.
     IReadOnlyList<string>? CompanionInstanceIds = null)
 {
     public IEnumerable<string> AllInstanceIds =>

@@ -415,7 +415,9 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             verified = true;
             foreach (var node in d.Record.AllInstanceIds)
             {
-                if (_source.NodeStatus(node) is { Present: true, Disabled: true })
+                var now0 = _source.NodeStatus(node);
+                if (!now0.Present && node != d.Record.InstanceId) continue; // a service node gone with its device
+                if (now0 is { Present: true, Disabled: true })
                 {
                     Remember(st, d.Record, node);
                     continue;

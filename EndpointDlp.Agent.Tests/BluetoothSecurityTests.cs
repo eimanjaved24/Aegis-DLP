@@ -343,12 +343,14 @@ public sealed class BluetoothMonitorTests : IDisposable
     }
 
     // A phone paired as a Bluetooth mouse (found on real hardware): Windows has a
-    // Classic node (BTHENUM\DEV_, carries the HID link) and an LE node
-    // (BTHLE\DEV_) for the same address. Disabling only one left the mouse working.
+    // Classic node (BTHENUM\DEV_) and an LE node (BTHLE\DEV_) for the same
+    // address, and the HID service node beside them (not under them). Disabling
+    // the device nodes alone left the mouse working.
     private static BluetoothDeviceRecord DualModePhoneMouse(string address = "C4710F2FF8E9") =>
         Rec(address, name: "Phone", cod: 0x5a020c, services: new[] { "1105", "1115", "111f", "1124" }) with
         {
-            CompanionInstanceIds = new[] { $@"BTHLE\DEV_{address}\7&111822dc&0&{address}" },
+            CompanionInstanceIds = new[] { $@"BTHLE\DEV_{address}\7&111822dc&0&{address}",
+                $@"BTHENUM\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0001038f_PID&0000\7&35e9ef48&0&{address}_C00000000" },
         };
 
     [Fact]
