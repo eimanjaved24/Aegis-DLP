@@ -17,6 +17,10 @@ function attribution(source, row, id) {
     group_key: group ? `${source}:${row.endpoint_id}:${group}` : null };
 }
 
+// Counters since the server started; they reset on restart.
+const metrics = { since: new Date().toISOString(), batches: 0, events_scored: 0, duplicates: 0, failed_batches: 0, last_latency_ms: null, max_latency_ms: 0 };
+const getRiskMetrics = () => ({ ...metrics });
+
 // Scores ingested rows. Idempotent (insert, ignore conflicts) and
 // never throws: a scoring failure must not reject the agent's events.
 async function recordRisk(supabase, source, rows) {
@@ -27,6 +31,7 @@ async function recordRisk(supabase, source, rows) {
       if (event && !events.has(event.id)) events.set(event.id, { ...event, attribution: attribution(source, row, event.id) });
     }
     if (events.size === 0) return true;
+    const started = Date.now();
     let config;
     try { config = (await getActiveSettings(supabase)).resolved.event; } catch (err) {
       console.error('[event-risk] settings unreadable, scoring with defaults:', err.message);
@@ -39,14 +44,21 @@ async function recordRisk(supabase, source, rows) {
       formula_version: s.formula_version, config_hash: s.config_hash, input_hash: s.input_hash,
       factors: JSON.stringify(s.factors), missing: JSON.stringify(s.missing),
     }));
-    const { error } = await supabase.from('event_risk_scores')
-      .upsert(records, { onConflict: 'source,source_event_id,config_hash', ignoreDuplicates: true });
+    const { error, count } = await supabase.from('event_risk_scores')
+      .upsert(records, { onConflict: 'source,source_event_id,config_hash', ignoreDuplicates: true, count: 'exact' });
     if (error) throw new Error(error.message);
+    const added = Number.isInteger(count) ? count : records.length;
+    metrics.batches += 1;
+    metrics.events_scored += added;
+    metrics.duplicates += records.length - added;
+    metrics.last_latency_ms = Date.now() - started;
+    metrics.max_latency_ms = Math.max(metrics.max_latency_ms, metrics.last_latency_ms);
     return true;
   } catch (err) {
+    metrics.failed_batches += 1;
     console.error('[event-risk] scoring failed:', source, err.message);
     return false;
   }
 }
 const recordBluetoothRisk = (supabase, rows) => recordRisk(supabase, 'bluetooth', rows);
-module.exports = { recordRisk, recordBluetoothRisk };
+module.exports = { recordRisk, recordBluetoothRisk, getRiskMetrics };

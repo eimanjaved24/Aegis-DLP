@@ -30,6 +30,9 @@ const esc = require('../lib/ueba/risk/escalationService');
 const { getRanking } = require('../lib/ueba/risk/rankingService');
 const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
+const { explainRisk, getEventRisk } = require('../lib/ueba/risk/explain');
+const { getRiskMetrics } = require('../lib/ueba/risk/eventRiskStore');
+const { previewSettings } = require('../lib/ueba/risk/preview');
 const baselineService = require('../lib/ueba/baseline/service');
 
 const router = express.Router();
@@ -89,6 +92,14 @@ router.get('/ueba/risk/devices/:endpointId', ...guard, handle('devices/:endpoint
 router.get('/ueba/risk/sessions/:endpointId/:sessionKey', ...guard, handle('sessions/:endpointId/:sessionKey', (req) =>
   getSessionRisk(supabase, req.params.endpointId, req.params.sessionKey)));
 
+router.get('/ueba/risk/explain/:kind/:id', ...guard, handle('explain', (req) =>
+  explainRisk(supabase, req.params.kind, req.params.id)));
+router.get('/ueba/risk/explain/:kind/:id/:sessionKey', ...guard, handle('explain/session', (req) =>
+  explainRisk(supabase, req.params.kind, req.params.id, req.params.sessionKey)));
+router.get('/ueba/risk/events/:source/:eventId', ...guard, handle('events/:source/:eventId', (req) =>
+  getEventRisk(supabase, req.params.source, req.params.eventId)));
+router.get('/ueba/risk/metrics', ...guard, handle('metrics', async () => getRiskMetrics()));
+
 router.get('/ueba/risk/ranking', ...guard, handle('ranking', (req) => getRanking(supabase, req.query)));
 
 router.get('/ueba/risk/escalations', ...guard, handle('escalations', (req) => esc.listEscalations(supabase, req.query)));
@@ -106,7 +117,16 @@ for (const action of ['acknowledge', 'resolve']) {
 
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);
-  return { version: active.version, settings: active.settings, effective: active.resolved, versions: await settingsLib.listVersions(supabase) };
+  return { version: active.version, settings: active.settings, effective: active.resolved, defaults: settingsLib.resolveSettings({}), versions: await settingsLib.listVersions(supabase) };
+}));
+
+router.post('/ueba/risk/settings/preview', requireAuth, requireRole(['admin', 'super_admin']), handle('settings/preview', async (req) => {
+  try {
+    return await previewSettings(supabase, req.body?.settings);
+  } catch (err) {
+    if (err instanceof settingsLib.SettingsError) throw new readModel.UebaInputError(err.message);
+    throw err;
+  }
 }));
 
 // Changing settings is admin-level: auditors can read but not write.
