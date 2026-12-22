@@ -419,13 +419,13 @@ public class PolicyWorker : BackgroundService
             "[POLICY] monitor_user_activity = {Active} (sessions {Sessions}, idle {Idle} after {Threshold}s, applications {Apps}; {Excluded} excluded user(s)).",
             userActivity.Active, ua.TrackSessions, ua.TrackIdle, ua.IdleThresholdSeconds, ua.TrackApplications, ua.ExcludedUsers.Count);
 
-        // Webcam security: log only. The camera is opened by the session
+        // Webcam security: log only, or blackout. The camera is opened by the session
         // helper's worker, and only in the active, unlocked console session.
         var webcam = WebcamPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
         _webcamPolicyState?.Apply(webcam);
         _logger.LogInformation(
-            "[POLICY] monitor_webcam = {Active} (log only; camera {Camera}, every {Interval}s, throttle {Throttle}s; {Monitored} monitored / {Excluded} excluded user(s)).",
-            webcam.Active, webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
+            "[POLICY] monitor_webcam = {Active} ({Mode}; camera {Camera}, every {Interval}s, throttle {Throttle}s; {Monitored} monitored / {Excluded} excluded user(s)).",
+            webcam.Active, webcam.Settings.Blackout ? $"blackout {webcam.Settings.BlackoutSeconds}s" : "log only", webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
             webcam.Settings.MonitoredUsers.Count, webcam.Settings.ExcludedUsers.Count);
 
         // Outbound email DLP over the pickup folder (EmailDlpWorker).

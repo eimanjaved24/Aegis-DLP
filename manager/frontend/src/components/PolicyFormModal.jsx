@@ -36,7 +36,7 @@ const POLICY_TYPES = [
   { value: 'monitor_screenshots', label: 'Screenshot security: detect shortcuts, tools and clipboard images (never blocks)' },
   { value: 'monitor_user_activity', label: 'User activity: Windows sessions, idle time and application usage for UEBA (metadata only; never blocks)' },
   { value: 'block_screenshots', label: 'Screenshot security: detect, plus opt-in shortcut suppression / clipboard clearing (best effort)' },
-  { value: 'monitor_webcam', label: 'Webcam security: detect a phone in front of the screen (log only; no images leave the endpoint)' },
+  { value: 'monitor_webcam', label: 'Webcam security: detect a phone in front of the screen (log only or screen blackout; no images leave the endpoint)' },
   { value: 'email_dlp', label: 'Email DLP: scan outgoing mail in the agent\'s outbound folder; quarantine sensitive data to untrusted domains' },
   { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
   { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
