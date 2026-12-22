@@ -423,6 +423,24 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                     continue;
                 }
                 var r = _enforcement.Execute(Request(EnforcementActions.DisableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, d.DeviceKey, verdict, decision.Reason));
+                if (!Done(r) && r.Explanation == BluetoothControlDetails.NotDisableable && d.Record.Address is not null)
+                {
+                    // An input link (a spoofed "keyboard"'s HID) cannot be
+                    // disabled while in use; removing the pairing ends it. The
+                    // device nodes go with the pairing, so nothing is left to restore.
+                    _logger.LogWarning("[BT] {Device}: a node cannot be disabled (input device in use); removing the pairing instead.", d.DeviceKey);
+                    mode = BluetoothRemediations.RemovePairing;
+                    var rp = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
+                    result = new BluetoothControlResult(Done(rp), Done(rp) ? "removed the pairing: Windows does not allow its input node to be disabled" : rp.Explanation);
+                    verified = result.Success && rp.Verified;
+                    if (verified)
+                    {
+                        st.RemovedByAgent = true;
+                        st.AgentDisabledNode = null;
+                        st.AgentDisabledCompanions.Clear();
+                    }
+                    break;
+                }
                 if (!Done(r))
                 {
                     result = new BluetoothControlResult(false, r.Explanation);

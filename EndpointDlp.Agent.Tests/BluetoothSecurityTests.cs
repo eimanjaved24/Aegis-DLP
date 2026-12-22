@@ -376,6 +376,23 @@ public sealed class BluetoothMonitorTests : IDisposable
     }
 
     [Fact]
+    public void An_input_node_windows_will_not_disable_falls_back_to_removing_the_pairing()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        var hid = phone.CompanionInstanceIds!.Single(id => id.Contains("00001124"));
+        _source.NotDisableable.Add(hid); // CR_NOT_DISABLEABLE, as on real hardware
+        _source.Pair(phone);
+        Tick(m);
+        var e = Assert.Single(_sink.Take());
+        Assert.Equal((BluetoothActions.Block, "remediated_confirmed", "remove_pairing"), (e.Decision, e.EnforcementStatus, e.RemediationAction));
+        Assert.Equal(new[] { phone.Address }, _source.Removed);
+        Assert.Empty(_source.Snapshot().Devices);
+    }
+
+    [Fact]
     public void A_node_left_enabled_after_remediation_is_disabled_again()
     {
         var m = Monitor();

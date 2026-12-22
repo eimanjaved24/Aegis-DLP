@@ -122,6 +122,14 @@ public static class BluetoothEnforcementStatuses
     public const string RestoreFailed = "restore_failed";
 }
 
+public static class BluetoothControlDetails
+{
+    // CM_Disable_DevNode -> CR_NOT_DISABLEABLE (0x28). Windows refuses it for
+    // a node with an input device in use under it, e.g. the HID service of a
+    // Bluetooth keyboard or mouse: disabling can never stop one.
+    public const string NotDisableable = "Windows does not allow this node to be disabled (CR_NOT_DISABLEABLE: an input device in use)";
+}
+
 public static class BluetoothTransports
 {
     public const string Classic = "classic";

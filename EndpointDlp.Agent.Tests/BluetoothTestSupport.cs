@@ -64,6 +64,7 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
     public bool SubscribeFails;
     public Action? Notify;
     public readonly HashSet<string> FailDisable = new(StringComparer.OrdinalIgnoreCase);
+    public readonly HashSet<string> NotDisableable = new(StringComparer.OrdinalIgnoreCase);
     public readonly HashSet<string> IgnoreRemove = new(StringComparer.OrdinalIgnoreCase);
     public readonly List<string> Disabled = new();
     public readonly List<string> Enabled = new();
@@ -104,6 +105,7 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         {
             Disabled.Add(instanceId);
             if (FailDisable.Contains(instanceId)) return new(false, "access denied: the agent service must run as LocalSystem / administrator");
+            if (NotDisableable.Contains(instanceId)) return new(false, BluetoothControlDetails.NotDisableable);
             SetDisabled(instanceId, true);
             return new(true, "disabled");
         }

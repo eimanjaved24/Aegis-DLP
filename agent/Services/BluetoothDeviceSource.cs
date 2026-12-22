@@ -237,6 +237,7 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
             0x33 => new(false, "access denied: the agent service must run as LocalSystem / administrator"),
             0x17 => new(false, "Windows refused: the device is in use"),
             0x31 => new(false, "Windows reports the device cannot be disabled"),
+            0x28 => new(false, BluetoothControlDetails.NotDisableable),
             _ => new(false, $"CONFIGRET {cr}"),
         };
     }
