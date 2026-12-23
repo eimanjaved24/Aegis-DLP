@@ -35,6 +35,13 @@ public sealed record EmailDlpEventItem
     // EmailDlpChannels; omitted for the pickup folder so older managers accept it.
     [JsonPropertyName("channel")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Channel { get; init; }
+    // User attribution (manager migration 0090), Gmail checks only: the
+    // account of the browser's native-messaging host process (process_token)
+    // or unresolved. Omitted when null (older managers).
+    [JsonPropertyName("user_attribution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserAttribution { get; init; }
+    [JsonPropertyName("user_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserName { get; init; }
+    [JsonPropertyName("user_sid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UserSid { get; init; }
+    [JsonPropertyName("windows_session_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? WindowsSessionId { get; init; }
 }
 
 public record EmailDlpEventBatchRequest([property: JsonPropertyName("events")] List<EmailDlpEventItem> Events);

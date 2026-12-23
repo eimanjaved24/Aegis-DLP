@@ -71,6 +71,33 @@ public sealed class EmailDlpWebmailTests : IDisposable
         Assert.DoesNotContain("4111 1111", json);
     }
 
+    private sealed class FakeAttributor(ProcessAttribution? answer) : IProcessAttributor
+    {
+        public int? Asked { get; private set; }
+        public ProcessAttribution? Attribute(int processId) { Asked = processId; return answer; }
+    }
+
+    [Fact]
+    public void A_gmail_event_names_the_account_that_runs_the_browser()
+    {
+        var state = new EmailDlpPolicyState();
+        state.Apply(new EmailDlpPolicySnapshot(true, EmailDlpSettings.From(null), PolicyId));
+        EmailDlpEventItem Run(FakeAttributor who, string dir)
+        {
+            var queue = new EmailDlpEventQueue(Path.Combine(_dir, dir));
+            new EmailDlpWebmailChecker(NullLogger<EmailDlpWebmailChecker>.Instance, state,
+                new RecipientTrustStore(Path.Combine(_dir, dir + ".json")), queue) { Attributor = who }
+                .Check(Mail(CardBody, "bob@mail.test"), 4242);
+            Assert.Equal(4242, who.Asked);
+            return Assert.Single(queue.PeekBatch(10));
+        }
+        var known = Run(new FakeAttributor(new ProcessAttribution("process_token", @"CORP\alice", "S-1-5-21-1-2-3-1001", 2)), "a");
+        Assert.Equal(("process_token", @"CORP\alice", "S-1-5-21-1-2-3-1001", 2),
+            (known.UserAttribution, known.UserName, known.UserSid, known.WindowsSessionId!.Value));
+        // Attribution off (monitor_user_activity disabled): the fields are not sent at all.
+        Assert.DoesNotContain("user_", JsonSerializer.Serialize(Run(new FakeAttributor(null), "b")));
+    }
+
     [Fact]
     public void Clean_mail_is_allowed_unreported_and_teaches_trust()
     {

@@ -463,6 +463,18 @@ public class PhishingAnalysisTests : IDisposable
         foreach (var u in benign) Assert.True(model.Predict(F(u))!.Probability < 0.5, u);
     }
 
+    [Theory]
+    [InlineData("https://www.bbc.com/")]
+    [InlineData("https://stackoverflow.com/")]
+    [InlineData("https://chatgpt.com/")]
+    [InlineData("https://portal.nust.edu.pk/login")]
+    public void ShippedModel_OrdinarySites_GetNoWarning(string url)
+    {
+        var a = Analyzer(PhishingMlModel.LoadDefault()).Analyze(P(url), S);
+        Assert.True(a.MlScore > PhishingAnalyzer.SuspiciousMlThreshold, "the score alone would have warned");
+        Assert.False(a.IsSuspicious || a.IsDetection);
+    }
+
     // =====================================================================
     // Analyzer: detection rules, scores, fallbacks
     // =====================================================================
@@ -514,6 +526,36 @@ public class PhishingAnalysisTests : IDisposable
         Assert.Equal("paypal.com", a.MatchedBrand);
         Assert.Contains(a.Evidence, e => e.Code == evidenceCode);
         Assert.InRange(a.Confidence, 0.6, 0.99);
+    }
+
+    [Fact]
+    public void AnUnsureModelScore_IsALowRiskWarning_NotADetection()
+    {
+        // Synthetic model: IP host + 2 credential keywords = p 0.62, below the 0.9 threshold.
+        var analyzer = Analyzer(SyntheticModel());
+        var a = analyzer.Analyze(P("http://198.51.100.23/login/verify"), S, priorDetections: 3);
+        Assert.InRange(a.MlScore!.Value, PhishingAnalyzer.SuspiciousMlThreshold, 0.89);
+        Assert.Equal((true, false, PhishingUrlMatchType.MlSuspicious), (a.IsSuspicious, a.IsDetection, a.MatchType!.Value));
+        Assert.Equal("low", a.RiskBand);
+        Assert.InRange(a.RiskScore, 0, PhishingAnalyzer.SuspiciousMaxRisk);
+        Assert.Contains("not confirmed", a.Notes);
+
+        // At the threshold it is a detection; below 0.5 it is nothing.
+        var sure = analyzer.Analyze(P("http://198.51.100.23/login/verify/account/signin/password"), S);
+        Assert.Equal((false, true, PhishingUrlMatchType.Ml), (sure.IsSuspicious, sure.IsDetection, sure.MatchType!.Value));
+        var clean = analyzer.Analyze(P("https://docs.example.org/guide/install"), S);
+        Assert.False(clean.IsSuspicious || clean.IsDetection);
+
+        // The same kind of score without a concrete sign in the address is not worth a warning.
+        var ordinary = analyzer.Analyze(P("https://www.example.org/login/verify/account/signin"), S);
+        Assert.InRange(ordinary.MlScore!.Value, PhishingAnalyzer.SuspiciousMlThreshold, 0.89);
+        Assert.Equal((false, false, null), (ordinary.IsSuspicious, ordinary.IsDetection, ordinary.MatchType));
+
+        // The policy's settings apply to warnings too, and a rule match is never downgraded to one.
+        Assert.False(analyzer.Analyze(P("http://198.51.100.23/login/verify"), S with { MinConfidence = 0.95 }).IsSuspicious);
+        Assert.False(analyzer.Analyze(P("http://198.51.100.23/login/verify"), S with { MlEnabled = false }).IsSuspicious);
+        var listed = Analyzer(SyntheticModel(), h => h == "198.51.100.23").Analyze(P("http://198.51.100.23/login/verify"), S);
+        Assert.Equal((false, true, PhishingUrlMatchType.Blocklist), (listed.IsSuspicious, listed.IsDetection, listed.MatchType!.Value));
     }
 
     [Fact]

@@ -122,7 +122,7 @@ describe('explanations by source', () => {
   test('every incident the database raised gets a complete explanation', async () => {
     const all = await q('select id, source, summary from public.incidents');
     const sources = new Set(all.map((i) => i.source));
-    for (const s of ['usb', 'bluetooth', 'browser_upload', 'network', 'screenshot', 'webcam', 'clipboard', 'screen_text', 'printing', 'pii_discovery', 'phishing_url', 'correlation']) assert.ok(sources.has(s), s);
+    for (const s of ['usb', 'bluetooth', 'browser_upload', 'network', 'screenshot', 'webcam', 'clipboard', 'screen_text', 'printing', 'pii_discovery', 'phishing_url', 'email_dlp', 'correlation']) assert.ok(sources.has(s), s);
     for (const i of all) {
       const { status, body } = await call('GET', i.id); // eslint-disable-line no-await-in-loop
       assert.equal(status, 200, i.source);
@@ -134,6 +134,14 @@ describe('explanations by source', () => {
       assert.equal(new Set(factIds).size, factIds.length);
       assert.doesNotMatch(JSON.stringify(body), /"ai":/, 'the masked versions stay on the server');
     }
+  });
+  test('outbound e-mail: names the domain and the kind of data, and says what is not stored', async () => {
+    const x = await explain('email_dlp', '%');
+    assert.match(text(x.what), /A Gmail message was addressed to "mail\.test"/);
+    assert.match(text(x.why), /sensitive data: card number \(1 finding\)/);
+    assert.match(text(x.response), /^The action was blocked\./);
+    assert.match(text(x.unknown), /not stored/);
+    assert.equal(JSON.stringify(x).includes('4111'), false);
   });
   test('USB: names the device, the reason, the policy and what was done', async () => {
     const x = await explain('usb', '%was blocked%');

@@ -80,6 +80,18 @@ describe('event contract', () => {
     assert.equal(toEmailDlpRow('ep', quarantined()).channel, 'pickup_folder');
   });
 
+  test('only a webmail check may name a user, and only consistently', () => {
+    const user = { user_attribution: 'process_token', user_name: 'CORP\\alice', user_sid: 'S-1-5-21-1-2-3-1001', windows_session_id: 2 };
+    ok(blocked(user));
+    ok(blocked({ user_attribution: 'unresolved' }));
+    bad(quarantined(user), /only a webmail check names a user/);
+    bad(blocked({ user_name: 'CORP\\alice' }), /need user_attribution/);
+    bad(blocked({ ...user, user_sid: 'S-1-5-18' }), /not a person|Windows SID/);
+    const row = toEmailDlpRow('ep', blocked(user));
+    assert.deepEqual([row.user_attribution, row.user_name, row.user_sid, row.windows_session_id], Object.values(user));
+    assert.equal(toEmailDlpRow('ep', quarantined()).user_attribution, null);
+  });
+
   test('refuses content-bearing fields and inconsistent decisions', () => {
     bad({ ...quarantined(), subject: 'hello' }, /subject is not an accepted field/);
     bad({ ...quarantined(), recipients: ['bob@mail.test'] }, /recipients is not an accepted field/);

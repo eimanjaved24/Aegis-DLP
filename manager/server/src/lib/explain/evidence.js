@@ -1,6 +1,6 @@
 // Finds the stored record behind an incident.
 //
-// Webcam incidents are linked by id. For the other sources the database
+// Webcam and outbound e-mail incidents are linked by id. For the other sources the database
 // trigger that raises an incident copies the event's own time to
 // incidents.created_at, so the event is the row of that source's table with
 // the same endpoint and exactly the same time.
@@ -17,6 +17,11 @@ const BY_TIME = Object.freeze({
   screen_text: { table: 'screen_text_events', time: 'occurred_at' },
   screenshot: { table: 'screenshot_events', time: 'occurred_at' },
   network: { table: 'network_events', time: 'observed_at' },
+});
+const BY_ID = Object.freeze({
+  webcam: { table: 'webcam_events', order: 'occurred_at' },
+  email_dlp: { table: 'email_dlp_events', order: 'occurred_at' },
+  network: { table: 'network_anomalies', order: 'created_at' },
 });
 const MAX_CANDIDATES = 50;
 
@@ -54,12 +59,11 @@ async function rowsOf(query, table) {
 }
 
 async function findEvidence(db, incident) {
-  if (incident.source === 'webcam' || incident.source === 'network') {
-    const table = incident.source === 'webcam' ? 'webcam_events' : 'network_anomalies';
-    const order = incident.source === 'webcam' ? 'occurred_at' : 'created_at';
+  if (Object.hasOwn(BY_ID, incident.source)) {
+    const { table, order } = BY_ID[incident.source];
     const rows = await rowsOf(db.from(table).select('*').eq('incident_id', incident.id).order(order, { ascending: true }).limit(MAX_CANDIDATES), table);
     if (rows.length) return { table, row: rows[0], related: rows.length, sameMoment: 1 };
-    if (incident.source === 'webcam') return null;
+    if (incident.source !== 'network') return null; // other network incidents are found by time
   }
   const spec = Object.hasOwn(BY_TIME, incident.source) ? BY_TIME[incident.source] : null;
   if (!spec) return null;

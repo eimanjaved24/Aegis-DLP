@@ -36,6 +36,9 @@ public sealed class EmailDlpWebmailChecker
 
     internal Func<DateTimeOffset> Now { get; set; } = () => DateTimeOffset.UtcNow;
 
+    // Names the account that runs the browser; null = events carry no user.
+    public IProcessAttributor? Attributor { get; init; }
+
     public EmailDlpWebmailChecker(ILogger<EmailDlpWebmailChecker> logger, EmailDlpPolicyState state,
         RecipientTrustStore trust, EmailDlpEventQueue queue)
     {
@@ -45,7 +48,9 @@ public sealed class EmailDlpWebmailChecker
         _queue = queue;
     }
 
-    public BxEmailVerdict Check(BxEmailCheck check)
+    // clientProcessId: the verified native-messaging host the browser started,
+    // which runs as the browser's own user. 0 = not known.
+    public BxEmailVerdict Check(BxEmailCheck check, int clientProcessId = 0)
     {
         var policy = _state.Current;
         var recipients = check.Recipients.Select(a => a.Trim()).Where(a => a.Length > 0)
@@ -72,6 +77,7 @@ public sealed class EmailDlpWebmailChecker
 
         var decision = verdict.Decision == EmailDlpDecisions.Quarantined ? EmailDlpDecisions.Blocked : verdict.Decision;
         var hash = MessageHash(check, recipients);
+        var user = Attributor?.Attribute(clientProcessId);
         var item = new EmailDlpEventItem
         {
             EventId = EmailDlpDecider.EventIdFor(hash),
@@ -89,6 +95,10 @@ public sealed class EmailDlpWebmailChecker
             SenderNotified = false,
             PolicyId = policy.PolicyId,
             Channel = EmailDlpChannels.GmailWeb,
+            UserAttribution = user?.Attribution,
+            UserName = user?.UserName,
+            UserSid = user?.UserSid,
+            WindowsSessionId = user?.SessionId,
         };
         try
         {

@@ -52,6 +52,7 @@ const CASES = {
   '/phishing-url-events': ['phishing_url_events', { events: [{ url: 'https://evil.example/login', host: 'evil.example', browser_process_name: 'msedge.exe', browser_process_id: 4242, match_type: 'blocklist', blocklist_source: 'urlhaus', notes: 'synthetic', occurred_at: AT }] }],
   '/clipboard-events': ['clipboard_events', { events: [{ event_type: 'copy', content_kind: 'text', finding_kind: 'pii', detection_type: 'card_number', masked_value: '4111********1111', confidence: 0.9, risk_score: 80, occurred_at: AT }] }],
   '/webcam-events': ['webcam_events', { events: [{ event_id: id(), schema_version: 1, event_type: 'phone_detected', occurred_at: AT, windows_session_id: 2, user_name: 'CORP\\alice', user_sid: null, user_attribution: 'console_session', webcam_device_id: 'camera-0', detection_class: 'phone', confidence: 0.61, model_name: 'webcam-detector-pretrained', model_version: 'pretrained-6ac2849833dc', supported_classes: null, detection_source: 'webcam_model', status_reason: null, recurrence_count: 1, first_seen_at: AT, last_seen_at: AT, mode: 'log_only' }] }],
+  '/email-dlp-events': ['email_dlp_events', { events: [{ event_id: id(), occurred_at: AT, decision: 'blocked', decision_reason: 'untrusted_recipient', recipient_count: 1, recipient_domains: ['mail.test'], untrusted_domains: ['mail.test'], findings: [{ type: 'card_number', count: 1 }], attachment_count: 0, message_hash: hex('e', 64), channel: 'gmail_web', user_attribution: 'process_token', user_name: 'CORP\\alice', windows_session_id: 2 }] }],
   '/screen-text-events': ['screen_text_events', { events: [{ finding_kind: 'pii', detection_type: 'card_number', masked_value: '4111********1111', confidence: 0.9, risk_score: 80, occurred_at: AT }] }],
 };
 
@@ -107,7 +108,7 @@ describe('live route -> source table -> central engine', () => {
 
   test('reconciliation shows nothing missing', async () => {
     const rows = (await db.query('select * from public.canonical_sync_status()')).rows;
-    assert.equal(rows.length, 14);
+    assert.equal(rows.length, 15);
     for (const r of rows) {
       assert.equal(Number(r.missing), 0, r.source_table);
       assert.equal(Number(r.canonical), 1, r.source_table);

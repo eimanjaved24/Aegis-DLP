@@ -290,6 +290,28 @@ Unscored rows from older agents stay `warning`.
 and ML ≥ 0.975 on a public host that isn't a known brand's own domain.
 After that, the policy's `min_confidence` applies.
 
+**When a warning is recorded (`ml_suspicious`, migration 0089):** no rule,
+ML from 0.5 up to 0.975, and a concrete sign in the address: an IP host,
+punycode, `user@` before the host, a suspicious ending, many subdomains,
+encoded characters, an unusual port, a program download, a double extension,
+a brand name on a foreign domain, free hosting, or a login word in the host.
+Its risk is at most 24 (low). It is stored and shown in the central timeline
+as low severity. It raises no incident or alert and adds no risk score.
+Browser addresses only.
+
+The sign is needed because the score alone is not usable at 0.5. On 3,000 popular domains (Tranco list) the score alone passed 0.5 on 91% of plain home pages, because the training pages mostly had paths. Measured on 23 December 2026, feeds off:
+
+| Addresses | Detection (0.975) | Warning, score alone | Warning, with a sign |
+|---|---|---|---|
+| Popular home pages, with `www` | 3.5% | 90.5% | 2.0% |
+| Popular domains, `/login` | 2.7% | 88.0% | 2.7% |
+| Popular domains, an article page | 1.3% | 2.5% | 2.4% |
+| PhishTank sample (4,000) | 46.3% | 31.0% | 4.7% |
+
+The PhishTank file is from July 2026 and may contain addresses used in
+training, so the last row is a comparison between rules, not an accuracy
+result.
+
 ## Policy (`detect_phishing_url` → `phishing_config`, migration 0035)
 
 The settings are `ml_enabled` (default on), `phishtank_enabled` (default
@@ -310,6 +332,12 @@ one default-on addition is ML-only detections above 0.975.
 - Incident trigger: risk-band severity, `min_alert_risk`, and a summary that includes risk and confidence.
 - `clipboard_events` / `screen_text_events`: URL findings may carry confidence/risk and `ml`; their triggers use the same severity mapping.
 - Additive and idempotent. 0025 and 0031 were not edited.
+
+## Database (migration 0089, warnings)
+
+- `match_type` gains `ml_suspicious`: browser rows only, with a confidence and no feed.
+- The incident trigger returns early for it. Everything else is as in 0036.
+- Apply it before the manager and the agents. An older manager refuses a batch that contains a warning.
 
 ## Database (migration 0036, email)
 

@@ -1,4 +1,4 @@
-// Outbound email DLP (migrations 0074, 0083): policy config, agent event
+// Outbound email DLP (migrations 0074, 0083, 0090): policy config, agent event
 // validation and the console query. Mirrors the database checks so a bad
 // request gets a clear 400 instead of a constraint error.
 //
@@ -6,6 +6,8 @@
 // samples, the decision and the message hash. Unknown fields are refused, so
 // a subject, an address or message content can never be stored.
 'use strict';
+
+const { PROCESS_ATTRIBUTION_KEYS, validateProcessAttribution, processAttributionColumns } = require('./userActivity');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -91,7 +93,7 @@ function validateEmailDlpConfig(cfg) {
 
 const EVENT_KEYS = Object.freeze(['event_id', 'occurred_at', 'decision', 'decision_reason', 'sender_domain',
   'recipient_count', 'recipient_domains', 'untrusted_domains', 'findings', 'attachment_count', 'message_hash',
-  'quarantine_id', 'sender_notified', 'policy_id', 'channel']);
+  'quarantine_id', 'sender_notified', 'policy_id', 'channel', ...PROCESS_ATTRIBUTION_KEYS]);
 
 function validateEmailDlpEventItem(e, index, now = Date.now()) {
   const at = `events[${index}]`;
@@ -137,7 +139,8 @@ function validateEmailDlpEventItem(e, index, now = Date.now()) {
   if (!isNull(e.policy_id) && (typeof e.policy_id !== 'string' || !UUID_RE.test(e.policy_id))) return `${at}.policy_id must be a UUID`;
   if (!isNull(e.channel) && !CHANNELS.includes(e.channel)) return `${at}.channel must be one of: ${CHANNELS.join(', ')}`;
   if (e.decision === 'blocked' && e.channel !== 'gmail_web') return `${at}: only a webmail check can block before sending`;
-  return null;
+  if (e.channel !== 'gmail_web' && PROCESS_ATTRIBUTION_KEYS.some((k) => !isNull(e[k]))) return `${at}: only a webmail check names a user`;
+  return validateProcessAttribution(e, at);
 }
 
 function toEmailDlpRow(endpointId, e) {
@@ -160,6 +163,7 @@ function toEmailDlpRow(endpointId, e) {
     sender_notified: e.sender_notified === true,
     policy_id: e.policy_id ?? null,
     channel: e.channel ?? 'pickup_folder',
+    ...processAttributionColumns(e),
   };
 }
 

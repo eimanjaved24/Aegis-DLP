@@ -134,7 +134,7 @@ public sealed class BrowserExtensionBroker : BackgroundService
         var id = Guid.NewGuid();
         await using var pipeLifetime = pipe;
         var opts = _options.CurrentValue;
-        if (!BrowserBrokerPipe.TryVerifyClient(pipe, AllowedHostPaths(opts), out var sessionId, out var why))
+        if (!BrowserBrokerPipe.TryVerifyClient(pipe, AllowedHostPaths(opts), out var clientProcessId, out var sessionId, out var why))
         {
             _logger.LogWarning("[BROWSER] Refused a broker client: {Reason}.", why);
             return;
@@ -288,7 +288,7 @@ public sealed class BrowserExtensionBroker : BackgroundService
                             break;
                         }
                         BxMessage mailReply;
-                        try { mailReply = _emailChecker.Check(mail); }
+                        try { mailReply = _emailChecker.Check(mail, clientProcessId); }
                         catch (Exception ex)
                         {
                             _logger.LogError("[BROWSER] Could not check a webmail message ({Type}: {Message}).", ex.GetType().Name, ex.Message);
@@ -472,10 +472,10 @@ public static class BrowserBrokerPipe
             PipeOptions.Asynchronous | PipeOptions.WriteThrough | (firstInstance ? PipeOptions.FirstPipeInstance : 0),
             BrowserExtensionProtocol.MaxMessageBytes, BrowserExtensionProtocol.MaxMessageBytes, BuildSecurity());
 
-    public static bool TryVerifyClient(NamedPipeServerStream pipe, IReadOnlyList<string> allowedImages, out int sessionId, out string reason)
+    public static bool TryVerifyClient(NamedPipeServerStream pipe, IReadOnlyList<string> allowedImages, out int pid, out int sessionId, out string reason)
     {
         sessionId = -1;
-        if (!SessionHelperPipe.TryGetClientIdentity(pipe, out var pid, out sessionId))
+        if (!SessionHelperPipe.TryGetClientIdentity(pipe, out pid, out sessionId))
         {
             reason = "client identity unavailable";
             return false;

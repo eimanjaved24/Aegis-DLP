@@ -123,7 +123,7 @@ describe('overview', () => {
     const whole = (await makeRpcClient(db).rpc('canonical_soc_overview')).data;
     assert.deepEqual(Object.keys(body).filter((k) => k !== 'unavailable').sort(), Object.keys(whole).sort());
     for (const k of ['pipeline', 'severity_24h', 'attribution_24h', 'incidents', 'rejections']) assert.deepEqual(body[k], whole[k], k);
-    assert.equal(body.sources.length, 14);
+    assert.equal(body.sources.length, 15);
     assert.deepEqual([body.pipeline.events_24h, body.pipeline.unclassified, body.pipeline.unenriched], [4, 4, 4]);
   });
   test('several viewers cause one load', async () => {
@@ -133,7 +133,7 @@ describe('overview', () => {
   test('one slow part is named, the rest is shown, and trying again loads it', async () => {
     fail = { canonical_ueba_link_status: TIMEOUT };
     const r = await get();
-    assert.equal(r.status, 200); assert.deepEqual(r.body.unavailable, ['ueba_link']); assert.equal(r.body.sources.length, 14);
+    assert.equal(r.status, 200); assert.deepEqual(r.body.unavailable, ['ueba_link']); assert.equal(r.body.sources.length, 15);
     fail = {};
     assert.deepEqual((await get()).body.unavailable, []);
   });

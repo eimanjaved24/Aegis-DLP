@@ -496,6 +496,39 @@ function mapWebcam(row) {
   };
 }
 
+const EMAIL_DECISIONS = Object.freeze({ quarantined: 'block', blocked: 'block', alerted: 'alert', released: 'allow' });
+
+function mapEmailDlp(row) {
+  const type = token(row.decision, 16);
+  const known = type && Object.hasOwn(EMAIL_DECISIONS, type);
+  const decision = known ? EMAIL_DECISIONS[type] : null;
+  const untrusted = Array.isArray(row.untrusted_domains) ? row.untrusted_domains : [];
+  return {
+    eventType: known ? `email.${type}` : 'other.unknown',
+    unknownType: known ? null : type || '(missing)',
+    sourceEventId: uuidOrNull(row.event_id),
+    occurred: row.occurred_at, ingested: row.received_at,
+    // Gmail checks carry the browser user's account (0090); mail from the
+    // pickup folder is known only to the device.
+    identity: processTokenIdentity(row),
+    // One destination only when there is exactly one; otherwise just the count.
+    net: { dstHost: untrusted.length === 1 ? hostName(untrusted[0]) : null },
+    decision,
+    indicators: [
+      row.incident_id ? 'source_alert' : null,
+      decision === 'block' ? 'blocked' : null,
+      ...(Array.isArray(row.detection_types) ? row.detection_types : []).map((t) => indicator('pii', t)),
+    ],
+    // Addresses, subject, masked samples, the message hash and the quarantine
+    // file name are not carried.
+    metadata: {
+      channel: token(row.channel, 16), sender_domain: hostName(row.sender_domain),
+      recipient_count: int(row.recipient_count, 0, 1000), untrusted_domain_count: untrusted.length,
+      finding_count: int(row.finding_count, 0, 100000), attachment_count: int(row.attachment_count, 0, 50),
+    },
+  };
+}
+
 const MAPPERS = Object.freeze({
   file_events: mapFileEvent,
   file_classifications: mapFileClassification,
@@ -511,6 +544,7 @@ const MAPPERS = Object.freeze({
   network_events: mapNetwork,
   user_activity_events: mapUserActivity,
   webcam_events: mapWebcam,
+  email_dlp_events: mapEmailDlp,
 });
 
 // -- assembler ---------------------------------------------------------------

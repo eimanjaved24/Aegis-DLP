@@ -41,6 +41,7 @@ test('PII, clipboard, phishing, screenshot and network rules', () => {
   for (const s of ['pii', 'clipboard']) assert.strictEqual(score(s, { risk_score: 100, confidence: 0.95 }), 72);
   assert.strictEqual(score('phishing', { match_type: 'blocklist' }), 55);
   assert.strictEqual(score('phishing', { match_type: 'typosquat' }), 34);
+  assert.strictEqual(score('phishing', { match_type: 'ml_suspicious', risk_score: 20 }), null); // a warning adds no score
   assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'classified', sensitive_categories: ['pii'] }), 46);
   assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'none_found', sensitive_categories: [] }), 28);
   assert.strictEqual(score('screenshot', { event_type: 'shortcut_blocked' }), 14);
