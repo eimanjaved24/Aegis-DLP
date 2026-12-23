@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity, BarChart3, Bell, Bluetooth, Camera, ClipboardCheck, Circle, FileText, Globe, History,
-  LayoutDashboard, Lock, MapPin, Monitor, Network, Printer, ScrollText, TriangleAlert, Usb, Users,
+  LayoutDashboard, Lock, MapPin, Monitor, Network, Printer, ScrollText, ShieldAlert, TriangleAlert, Usb, Users,
 } from 'lucide-react';
 import AegisLogo from '../components/AegisLogo';
 import { supabase } from '../supabaseClient';
@@ -16,7 +16,7 @@ import LiveMap from './LiveMap';
 // Which sidebar group each tab id belongs to. Tabs the App adds later that are
 // not listed here still appear, under "MORE", so nothing silently disappears.
 const GROUPS = [
-  ['OVERVIEW', ['dashboard', 'charts', 'live-map','incidents', 'ueba']],
+  ['OVERVIEW', ['dashboard', 'charts', 'live-map', 'incidents', 'ueba', 'central-security']],
   ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'webcam-security', 'network', 'enforcement']],
   ['ADMIN', ['reports', 'notifications', 'login-history', 'audit-log', 'users', 'security']],
 ];
@@ -28,6 +28,7 @@ const NAV_ICONS = {
   charts: Activity,
   'live-map': MapPin,
   incidents: TriangleAlert,
+  'central-security': ShieldAlert,
   endpoints: Monitor,
   policies: ClipboardCheck,
   'file-activity': FileText,
