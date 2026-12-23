@@ -3,6 +3,18 @@
 'use strict';
 const { getRanking } = require('./rankingService');
 const { resolveSettings, getActiveSettings } = require('./riskSettings');
+const { levelFor } = require('./riskConfig');
+
+// Behaviour thresholds change the level of a behaviour score, never the score.
+async function behaviourChanges(client, before, after) {
+  if (['medium', 'high', 'critical'].every((k) => before[k] === after[k])) return [];
+  const { data, error } = await client.from('ueba_user_risk_state').select('user_id,score')
+    .eq('status', 'scored').order('score', { ascending: false }).limit(1000);
+  if (error) throw new Error(`ueba_user_risk_state: ${error.message}`);
+  return data.map((r) => ({ kind: 'behaviour', id: r.user_id, name: `${r.user_id} (behaviour)`,
+    from: { score: r.score, level: levelFor(r.score, before) }, to: { score: r.score, level: levelFor(r.score, after) } }))
+    .filter((c) => c.from.level !== c.to.level);
+}
 
 async function previewSettings(client, settings, now = new Date()) {
   const proposed = { version: null, resolved: resolveSettings(settings) };
@@ -20,6 +32,7 @@ async function previewSettings(client, settings, now = new Date()) {
       }
     }
   }
+  changes.push(...await behaviourChanges(client, current.resolved.behaviour, proposed.resolved.behaviour));
   return { changes };
 }
 module.exports = { previewSettings };

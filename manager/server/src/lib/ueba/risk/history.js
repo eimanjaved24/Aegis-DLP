@@ -4,6 +4,7 @@ const { getRanking } = require('./rankingService');
 const { getActiveSettings } = require('./riskSettings');
 const { COMPOSITE_VERSION } = require('./compositeRisk');
 const { canonicalJson, sha256 } = require('./riskConfig');
+const { DEVICE_RISK_VERSION, deviceConfigHash } = require('./deviceContext');
 
 const KINDS = { users: ['user', 'user'], devices: ['device', 'device'], sessions: ['session', 'session'] };
 
@@ -12,11 +13,12 @@ async function recordHistory(client, now = new Date()) {
   try {
     const active = await getActiveSettings(client);
     for (const [rankKind, [kind, group]] of Object.entries(KINDS)) {
-      const hash = sha256(canonicalJson({ v: COMPOSITE_VERSION, config: active.resolved[group] }));
+      const device = kind === 'device';
+      const hash = device ? deviceConfigHash(active.resolved) : sha256(canonicalJson({ v: COMPOSITE_VERSION, config: active.resolved[group] }));
       const { items } = await getRanking(client, { kind: rankKind, limit: 100, days: 90 }, now);
       for (const i of items) {
         const { data, error } = await client.rpc('risk_history_record', { p_kind: kind, p_entity: i.id, p_score: i.score,
-          p_level: i.level, p_formula: COMPOSITE_VERSION, p_config_hash: hash, p_settings: active.version,
+          p_level: i.level, p_formula: device ? DEVICE_RISK_VERSION : COMPOSITE_VERSION, p_config_hash: hash, p_settings: active.version,
           p_sources: i.sources, p_now: now.toISOString() });
         if (error) throw new Error(error.message);
         if (data === true) out.history_recorded += 1;

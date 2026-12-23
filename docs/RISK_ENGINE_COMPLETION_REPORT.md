@@ -96,3 +96,79 @@ their tests; and the documents in `docs/`.
 - Shown live: behaviour score (78) beside the composite score (79) for one user.
 - Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0069, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
 - Still open: live checks, team review of weights and source rules, related incidents and the central engine adapter, device criticality and ownership, migration of environment thresholds.
+
+## Update, 23 December 2026
+
+Fixed: the create and modify events of one file copy counted as two activities. File event
+scores now share a group key per file, device and UTC day. In the live data 4 of 9 files
+written to USB had been counted more than once. Scores stored before the fix keep no group
+key and age out of the window. A copy that crosses midnight UTC still counts twice.
+1676 server tests pass (synthetic data).
+
+Live check of event sources (team Supabase, installed agent; stored scores read on 23 December):
+
+| Source | Live result |
+|---|---|
+| USB, enforced block | Verified: score 48, severity medium, confirmed |
+| USB, failed block | Verified: score 78, severity high, confirmed |
+| Print, sensitive block | Verified: score 65. Replaces the "not verified" note of 20 December in the test results |
+| Browser upload | Verified: scores 36 and 43. No user attributed |
+| Clipboard | Verified: up to 81, with user and Windows session |
+| Bluetooth, file, webcam | Scores present |
+| PII, phishing, screenshot, network | Not verified: no live scores stored |
+
+Service code behind the new screens, run read-only against the live data (not clicked through
+in the browser):
+
+| Function | Result |
+|---|---|
+| Device and user explanation | Works: score, previous score, factors, weights and history returned |
+| Session explanation | Not verified: no scored session exists |
+| Ranking filters (source, level, trend, minimum score) | No returned item violated its filter |
+| Settings preview | No changes for unchanged settings; thresholds in the wrong order refused |
+
+Now possible: the central event engine is in `main` (migrations 0075 to 0086), including a
+device criticality table (`endpoint_asset_context`, no rows yet) and correlated incidents.
+Earlier statements here that no engine exists are out of date.
+
+Still open: the four sources above; session explanation; a browser walk-through of the new
+screens; device criticality and ownership confidence in device risk; migration of the
+environment thresholds; correlated incidents as a risk input; team review of default weights,
+source rules and whether escalations include behaviour.
+
+## Second update, 23 December 2026
+
+`main` was merged into this branch. Built and tested on synthetic data only, not yet used
+live: device criticality in device risk, ownership confidence, and saved behaviour
+thresholds that replace `UEBA_RISK_LEVELS`. See `SESSION_AND_DEVICE_RISK.md` and
+`RISK_CONFIGURATION_GUIDE.md`. New migration: 0088 (one more audit action), not applied.
+Also fixed: reading the settings screen made the server keep those settings until a restart
+or the next save, so a change made by another server process was not picked up.
+These three items are no longer open in the list above; the rest of that list is.
+
+## Third update, 23 December 2026
+- Three default source weights revised, with reasons (`EVENT_RISK_SCORING.md`). Escalations
+  stay without the behaviour score (`COMPOSITE_USER_RISK.md`). Both are open to team review.
+- `RISK_LIVE_CHECKS.md` and `scripts/risk-live-check.js` cover the checks for PII, phishing,
+  screenshot, network and a scored session (results below).
+- Correlated incidents as an input to user and device risk (composite v2, device v3), off by
+  default. The central engine owner allowed `incidentInput.js` as the one file that may read the
+  central tables, with conditions: importance not counted twice, a reported limit on groups of
+  open incidents, one database read, an on/off setting. All are built; the guard test enforces the
+  exception. Tested with the central engine's own correlation code on synthetic data. Not verified
+  live: the hosted database has no correlation groups. Only the query itself was accepted there.
+
+## Live results, 23 December 2026 (from 15:33 UTC)
+Real events from the installed agent on one Windows 11 computer, with synthetic test data.
+
+| Source | Result |
+|---|---|
+| PII | Verified: 68, high (agent score 95 x 0.8 x 0.9) |
+| Screenshot | Verified: 28, medium, for a detected capture; 14, low, for the related signals |
+| Session | Verified: one scored session, 31, medium, from 2 activities (5 screenshot scores) |
+| Network | Verified: 35, medium (rule score 50 x 0.7), from a lookup of a blocked domain in PowerShell |
+| Phishing | Verified on a second try: 34, medium (typosquat rule), with the page kept in front |
+
+Limitation found: `example.com` opened in a browser was not detected. Chrome made most of about
+400 browser connections, but Windows recorded only 2 DNS lookups by it. The likely cause is
+Chrome's own DNS resolver. Blocked-domain detection should not be relied on for Chrome.

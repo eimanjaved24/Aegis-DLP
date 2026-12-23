@@ -157,10 +157,10 @@ describe('migration 0054: allowed values', () => {
     }
   });
 
-  test('alerts, notification_rules and audit_logs lists are exactly as 0053 left them', async () => {
+  test('alerts and notification_rules lists are as 0053 left them; audit_logs adds only the 0088 action', async () => {
     assert.deepEqual(await listOf('alerts_type_check'), ALERT_TYPES);
     assert.deepEqual(await listOf('notification_rules_alert_type_check'), RULE_TYPES);
-    assert.deepEqual(await listOf('audit_logs_action_check'), AUDIT_ACTIONS);
+    assert.deepEqual(await listOf('audit_logs_action_check'), [...AUDIT_ACTIONS, 'endpoint.context_update']);
   });
 
   test('every previous alert type, rule type and audit action still inserts', async () => {

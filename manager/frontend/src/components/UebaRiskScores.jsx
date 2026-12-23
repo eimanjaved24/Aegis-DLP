@@ -104,6 +104,7 @@ function Ranking({ onUser, onDevice, onExplain, endpoints }) {
       </div>
       <Status state={state} />
       {!state.loading && !state.error && !items.length && <p className="text-sm text-slate-500">No scored activity for these filters.</p>}
+      {state.data?.incidents_truncated && <p className="text-xs text-amber-700">Many open incidents: only the newest 300 groups were used.</p>}
       {state.data?.truncated && <p className="text-xs text-amber-700">Very busy period: only the most recent events were ranked.</p>}
       {items.length > 0 && (
         <table className="w-full text-left text-sm">
@@ -143,7 +144,7 @@ export default function UebaRiskScores() {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <Ranking endpoints={endpoints} onExplain={setExplain} onUser={(id) => { setName(id); loadUser(id); }} onDevice={loadDevice} />
-      {explain && <UebaRiskExplain target={explain} onClose={() => setExplain(null)} />}
+      {explain && <UebaRiskExplain key={`${explain.kind}/${explain.source || ""}/${explain.id}`} target={explain} onClose={() => setExplain(null)} />}
       <section className="space-y-2">
         <h3 className="text-sm font-semibold text-slate-900">User risk</h3>
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); loadUser(name.trim()); }}>

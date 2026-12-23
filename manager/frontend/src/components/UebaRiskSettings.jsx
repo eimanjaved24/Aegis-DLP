@@ -4,6 +4,11 @@ import { fetchUebaAutoEnforcements, fetchUebaRiskMetrics, fetchUebaRiskSettings,
 
 const GROUPS = [['user', 'User risk'], ['device', 'Device risk'], ['session', 'Session risk']];
 const LEVELS = ['medium', 'high', 'critical'];
+const BEHAVIOUR_SOURCE = {
+  settings: 'Saved here.',
+  environment: 'From the server environment (UEBA_RISK_LEVELS); saving a change here replaces it.',
+  default: 'Built-in defaults.',
+};
 
 // Paths are "group.key" or "group.sub.key".
 const getIn = (obj, path) => path.split('.').reduce((o, k) => o?.[k], obj);
@@ -104,6 +109,18 @@ export default function UebaRiskSettings() {
           </section>
         ))}
       </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+          <h3 className="text-sm font-semibold text-slate-900">Behaviour score thresholds</h3>
+          <p className="text-xs text-slate-500">{BEHAVIOUR_SOURCE[data.behaviour_source]} They set the level of the behaviour score only; the user risk thresholds above are separate.</p>
+          {LEVELS.map((l) => field(`Behaviour ${l}`, `behaviour.${l}`))}
+        </section>
+        <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+          <h3 className="text-sm font-semibold text-slate-900">Device importance (1 to 1.5)</h3>
+          <p className="text-xs text-slate-500">Multiplies the score of a device marked high or critical. Mark a device from its score explanation.</p>
+          {['high', 'critical'].map((l) => field(`Importance ${l}`, `deviceCriticality.${l}`))}
+        </section>
+      </div>
       <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="text-sm font-semibold text-slate-900">Source weights (0.5 to 1.25)</h3>
         <div className="grid gap-x-6 gap-y-1 md:grid-cols-3">
@@ -118,6 +135,14 @@ export default function UebaRiskSettings() {
           </section>
         ))}
       </div>
+      <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+        <h3 className="text-sm font-semibold text-slate-900">Correlated incidents</h3>
+        <p className="text-xs text-slate-500">
+          Lets open incidents of the central engine raise user and device scores. This can open escalations and trigger automatic
+          enforcement, so use Preview impact first. It needs the central engine&apos;s correlation and incidents to be running.
+        </p>
+        <Switch label="Count correlated incidents" path="incidents.enabled" edits={edits} current={getIn(eff, 'incidents.enabled')} disabled={!canEdit} onChange={onChange} />
+      </section>
       <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="text-sm font-semibold text-slate-900">Automatic enforcement</h3>
         <p className="text-xs text-slate-500">

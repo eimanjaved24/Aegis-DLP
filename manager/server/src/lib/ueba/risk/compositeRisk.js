@@ -5,7 +5,7 @@
 'use strict';
 const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
-const COMPOSITE_VERSION = 1;
+const COMPOSITE_VERSION = 2; // 2: correlated incidents (incidentInput.js)
 const DEFAULTS = Object.freeze({ windowDays: 7, halfLifeDays: 3, minEventScore: 25, repeatStep: 0.1,
   repeatMax: 3, sourceBoost: 0.15, partBoost: 0.25, medium: 25, high: 50, critical: 75 });
 const RANGES = { windowDays: [1, 90], halfLifeDays: [0.1, 90], minEventScore: [0, 100], repeatStep: [0, 0.2],
@@ -27,7 +27,8 @@ const round = (n) => Math.round(Math.min(100, Math.max(0, n)));
 //   key identifies one event; groupKey one activity (print job, USB connection).
 // incidents: { id, score, occurredAt, eventKeys[] }
 // behaviour: the stored UEBA snapshot { status, score } or null.
-function computeCompositeRisk({ behaviour = null, events = [], incidents = [] }, config = resolveCompositeConfig(), { asOf } = {}) {
+// eventMultiplier: device importance, for the event part only.
+function computeCompositeRisk({ behaviour = null, events = [], incidents = [] }, config = resolveCompositeConfig(), { asOf, eventMultiplier = 1 } = {}) {
   const now = Date.parse(asOf);
   if (Number.isNaN(now)) throw new TypeError('composite risk: asOf is required');
   const decayed = (x) => {
@@ -61,7 +62,7 @@ function computeCompositeRisk({ behaviour = null, events = [], incidents = [] },
   }).sort((a, b) => b.value - a.value);
 
   const eventPart = sources.length
-    ? Math.min(100, sources.reduce((sum, s, i) => sum + (i ? s.value * config.sourceBoost : s.value), 0)) : null;
+    ? Math.min(100, eventMultiplier * sources.reduce((sum, s, i) => sum + (i ? s.value * config.sourceBoost : s.value), 0)) : null;
   const incidentPart = live.length ? Math.max(...live.map((i) => i.value)) : null;
   const behaviourPart = behaviour?.status === 'scored' ? behaviour.score : null;
   const parts = [behaviourPart, eventPart, incidentPart].filter((v) => v !== null).sort((a, b) => b - a);

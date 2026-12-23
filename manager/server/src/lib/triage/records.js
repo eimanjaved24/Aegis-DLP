@@ -20,7 +20,7 @@ const SOURCE_LABEL = {
 const STATUS_LABEL = { open: 'open', investigating: 'under investigation', resolved: 'resolved', false_positive: 'false positive' };
 const ACTION_LABEL = { blocked: 'blocked', logged: 'recorded, not blocked', allowed: 'allowed' };
 const VERB = {
-  'endpoint.rename': 'renamed', 'endpoint.remove': 'removed', 'group.create': 'created', 'group.rename': 'renamed', 'group.remove': 'removed',
+  'endpoint.rename': 'renamed', 'endpoint.context_update': 'updated', 'endpoint.remove': 'removed', 'group.create': 'created', 'group.rename': 'renamed', 'group.remove': 'removed',
   'policy.create': 'created', 'policy.update': 'changed', 'policy.delete': 'deleted', 'user.role_change': 'changed the role of',
   'enrollment_code.generate': 'generated', 'incident.update': 'updated', 'alert.acknowledge': 'acknowledged',
 };

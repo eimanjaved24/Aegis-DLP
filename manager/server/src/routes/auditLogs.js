@@ -8,6 +8,7 @@ const router = express.Router();
 // bad filter value gets a 400 instead of a confusing empty result.
 const VALID_ACTIONS = new Set([
   'endpoint.rename',
+  'endpoint.context_update',
   'endpoint.remove',
   'group.create',
   'group.rename',

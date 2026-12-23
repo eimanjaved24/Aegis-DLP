@@ -5,6 +5,7 @@ const PAGE_SIZE = 50;
 
 const ACTION_LABELS = {
   'endpoint.rename': 'Endpoint renamed/regrouped',
+  'endpoint.context_update': 'Device importance or owner changed',
   'endpoint.remove': 'Endpoint removed',
   'group.create': 'Group created',
   'group.rename': 'Group renamed',

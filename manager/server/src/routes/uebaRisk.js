@@ -28,9 +28,11 @@ const settingsLib = require('../lib/ueba/risk/riskSettings');
 const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
 const esc = require('../lib/ueba/risk/escalationService');
 const { listAutoEnforcements } = require('../lib/ueba/risk/autoEnforcement');
+const { saveAssetContext } = require('../lib/ueba/risk/deviceContextStore');
+const { logAuditAction } = require('../lib/auditLog');
 const { getRanking } = require('../lib/ueba/risk/rankingService');
 const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
-const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
+const { loadPipelineConfig, loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
 const { explainRisk, getEventRisk } = require('../lib/ueba/risk/explain');
 const { getRiskMetrics } = require('../lib/ueba/risk/eventRiskStore');
 const { previewSettings } = require('../lib/ueba/risk/preview');
@@ -44,13 +46,15 @@ const guard = [requireAuth, requireRole(UEBA_READ_ROLES)];
 class ConfigurationError extends Error {}
 
 // The configuration the job runs with; read per request so it always matches
-// the environment, and an invalid environment is reported, not guessed.
-function activeConfig() {
+// the environment and the saved behaviour thresholds. An invalid environment
+// is reported, not guessed.
+async function activeConfig() {
   try {
-    return loadPipelineConfigFromEnv(process.env);
+    loadPipelineConfigFromEnv(process.env);
   } catch (err) {
     throw new ConfigurationError('the UEBA risk configuration is invalid');
   }
+  return loadPipelineConfig(supabase, process.env);
 }
 
 function fail(res, err, tag) {
@@ -75,8 +79,8 @@ function handle(tag, fn) {
   };
 }
 
-router.get('/ueba/risk/overview', ...guard, handle('overview', (req) =>
-  readModel.riskOverview(supabase, { query: req.query, now: new Date(), config: activeConfig() })));
+router.get('/ueba/risk/overview', ...guard, handle('overview', async (req) =>
+  readModel.riskOverview(supabase, { query: req.query, now: new Date(), config: await activeConfig() })));
 
 router.get('/ueba/risk/users', ...guard, handle('users', (req) =>
   readModel.listRiskUsers(supabase, req.query)));
@@ -120,9 +124,19 @@ for (const action of ['acknowledge', 'resolve']) {
 router.get('/ueba/risk/auto-enforcements', ...guard, handle('auto-enforcements', (req) =>
   listAutoEnforcements(supabase, { limit: req.query.limit })));
 
+// Criticality, owner and department of a device; also used by the central engine.
+router.put('/ueba/risk/devices/:endpointId/context', ...adminOnly, handle('devices/:endpointId/context', async (req) => {
+  const saved = await saveAssetContext(supabase, req.params.endpointId, req.body);
+  if (!saved) return null;
+  // false when migration 0088 is not applied: the change is saved, the console says it was not audited
+  const audited = await logAuditAction(req, { action: 'endpoint.context_update', targetType: 'endpoint', targetId: req.params.endpointId,
+    oldValue: saved.before, newValue: saved.after });
+  return { ...saved.after, audited };
+}));
+
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);
-  return { version: active.version, settings: active.settings, effective: active.resolved, defaults: settingsLib.resolveSettings({}), versions: await settingsLib.listVersions(supabase) };
+  return { version: active.version, settings: active.settings, effective: active.resolved, behaviour_source: settingsLib.behaviourSource(active.settings), defaults: settingsLib.resolveSettings({}), versions: await settingsLib.listVersions(supabase) };
 }));
 
 router.post('/ueba/risk/settings/preview', requireAuth, requireRole(['admin', 'super_admin']), handle('settings/preview', async (req) => {
@@ -150,7 +164,7 @@ router.get('/ueba/risk/users/:userId/history', ...guard, handle('users/:userId/h
   readModel.listRiskHistory(supabase, req.params.userId, req.query, new Date())));
 
 router.get('/ueba/risk/config', ...guard, handle('config', async () =>
-  readModel.describeConfig(activeConfig())));
+  readModel.describeConfig(await activeConfig())));
 
 router.get('/ueba/anomalies', ...guard, handle('anomalies', (req) =>
   readModel.listAnomalies(supabase, req.query, new Date())));
