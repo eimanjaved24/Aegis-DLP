@@ -12,28 +12,35 @@ const RISK_STYLE = {
   low: 'bg-slate-100 text-slate-700', medium: 'bg-amber-100 text-amber-800', high: 'bg-orange-100 text-orange-800', critical: 'bg-red-100 text-red-800',
 };
 
-// Why was this incident raised? Plain-language explanation from stored
-// records, who the user is, and an optional AI summary on request.
+const REASONS_SHOWN = 2;
+
+// Why was this incident raised? The key points are always visible; the full
+// reasons, the people and the limits of the evidence open on request.
 export default function IncidentExplanation({ incidentId }) {
   const { data: x, loading, error, retry } = useLoad(() => fetchExplanation(incidentId), [incidentId]);
   return (
-    <section aria-label="Explanation" aria-busy={loading} className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-      <h3 className="text-sm font-semibold text-slate-900">Explanation</h3>
+    <section aria-label="Explanation" aria-busy={loading} className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
       {loading && <p className="text-slate-500">Reading the evidence…</p>}
       {error && <ErrorBox message={`The explanation could not be loaded: ${error}`} onRetry={retry} />}
       {x && !loading && (
-        <>
-          <p className="break-words font-medium text-slate-900">{x.headline}</p>
-          <Facts title="What happened" facts={x.what} />
-          <Facts title="Why it was flagged" facts={x.why} />
-          <Facts title="What was done" facts={x.response} />
-          <People users={x.users} facts={x.who} />
-          <Facts title="What is not known" facts={x.unknown} />
-          <Section title="What to check next">
-            <ol className="list-decimal space-y-0.5 pl-5">{x.checks.map((c) => <li key={c}>{c}</li>)}</ol>
-          </Section>
+        <div className="space-y-4">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Explanation</p>
+            <h3 className="break-words text-base font-semibold text-slate-900">{x.headline}</h3>
+          </div>
+          <Section title="What happened"><Lines facts={x.what} /></Section>
+          {x.why.length > 0 && <Section title="Why it was flagged"><Lines facts={x.why.slice(0, REASONS_SHOWN)} /></Section>}
+          <Section title="What was done"><Lines facts={x.response} /></Section>
+          <div className="divide-y divide-slate-200 border-t border-slate-200">
+            {x.why.length > REASONS_SHOWN && <Fold title="More reasons" note={x.why.length - REASONS_SHOWN}><Lines facts={x.why.slice(REASONS_SHOWN)} /></Fold>}
+            <People users={x.users} facts={x.who} />
+            {x.unknown.length > 0 && <Fold title="What is not known" note={x.unknown.length}><Lines facts={x.unknown} /></Fold>}
+            <Fold title="What to check next" note={x.checks.length}>
+              <ol className="list-decimal space-y-1 pl-5">{x.checks.map((c) => <li key={c}>{c}</li>)}</ol>
+            </Fold>
+          </div>
           {x.ai_available && <AiSummary key={incidentId} incidentId={incidentId} />}
-        </>
+        </div>
       )}
     </section>
   );
@@ -42,33 +49,38 @@ export default function IncidentExplanation({ incidentId }) {
 function Section({ title, children }) {
   return (
     <div>
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{title}</h4>
-      <div className="mt-1">{children}</div>
+      <h4 className="text-xs font-medium text-slate-500">{title}</h4>
+      <div className="mt-0.5">{children}</div>
     </div>
   );
 }
 
-function Facts({ title, facts }) {
-  if (!facts?.length) return null;
+function Fold({ title, note, children }) {
   return (
-    <Section title={title}>
-      <ul className="list-disc space-y-0.5 pl-5">{facts.map((f) => <li key={f.id} className="break-words">{f.text}</li>)}</ul>
-    </Section>
+    <details>
+      <summary className="cursor-pointer py-2 font-medium text-slate-800">{title} <span className="font-normal text-slate-500">({note})</span></summary>
+      <div className="pb-3 pl-4">{children}</div>
+    </details>
   );
+}
+
+function Lines({ facts }) {
+  return <ul className="space-y-1">{facts.map((f) => <li key={f.id} className="break-words">{f.text}</li>)}</ul>;
 }
 
 function People({ users, facts }) {
   // Lines about the person are shown in their card; the rest is device context.
   const device = facts.filter((f) => f.about === 'device');
   if (!users.length && !device.length) return null;
+  const names = users.map((u) => u.directory.profile?.display_name || u.name).join(', ');
   return (
-    <Section title="Who and where">
+    <Fold title="Who and where" note={names || 'device only'}>
       <div className="space-y-2">
         {users.map((u) => <Person key={u.name} u={u} />)}
-        {device.length > 0 && <ul className="list-disc space-y-0.5 pl-5">{device.map((f) => <li key={f.id}>{f.text}</li>)}</ul>}
+        {device.length > 0 && <Lines facts={device} />}
         {users.length > 0 && <p className="text-xs text-slate-500">A person’s role is context only. It does not change the severity.</p>}
       </div>
-    </Section>
+    </Fold>
   );
 }
 

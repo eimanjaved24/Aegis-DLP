@@ -145,6 +145,7 @@ describe('explanations by source', () => {
   test('USB: a failed block is never described as a success', async () => {
     const rows = await q("select id from public.incidents where source = 'usb' order by created_at desc limit 1");
     const x = (await call('GET', rows[0].id)).body;
+    assert.match(x.headline, /could not be blocked and may still work/);
     assert.match(text(x.response), /tried to disable the device and failed/);
     assert.doesNotMatch(text(x.response), /action was blocked/);
   });

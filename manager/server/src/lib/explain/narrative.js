@@ -176,7 +176,7 @@ const DESCRIBE = {
     if (row.essential === true) c.why('Windows needs this device (for example a keyboard or the system disk), so the agent will not disable it.');
     if (row.mount_prevention === 'disabled_after_arrival_volume_may_have_mounted_briefly') c.response('The drive may have been usable for a moment before it was disabled.');
     c.unknown('This record shows the device, not which files were copied to it.');
-    return { headline: `A USB device (${kind}) triggered a policy.`, user: user(row.attributed_user_name, row.attributed_user_sid, 'console'),
+    return { headline: `A USB device (${kind}) ${USB_OUTCOME[row.enforcement_status] || 'triggered a policy'}.`, user: user(row.attributed_user_name, row.attributed_user_sid, 'console'),
       checks: ['Find out who owns the device and whether it is approved.', 'Check File activity for files copied to a USB location at about this time.'] };
   },
   bluetooth(c, row) {
@@ -290,6 +290,11 @@ const ENFORCEMENT = {
   fallback_blocked: 'The upload was blocked because no decision was available in time.', legacy_driver_disabled: 'USB storage is switched off on this computer, so the drive cannot be used.',
   restored: 'The device was switched on again.', restore_failed: 'The agent tried to switch the device on again and failed.',
   backoff: 'The device kept coming back, so the agent paused before trying again.',
+};
+
+const USB_OUTCOME = {
+  disabled_confirmed: 'was blocked', already_disabled: 'was blocked', legacy_driver_disabled: 'was blocked',
+  disable_failed: 'could not be blocked and may still work', disable_unconfirmed: 'may not have been blocked',
 };
 
 function whoFacts(who, context) {
