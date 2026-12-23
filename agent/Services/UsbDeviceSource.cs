@@ -125,7 +125,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     {
         var cr = CM_Locate_DevNode(out var devInst, instanceId, CmLocateDevnodeNormal);
         if (cr != CrSuccess) return new(false, cr, $"device not found (CONFIGRET {cr})");
-        cr = enable ? CM_Enable_DevNode(devInst, 0) : CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+        cr = enable ? CM_Enable_DevNode(devInst, 0) : CM_Disable_DevNode(devInst, CmDisableUiNotOk | CmDisablePersist);
         var dismounted = "";
         if (!enable && (cr == CrRemoveVetoed || cr == CrInvalidDevnode))
         {
@@ -147,7 +147,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
                 }
                 var now = DismountVolumesOf(devInst);
                 letters.AddRange(now.Except(letters, StringComparer.OrdinalIgnoreCase));
-                cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+                cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk | CmDisablePersist);
                 if (cr == CrRemoveVetoed) Thread.Sleep(1000);
             }
             if (cr == CrRemoveVetoed)
@@ -395,7 +395,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         SpdrpClass = 0x7, SpdrpMfg = 0xB, SpdrpFriendlyName = 0xC;
     private const uint CrSuccess = 0, CrInvalidDevnode = 0x5, CrAccessDenied = 0x33, CrRemoveVetoed = 0x17, CrNotDisableable = 0x31;
     private const uint DnHasProblem = 0x400, CmProbDisabled = 22;
-    private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4, CmRemoveUiNotOk = 0x1, CmRemoveNoRestart = 0x2;
+    private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4, CmDisablePersist = 0x8, CmRemoveUiNotOk = 0x1, CmRemoveNoRestart = 0x2;
     private const uint CmNotifyFilterTypeDeviceInterface = 0;
     private const uint FileShareReadWrite = 0x3, OpenExisting = 3, IoctlStorageGetDeviceNumber = 0x2D1080;
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;

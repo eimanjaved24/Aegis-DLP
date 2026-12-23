@@ -346,6 +346,38 @@ public sealed class UsbMonitorTests : IDisposable
     }
 
     [Fact]
+    public void Blocking_ADriveReplugged_BetweenScans_AndBackEnabled_IsBlockedAgain()
+    {
+        // A disabled drive sends no removal notice, so an unplug and replug can
+        // fall between two scans; Windows may bring it back enabled.
+        var m = Monitor();
+        m.Apply(Policy(block: true, config: BlockStorage));
+        m.RescanOnce();
+        _sink.Take();
+        var drive = FlashDrive();
+        _source.Plug(drive);
+        m.RescanOnce();
+        var first = Assert.Single(_sink.Take());
+        Assert.Equal(UsbEnforcementStatuses.DisabledConfirmed, first.EnforcementStatus);
+
+        _source.Unplug(drive[0].InstanceId);
+        _source.Plug(drive); // the same drive, enabled again, no scan in between
+        Assert.False(_source.Status(drive[0].InstanceId).Disabled);
+        m.RescanOnce();
+
+        var events = _sink.Take();
+        Assert.Equal(new[] { UsbEventTypes.Removed, UsbEventTypes.Connected }, events.Select(e => e.EventType));
+        Assert.Equal(UsbEnforcementStatuses.DisabledConfirmed, events[1].EnforcementStatus);
+        Assert.NotEqual(first.ConnectionId, events[1].ConnectionId);
+        Assert.True(_source.Status(drive[0].InstanceId).Disabled);
+        Assert.Equal(2, _source.Disabled.Count);
+
+        // Still disabled on the next scan: nothing more happens.
+        m.RescanOnce();
+        Assert.Empty(_sink.Take());
+    }
+
+    [Fact]
     public void MonitoringOnly_ReportsWouldBlock_AndDisablesNothing()
     {
         _source.Plug(FlashDrive());
