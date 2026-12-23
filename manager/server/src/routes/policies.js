@@ -13,8 +13,23 @@ const { validateScreenshotConfig } = require('../lib/screenshotSecurity');
 const { validateBrowserUploadConfig } = require('../lib/browserUploadSecurity');
 const { validateNetworkConfig } = require('../lib/networkMonitoring');
 const { validateUserActivityConfig } = require('../lib/userActivity');
+const { validateWebcamConfig } = require('../lib/webcamSecurity');
+const { validateEmailDlpConfig } = require('../lib/emailDlp');
 
 const router = express.Router();
+
+// Optional free-text reason stored on the next policy version (migration 0059).
+const CHANGE_NOTE_MAX = 500;
+function readChangeNote(body) {
+  const raw = body ? body.change_note : undefined;
+  if (raw === undefined || raw === null) return { value: null };
+  if (typeof raw !== 'string') return { error: 'change_note must be a string' };
+  const v = raw.trim();
+  if (v.length === 0) return { value: null };
+  if (v.length > CHANGE_NOTE_MAX) return { error: `change_note must be at most ${CHANGE_NOTE_MAX} characters` };
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v)) return { error: 'change_note contains control characters' };
+  return { value: v };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Every policy type the manager accepts; must match the policies_type_check
@@ -49,6 +64,12 @@ const VALID_TYPES = new Set([
   // lifecycle, input-idle state and application foreground usage, carrying
   // user_activity_config. Metadata only; never blocks anything.
   'monitor_user_activity',
+  // Migration 0067. Webcam security: phone / camera detection, carrying
+  // webcam_config. Log-only; there is no enforcing mode.
+  'monitor_webcam',
+  // Migration 0074. Outbound email DLP over the agent's pickup folder,
+  // carrying email_dlp_config.
+  'email_dlp',
 ]);
 const CLIPBOARD_TYPES = new Set(['monitor_clipboard', 'block_sensitive_clipboard']);
 const PRINT_TYPES = new Set(['monitor_printing', 'block_sensitive_printing']);
@@ -58,6 +79,8 @@ const BROWSER_UPLOAD_TYPES = new Set(['monitor_browser_uploads']);
 const NETWORK_TYPES = new Set(['monitor_network']);
 const SCREENSHOT_TYPES = new Set(['monitor_screenshots', 'block_screenshots']);
 const USER_ACTIVITY_TYPES = new Set(['monitor_user_activity']);
+const WEBCAM_TYPES = new Set(['monitor_webcam']);
+const EMAIL_DLP_TYPES = new Set(['email_dlp']);
 const VALID_TARGET_TYPES = new Set(['all', 'device', 'group']);
 
 const VALID_LOCATION_TYPES = new Set(['desktop', 'downloads', 'documents', 'network_drive', 'usb']);
@@ -288,6 +311,8 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
+    email_dlp_config: emailDlpConfig,
   } = body || {};
 
   if (!partial || name !== undefined) {
@@ -450,6 +475,28 @@ async function validatePolicyInput(body, { partial } = { partial: false }) {
     }
   }
 
+  // email_dlp_config: optional, only for email_dlp.
+  if (emailDlpConfig !== undefined && emailDlpConfig !== null) {
+    if (type !== undefined && !EMAIL_DLP_TYPES.has(type)) {
+      return 'email_dlp_config can only be set on an email_dlp policy';
+    }
+    const result = validateEmailDlpConfig(emailDlpConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
+  // webcam_config: optional, only for monitor_webcam.
+  if (webcamConfig !== undefined && webcamConfig !== null) {
+    if (type !== undefined && !WEBCAM_TYPES.has(type)) {
+      return 'webcam_config can only be set on a monitor_webcam policy';
+    }
+    const result = validateWebcamConfig(webcamConfig);
+    if (result.error) {
+      return result.error;
+    }
+  }
+
   // screenshot_config: optional, only for the two screenshot policy types;
   // enforcement keys only on block_screenshots.
   if (screenshotConfig !== undefined && screenshotConfig !== null) {
@@ -500,6 +547,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
   if (validationError) {
     return res.status(400).json({ error: validationError });
   }
+  const note = readChangeNote(req.body);
+  if (note.error) return res.status(400).json({ error: note.error });
 
   const {
     name,
@@ -519,6 +568,8 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
+    email_dlp_config: emailDlpConfig,
   } = req.body;
 
   const { data, error } = await supabase
@@ -551,8 +602,15 @@ router.post('/policies', requireRole(['admin', 'super_admin']), async (req, res)
       ...(SCREENSHOT_TYPES.has(type) ? { screenshot_config: validateScreenshotConfig(screenshotConfig, type).value } : {}),
       // And the user activity type (0058).
       ...(USER_ACTIVITY_TYPES.has(type) ? { user_activity_config: validateUserActivityConfig(userActivityConfig).value } : {}),
+      // And the webcam type (0067).
+      ...(WEBCAM_TYPES.has(type) ? { webcam_config: validateWebcamConfig(webcamConfig).value } : {}),
+      // And the email DLP type (0074).
+      ...(EMAIL_DLP_TYPES.has(type) ? { email_dlp_config: validateEmailDlpConfig(emailDlpConfig).value } : {}),
       excluded_group_id: excludedGroupId || null,
       created_by: req.user.id,
+      // Version 1 is recorded by the database (0059) with this author and note.
+      updated_by: req.user.id,
+      change_note: note.value,
     })
     .select()
     .single();
@@ -589,6 +647,8 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   if (validationError) {
     return res.status(400).json({ error: validationError });
   }
+  const patchNote = readChangeNote(req.body);
+  if (patchNote.error) return res.status(400).json({ error: patchNote.error });
 
   const {
     name,
@@ -608,8 +668,12 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     network_config: networkConfig,
     screenshot_config: screenshotConfig,
     user_activity_config: userActivityConfig,
+    webcam_config: webcamConfig,
+    email_dlp_config: emailDlpConfig,
   } = req.body || {};
-  const update = { updated_at: new Date().toISOString() };
+  // updated_by / change_note describe the version this write creates, if it
+  // changes the policy at all (0059 creates no version for a no-op save).
+  const update = { updated_at: new Date().toISOString(), updated_by: req.user.id, change_note: patchNote.value };
   if (name !== undefined) update.name = name.trim();
   if (enabled !== undefined) update.enabled = enabled;
   if (targetType !== undefined) {
@@ -648,6 +712,12 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     if (USER_ACTIVITY_TYPES.has(type)) {
       update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
     }
+    if (WEBCAM_TYPES.has(type)) {
+      update.webcam_config = validateWebcamConfig(webcamConfig).value;
+    }
+    if (EMAIL_DLP_TYPES.has(type)) {
+      update.email_dlp_config = validateEmailDlpConfig(emailDlpConfig).value;
+    }
   } else {
     if (extensions !== undefined) {
       update.extensions = normalizeExtensions(extensions);
@@ -678,6 +748,12 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
     }
     if (userActivityConfig !== undefined) {
       update.user_activity_config = validateUserActivityConfig(userActivityConfig).value;
+    }
+    if (webcamConfig !== undefined) {
+      update.webcam_config = validateWebcamConfig(webcamConfig).value;
+    }
+    if (emailDlpConfig !== undefined) {
+      update.email_dlp_config = validateEmailDlpConfig(emailDlpConfig).value;
     }
     // screenshot_config without a type change: validated against the stored
     // type below, then set.
@@ -710,6 +786,20 @@ router.patch('/policies/:id', requireRole(['admin', 'super_admin']), async (req,
   // And the user activity type's user_activity_config.
   if (type !== undefined && !USER_ACTIVITY_TYPES.has(type) && before && USER_ACTIVITY_TYPES.has(before.type)) {
     update.user_activity_config = null;
+  }
+  // And the webcam type's webcam_config.
+  if (type !== undefined && !WEBCAM_TYPES.has(type) && before && WEBCAM_TYPES.has(before.type)) {
+    update.webcam_config = null;
+  }
+  // And the email DLP type's email_dlp_config.
+  if (type !== undefined && !EMAIL_DLP_TYPES.has(type) && before && EMAIL_DLP_TYPES.has(before.type)) {
+    update.email_dlp_config = null;
+  }
+  if (type === undefined && emailDlpConfig !== undefined && emailDlpConfig !== null && before && !EMAIL_DLP_TYPES.has(before.type)) {
+    return res.status(400).json({ error: 'email_dlp_config can only be set on an email_dlp policy' });
+  }
+  if (type === undefined && webcamConfig !== undefined && webcamConfig !== null && before && !WEBCAM_TYPES.has(before.type)) {
+    return res.status(400).json({ error: 'webcam_config can only be set on a monitor_webcam policy' });
   }
   if (type === undefined && userActivityConfig !== undefined && userActivityConfig !== null && before && !USER_ACTIVITY_TYPES.has(before.type)) {
     return res.status(400).json({ error: 'user_activity_config can only be set on a monitor_user_activity policy' });
@@ -788,6 +878,11 @@ router.delete('/policies/:id', requireRole(['admin', 'super_admin']), async (req
   }
 
   const { data: before } = await supabase.from('policies').select('*').eq('id', id).maybeSingle();
+  if (before) {
+    // Names the deleting user on the 'delete' version row (0059). Changes no
+    // behaviour content, so it creates no version of its own.
+    await supabase.from('policies').update({ updated_by: req.user.id }).eq('id', id).select('id').maybeSingle();
+  }
 
   const { data, error } = await supabase.from('policies').delete().eq('id', id).select('id').maybeSingle();
 
@@ -807,6 +902,185 @@ router.delete('/policies/:id', requireRole(['admin', 'super_admin']), async (req
   });
 
   return res.status(204).end();
+});
+
+// ---------------------------------------------------------------------------
+// Policy versions (migration 0059, docs/POLICY_VERSIONING.md)
+// ---------------------------------------------------------------------------
+// Reads follow GET /policies (any signed-in role; MFA for admins via
+// requireRole). History stays readable after the policy is deleted. Rollback
+// is admin/super_admin only, like every other policy write.
+
+const VERSION_SUMMARY_COLUMNS =
+  'version, operation, content_hash, policy_name, policy_type, enabled, author_id, change_note, previous_version, restored_from_version, created_at';
+// The snapshot fields a rollback restores (and that the comparison shows).
+const RESTORABLE_FIELDS = [
+  'name', 'type', 'enabled', 'target_type', 'target_id', 'excluded_group_id', 'extensions',
+  'discovery_config', 'phishing_config', 'clipboard_config', 'print_config', 'usb_config', 'bluetooth_config',
+  'browser_upload_config', 'network_config', 'screenshot_config', 'user_activity_config', 'webcam_config',
+  'email_dlp_config',
+];
+const AUTHOR_EMAIL_ROLES = new Set(['admin', 'super_admin', 'auditor']);
+
+function parseVersion(raw) {
+  const n = typeof raw === 'number' ? raw : /^[1-9][0-9]{0,8}$/.test(String(raw)) ? Number(raw) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= 999999999 ? n : null;
+}
+
+// Author e-mail only for roles that may see who administers the console.
+async function authorEmails(req, rows) {
+  const ids = [...new Set(rows.map((r) => r.author_id).filter(Boolean))];
+  if (ids.length === 0) return new Map();
+  const { data: me } = await supabase.from('profiles').select('role').eq('id', req.user.id).maybeSingle();
+  if (!me || !AUTHOR_EMAIL_ROLES.has(me.role)) return new Map();
+  const { data } = await supabase.from('profiles').select('id, email').in('id', ids);
+  return new Map((data || []).map((p) => [p.id, p.email]));
+}
+
+// Field-level differences between two snapshots (top-level fields; a config
+// object that differs is reported with the changed keys inside it).
+function diffSnapshots(a, b) {
+  const changes = [];
+  const same = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+  for (const f of RESTORABLE_FIELDS) {
+    const from = a ? a[f] ?? null : null;
+    const to = b ? b[f] ?? null : null;
+    if (same(from, to)) continue;
+    const change = { field: f, from, to };
+    if (from && to && typeof from === 'object' && typeof to === 'object' && !Array.isArray(from) && !Array.isArray(to)) {
+      change.keys = [...new Set([...Object.keys(from), ...Object.keys(to)])].filter((k) => !same(from[k], to[k])).sort();
+    }
+    changes.push(change);
+  }
+  return changes;
+}
+
+router.get('/policies/:id/versions', requireRole(null), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'invalid policy id' });
+  const [{ data: versions, error }, { data: policy, error: policyError }] = await Promise.all([
+    supabase.from('policy_versions').select(VERSION_SUMMARY_COLUMNS).eq('policy_id', id).order('version', { ascending: false }),
+    supabase.from('policies').select('id, version, content_hash').eq('id', id).maybeSingle(),
+  ]);
+  if (error || policyError) {
+    console.error('[policies] versions lookup failed:', (error || policyError).message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!policy && (!versions || versions.length === 0)) return res.status(404).json({ error: 'policy not found' });
+  const emails = await authorEmails(req, versions || []);
+  return res.json({
+    policy_id: id,
+    deleted: !policy,
+    current_version: policy ? policy.version : null,
+    current_content_hash: policy ? policy.content_hash : null,
+    versions: (versions || []).map((v) => ({ ...v, author_email: emails.get(v.author_id) || null })),
+  });
+});
+
+router.get('/policies/:id/versions/compare', requireRole(null), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'invalid policy id' });
+  const from = parseVersion(req.query.from);
+  const to = parseVersion(req.query.to);
+  if (!from || !to) return res.status(400).json({ error: 'from and to must be version numbers' });
+  const { data, error } = await supabase.from('policy_versions').select('version, snapshot, content_hash, operation')
+    .eq('policy_id', id).in('version', [from, to]);
+  if (error) {
+    console.error('[policies] version compare failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  const a = (data || []).find((v) => v.version === from);
+  const b = (data || []).find((v) => v.version === to);
+  if (!a || !b) return res.status(404).json({ error: 'version not found for this policy' });
+  return res.json({
+    policy_id: id,
+    from: { version: from, content_hash: a.content_hash, operation: a.operation },
+    to: { version: to, content_hash: b.content_hash, operation: b.operation },
+    behaviour_changed: a.content_hash !== b.content_hash,
+    changes: diffSnapshots(a.snapshot, b.snapshot),
+  });
+});
+
+router.get('/policies/:id/versions/:version', requireRole(null), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'invalid policy id' });
+  const version = parseVersion(req.params.version);
+  if (!version) return res.status(400).json({ error: 'invalid version' });
+  const { data, error } = await supabase.from('policy_versions').select(`${VERSION_SUMMARY_COLUMNS}, snapshot`)
+    .eq('policy_id', id).eq('version', version).maybeSingle();
+  if (error) {
+    console.error('[policies] version lookup failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!data) return res.status(404).json({ error: 'version not found for this policy' });
+  const emails = await authorEmails(req, [data]);
+  return res.json({ policy_id: id, ...data, author_email: emails.get(data.author_id) || null });
+});
+
+// POST /api/policies/:id/rollback { version, change_note? }
+// Restores a historical snapshot as a NEW version (versions are never
+// rewritten or deleted). The snapshot is validated against TODAY's rules
+// first; the database re-checks every constraint. Agents receive it through
+// the normal policy poll: the console must wait for their acknowledgement.
+router.post('/policies/:id/rollback', requireRole(['admin', 'super_admin']), async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'invalid policy id' });
+  const version = parseVersion(req.body ? req.body.version : undefined);
+  if (!version) return res.status(400).json({ error: 'version must be a positive integer' });
+  const note = readChangeNote(req.body);
+  if (note.error) return res.status(400).json({ error: note.error });
+
+  const [{ data: current, error: currentError }, { data: target, error: targetError }] = await Promise.all([
+    supabase.from('policies').select('*').eq('id', id).maybeSingle(),
+    supabase.from('policy_versions').select('version, operation, snapshot').eq('policy_id', id).eq('version', version).maybeSingle(),
+  ]);
+  if (currentError || targetError) {
+    console.error('[policies] rollback lookup failed:', (currentError || targetError).message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!current) return res.status(404).json({ error: 'policy not found (a deleted policy cannot be rolled back)' });
+  if (!target) return res.status(404).json({ error: 'version not found for this policy' });
+  if (target.operation === 'delete') return res.status(400).json({ error: 'a delete record cannot be restored' });
+  if (target.version === current.version) return res.status(409).json({ error: `version ${version} is already the current version` });
+
+  const body = {};
+  for (const f of RESTORABLE_FIELDS) {
+    const v = target.snapshot[f];
+    if (v !== null && v !== undefined) body[f] = v;
+  }
+  const invalid = await validatePolicyInput(body);
+  if (invalid) {
+    return res.status(422).json({ error: `version ${version} cannot be restored under the current policy rules: ${invalid}` });
+  }
+
+  const { data: restored, error } = await supabase.rpc('policy_rollback', {
+    p_policy_id: id, p_version: version, p_actor: req.user.id, p_note: note.value,
+  });
+  if (error) {
+    if (error.code === '22023') return res.status(409).json({ error: `the policy already matches version ${version}` });
+    if (error.code === 'P0002') return res.status(404).json({ error: 'policy or version not found' });
+    if (error.code === '23503' || error.code === '23514') {
+      return res.status(422).json({ error: `version ${version} cannot be restored: it references something that no longer exists or no longer passes a database rule` });
+    }
+    console.error('[policies] rollback failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+
+  await createAlert({
+    type: 'policy_changed',
+    message: `Policy "${restored.name}" (${restored.type}) was rolled back to version ${version} (now version ${restored.version}).`,
+    severity: 'info',
+  });
+  await logAuditAction(req, {
+    // audit_logs' action list has no separate rollback action; the operation
+    // and source version are recorded in new_value (and in policy_versions).
+    action: 'policy.update',
+    targetType: 'policy',
+    targetId: id,
+    oldValue: current,
+    newValue: { ...restored, operation: 'rollback', restored_from_version: version },
+  });
+  return res.json({ policy: restored, version: restored.version, restored_from_version: version, content_hash: restored.content_hash });
 });
 
 function targetSetForPolicy(policy, allEndpoints) {

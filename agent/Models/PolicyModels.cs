@@ -48,7 +48,18 @@ public record PolicyItem(
     [property: JsonPropertyName("screenshot_config")] ScreenshotConfig? ScreenshotConfig = null,
     // Only for type="monitor_user_activity" (migration 0058); null = every
     // setting at its default. See UserActivitySettings.From.
-    [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null);
+    [property: JsonPropertyName("user_activity_config")] UserActivityConfig? UserActivityConfig = null,
+    // Only for type="monitor_webcam" (migration 0067); null = every setting
+    // at its default. See WebcamSecuritySettings.From.
+    [property: JsonPropertyName("webcam_config")] WebcamConfig? WebcamConfig = null,
+    // Manager migration 0059: the policy's version number and its content
+    // hash (sha256 of its behaviour fields). Null from an older manager.
+    // Carried into decisions as provenance (Services/Policy/PolicyEvaluation.cs).
+    [property: JsonPropertyName("version")] int? Version = null,
+    [property: JsonPropertyName("content_hash")] string? ContentHash = null,
+    // Only for type="email_dlp" (migration 0074); null = every setting at
+    // its default. See EmailDlpSettings.From.
+    [property: JsonPropertyName("email_dlp_config")] EmailDlpConfig? EmailDlpConfig = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.
@@ -151,7 +162,11 @@ public record BluetoothConfig(
     // 0-100: risk at/above which an event raises an alert (default 50).
     [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
     // Apply a policy change to devices already paired (default true).
-    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null);
+    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null,
+    // alert | block (default block) for a device whose declared class is an
+    // input device but whose services include file transfer, serial or
+    // networking (a spoofed keyboard / mouse). Such a device is not protected.
+    [property: JsonPropertyName("spoofed_device_action")] string? SpoofedDeviceAction = null);
 
 // USB device security settings (all optional; see UsbSecuritySettings.From).
 public record UsbConfig(
@@ -174,7 +189,10 @@ public record UsbConfig(
 public record PolicyResponse(
     [property: JsonPropertyName("policies")] List<PolicyItem> Policies,
     [property: JsonPropertyName("resolved_hash")] string ResolvedHash,
-    [property: JsonPropertyName("poll_interval_seconds")] int PollIntervalSeconds);
+    [property: JsonPropertyName("poll_interval_seconds")] int PollIntervalSeconds,
+    // Format of resolved_hash (2 since migration 0059). Informational: the
+    // hash is compared as an opaque string, so a format change re-applies once.
+    [property: JsonPropertyName("hash_version")] int? HashVersion = null);
 
 public record PolicyAckRequest(
     [property: JsonPropertyName("policy_ids")] List<string> PolicyIds,

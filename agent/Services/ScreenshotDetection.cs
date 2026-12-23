@@ -285,14 +285,45 @@ public sealed class ScreenshotDetectionService
         IExecutableIdentityResolver resolver,
         ISensitiveScreenAnalyzer sensitive,
         ILogger<ScreenshotDetectionService> logger,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        EndpointDlp.Agent.Services.Enforcement.IEnforcementEngine? enforcement = null)
     {
+        EnforcementEngine = enforcement;
         _policy = policy;
         _sink = sink;
         _resolver = resolver;
         _sensitive = sensitive;
         _logger = logger;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    // Central Enforcement Engine: the helper suppresses shortcuts and clears
+    // clipboard images in the user's session; the outcomes it reported are
+    // recorded there, never re-executed by the service.
+    internal EndpointDlp.Agent.Services.Enforcement.IEnforcementEngine? EnforcementEngine { get; set; }
+
+    private void RecordEnforcement(InteractiveSessionInfo session, string targetType, string targetId, string? policyId, string reason,
+        DateTimeOffset at, EndpointDlp.Agent.Services.Enforcement.AdapterOutcome outcome)
+    {
+        if (EnforcementEngine is null) return;
+        try
+        {
+            EnforcementEngine.RecordModuleOutcome(new EndpointDlp.Agent.Services.Enforcement.EnforcementRequest
+            {
+                RequestId = Guid.NewGuid().ToString(),
+                Origin = EndpointDlp.Agent.Services.Enforcement.EnforcementOrigins.ModuleReported,
+                SourceModule = "screenshot",
+                Action = EndpointDlp.Agent.Services.Enforcement.EnforcementActions.Block,
+                TargetType = targetType,
+                TargetId = $"session:{session.SessionId}|{targetId}",
+                Policy = new EndpointDlp.Agent.Services.Enforcement.EnforcementPolicyRef(PolicyId: policyId, ReasonCode: reason),
+                ReasonCode = reason,
+                RequestedAt = at,
+            }, outcome, adapterName: "session-helper-screenshot");
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private SessionState State(int sessionId)
@@ -382,6 +413,14 @@ public sealed class ScreenshotDetectionService
         if (failure is not null)
         {
             EmitFailure(session, now, policy, correlationId, failure, ScreenshotEnforcementActions.SuppressShortcut, signals, m.Shortcut);
+        }
+        if (m.Suppressed || blockWanted)
+        {
+            RecordEnforcement(session, EndpointDlp.Agent.Services.Enforcement.EnforcementTargetTypes.ScreenshotShortcut, "shortcut:" + m.Shortcut, item.PolicyId, "suppress_shortcut", now,
+                m.Suppressed
+                    // The keystroke was swallowed; whether a capture happened anyway cannot be read back.
+                    ? EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Success("shortcut_suppressed", "the capture shortcut was suppressed in the session", verified: false)
+                    : EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Fail(failure ?? "not_suppressed", "blocking applied but the shortcut was not suppressed", attempted: false));
         }
     }
 
@@ -511,6 +550,11 @@ public sealed class ScreenshotDetectionService
             return;
         }
         var signals = new List<string> { "clipboard_image" };
+        RecordEnforcement(session, EndpointDlp.Agent.Services.Enforcement.EnforcementTargetTypes.ScreenshotClipboard, "clipboard_seq:" + m.Sequence, policy.PolicyId, "clear_clipboard_image", now,
+            m.Cleared
+                // The helper read the clipboard back: sequence changed and no image remains.
+                ? EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Success("clipboard_image_cleared", "the screenshot image was removed from the clipboard", verified: true)
+                : EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Fail(m.FailureReason ?? ScreenshotFailureReasons.ClearNotConfirmed, "the screenshot image could not be removed from the clipboard", attempted: true));
         if (m.Cleared)
         {
             Emit(WithImage(NewEvent(ScreenshotEventTypes.ClipboardImageCleared, session, now, ScreenshotDetectionSources.Enforcement,
@@ -940,9 +984,17 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
     private readonly ISessionHelperMessageHandler _clipboard;
     private readonly ScreenshotDetectionService _screenshots;
     private readonly UserActivityMonitor? _userActivity;
+    private readonly PhishingUrlDetector? _phishing;
+    private readonly BrowserUploadDetector? _uploads;
+    private readonly WebcamDetectionService? _webcam;
 
-    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null)
+    public SessionHelperMessageRouter(ISessionHelperMessageHandler clipboard, ScreenshotDetectionService screenshots, UserActivityMonitor? userActivity = null,
+        PhishingUrlDetector? phishing = null, BrowserUploadDetector? uploads = null,
+        WebcamDetectionService? webcam = null)
     {
+        _webcam = webcam;
+        _phishing = phishing;
+        _uploads = uploads;
         _clipboard = clipboard;
         _screenshots = screenshots;
         _userActivity = userActivity;
@@ -950,6 +1002,12 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
 
     public void OnUserActivitySample(InteractiveSessionInfo session, UserActivitySample message) =>
         _userActivity?.OnSample(session, message);
+
+    public void OnBrowserAddress(InteractiveSessionInfo session, BrowserAddressObserved message) =>
+        _phishing?.OnHelperAddress(session, message);
+
+    public void OnBrowserFiles(InteractiveSessionInfo session, BrowserFilesSelected message) =>
+        _uploads?.OnHelperFiles(session, message);
 
     public Task OnClipboardChangedAsync(InteractiveSessionInfo session, ClipboardChanged message, ISessionHelperChannel channel, CancellationToken ct) =>
         _clipboard.OnClipboardChangedAsync(session, message, channel, ct);
@@ -971,7 +1029,10 @@ public sealed class SessionHelperMessageRouter : ISessionHelperMessageHandler
         _clipboard.OnDisconnected(session);
         _screenshots.OnDisconnected(session);
         _userActivity?.OnHelperDisconnected(session);
+        _webcam?.OnHelperDisconnected(session);
     }
+
+    public void OnWebcamReport(InteractiveSessionInfo session, WebcamReport message) => _webcam?.OnReport(session, message);
 
     public Task OnScreenshotShortcutAsync(InteractiveSessionInfo session, ScreenshotShortcutObserved message, CancellationToken ct)
     {

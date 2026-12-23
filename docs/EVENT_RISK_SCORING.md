@@ -18,10 +18,10 @@ against the session data (migration 0058) that does not exist yet.
 No central event engine was found in this snapshot.
 
 ## Update: persistence and Bluetooth ingest (supersedes "not wired" above)
-- Migration `0059_event_risk_scores.sql`: immutable rows, one per event and config hash.
+- Migration `0062_event_risk_scores.sql`: immutable rows, one per event and config hash.
 - `POST /api/agents/bluetooth-events` now scores what it ingests. A scoring
   failure is logged and does not reject events. There is no retry or backfill yet.
-- No retention pruning yet. Apply 0059 before deploying this code, or scoring
+- No retention pruning yet. Apply 0062 before deploying this code, or scoring
   logs an error for each batch.
 - Rollback: revert the route change, then drop the table and its trigger function.
 
@@ -29,7 +29,7 @@ No central event engine was found in this snapshot.
 Severity rules are in `eventRiskAdapters.js`. Confidence is unknown (x0.7) except
 for browser uploads. File rows have no sensitivity link to PII findings yet.
 A print job can produce several events; later aggregation must group by `job_key`.
-Still not fed: PII, clipboard, phishing, screenshot, network, application, session.
+Not scored: screen text, application and session activity (see "Remaining sources" below for the rules of the others).
 
 ## Formula v2: enforcement-aware rules (supersedes the print and USB rules above)
 | Event | Severity, confidence | Score |
@@ -42,10 +42,10 @@ Still not fed: PII, clipboard, phishing, screenshot, network, application, sessi
 Rows scored under v1 are kept. A redelivered event gets an extra v2 row, so
 aggregation must use one row (latest version) per event.
 
-## Attribution (migration 0060)
+## Attribution (migration 0063)
 Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
 (print job or USB connection). Bluetooth is unattributed. Rows stored before
-0060 stay without a user. Apply 0059 and 0060 before deploying this code.
+0063 stay without a user. Apply 0062 and 0063 before deploying this code.
 
 ## Remaining sources (proposed rules: review before relying on them)
 | Source | Rule | Notes |
@@ -54,4 +54,5 @@ Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
 | Phishing | blocklist match: high; typosquat: medium | A visit is not a confirmed compromise |
 | Screenshot | capture with classified sensitive content: high; capture: medium; shortcut or suspicion: low (medium if sensitive) | Session id kept; user not attributed |
 | Network | the network module's `risk_score`, only when it is 25 or more and not a baseline snapshot | Unrecorded is not "safe" |
+| Webcam (migration 0067) | phone or camera in view: medium; model score 0.8+ high, 0.5+ medium, else low confidence | Status events not scored; user only when the console user is known |
 | Application, session activity | Not scored | They carry no security signal; they remain behaviour inputs |

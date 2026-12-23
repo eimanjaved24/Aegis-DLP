@@ -5,6 +5,7 @@ using System.ServiceProcess;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Services;
+using EndpointDlp.Agent.Services.Enforcement;
 using Microsoft.Extensions.Options;
 
 namespace EndpointDlp.Agent;
@@ -27,6 +28,16 @@ public class RemoteCommandWorker : BackgroundService
     // From FileActivityWatcher; internal so tests can substitute one.
     internal OnDemandFileScanner? OnDemandScanner { get; set; }
     private readonly IOptionsMonitor<AgentOptions> _options;
+    // Enforcement commands (quarantine_file ... notify_user) run through the
+    // Central Enforcement Engine; null = this host has no engine (they fail).
+    internal IEnforcementEngine? Enforcement { get; set; }
+    internal IUsbDeviceSource? UsbSource { get; set; }
+    internal RemoteCommandLedger Ledger { get; set; } = new();
+    internal RemoteDisabledDevices RemoteDisabled { get; set; } = new();
+    internal UsbDisabledDeviceStore PolicyDisabled { get; set; } = new();
+    internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+    // disable_clipboard; null in harnesses without session helpers.
+    internal ClipboardLockdownState? ClipboardLockdown { get; set; }
 
     public RemoteCommandWorker(
         ILogger<RemoteCommandWorker> logger,
@@ -36,8 +47,14 @@ public class RemoteCommandWorker : BackgroundService
         IOptionsMonitor<AgentOptions> options,
         // Owner of the on-demand scanner (force_scan). Optional for harnesses
         // that construct this worker without file monitoring.
-        FileActivityWatcher? fileActivityWatcher = null)
+        FileActivityWatcher? fileActivityWatcher = null,
+        IEnforcementEngine? enforcement = null,
+        IUsbDeviceSource? usbSource = null,
+        ClipboardLockdownState? clipboardLockdown = null)
     {
+        ClipboardLockdown = clipboardLockdown;
+        Enforcement = enforcement;
+        UsbSource = usbSource;
         _logger = logger;
         _api = api;
         _configStore = configStore;
@@ -119,6 +136,12 @@ public class RemoteCommandWorker : BackgroundService
                 continue;
             }
 
+            if (RemoteEnforcementCommands.All.Contains(command.CommandType))
+            {
+                await ExecuteEnforcementCommandAsync(apiToken, command, ct);
+                continue;
+            }
+
             var (success, result) = await ExecuteCommandAsync(command, ct);
 
             try
@@ -136,6 +159,115 @@ public class RemoteCommandWorker : BackgroundService
         }
     }
 
+    // Verify -> accepted -> executing -> engine -> structured completion.
+    internal async Task ExecuteEnforcementCommandAsync(string apiToken, RemoteCommandItem command, CancellationToken ct)
+    {
+        var identity = _configStore.Load();
+        var now = Clock();
+        EnforcementResult result;
+        var refused = RemoteEnforcementCommands.Verify(command, apiToken, identity?.EndpointId, now, Ledger);
+        if (refused is { } r)
+        {
+            result = Refusal(command, r.Code, r.Explanation, r.Status, now);
+        }
+        else if (Enforcement is null)
+        {
+            result = Refusal(command, "engine_unavailable", "This agent has no enforcement engine.", EnforcementStatuses.Unsupported, now);
+        }
+        else
+        {
+            var (request, code, explanation) = RemoteEnforcementCommands.ToRequest(command, identity?.EndpointId, now);
+            var safety = request is null ? null : DeviceSafety(command, request);
+            if (request is null)
+            {
+                result = Refusal(command, code!, explanation!, EnforcementStatuses.Rejected, now);
+            }
+            else if (safety is { } unsafeTarget)
+            {
+                result = Refusal(command, unsafeTarget.Code, unsafeTarget.Explanation, EnforcementStatuses.Rejected, now);
+            }
+            else
+            {
+                await TryAckAsync(apiToken, command.Id, new CommandAckRequest("accepted", null), ct);
+                Ledger.MarkExecuting(command.Id);
+                await TryAckAsync(apiToken, command.Id, new CommandAckRequest("executing", null), ct);
+                result = await Enforcement.ExecuteAsync(request, ct);
+                if (command.CommandType is RemoteEnforcementCommands.DisableDevice or RemoteEnforcementCommands.EnableDevice
+                    && result.Attempted && result.Status == EnforcementStatuses.Succeeded)
+                {
+                    RemoteDisabled.Set(request.TargetId, command.CommandType == RemoteEnforcementCommands.DisableDevice);
+                }
+            }
+        }
+
+        var status = RemoteEnforcementCommands.CommandStatusOf(result);
+        _logger.LogInformation("[COMMAND] {Type} (id={Id}): {Status} ({Code}).", command.CommandType, command.Id, result.Status, result.ResultCode);
+        await TryAckAsync(apiToken, command.Id, new CommandAckRequest(status, result.Explanation)
+        {
+            EnforcementResult = EnforcementResultItem.From(result),
+        }, ct);
+    }
+
+    private (string Code, string Explanation)? DeviceSafety(RemoteCommandItem command, EnforcementRequest request)
+    {
+        if (command.CommandType == RemoteEnforcementCommands.DisableDevice)
+        {
+            if (UsbSource is null) return ("unsupported", "USB device control is not available in this agent process.");
+            return RemoteUsbDeviceRules.CheckDisable(UsbSource, request.TargetId) is { } why
+                ? (why, "That USB device node may not be disabled remotely (" + why + ").") : null;
+        }
+        if (command.CommandType == RemoteEnforcementCommands.EnableDevice)
+        {
+            return RemoteUsbDeviceRules.CheckEnable(PolicyDisabled, RemoteDisabled, request.TargetId) is { } why
+                ? (why, why == "policy_owned" ? "That node was disabled by policy; change the policy instead." : "That node was not disabled by a remote command.")
+                : null;
+        }
+        return null;
+    }
+
+    // A command refused before execution still gets a structured result,
+    // returned with the command's completion.
+    private static EnforcementResult Refusal(RemoteCommandItem command, string code, string explanation, string status, DateTimeOffset now) => new()
+    {
+        ResultId = Guid.NewGuid().ToString(),
+        RequestId = Guid.NewGuid().ToString(),
+        Origin = EnforcementOrigins.RemoteCommand,
+        SourceModule = "remote_command",
+        Action = command.CommandType switch
+        {
+            RemoteEnforcementCommands.QuarantineFile => EnforcementActions.QuarantineFile,
+            RemoteEnforcementCommands.RestoreQuarantinedFile => EnforcementActions.RestoreQuarantinedFile,
+            RemoteEnforcementCommands.KillProcess => EnforcementActions.KillProcess,
+            RemoteEnforcementCommands.DisableDevice => EnforcementActions.DisableDevice,
+            RemoteEnforcementCommands.EnableDevice => EnforcementActions.EnableDevice,
+            _ => EnforcementActions.NotifyUser,
+        },
+        TargetType = EnforcementTargetTypes.Endpoint,
+        TargetId = command.EndpointId ?? "unknown",
+        Status = status,
+        Attempted = false,
+        Verified = false,
+        ResultCode = code,
+        Explanation = explanation,
+        FailureReason = code,
+        RemoteCommandId = command.Id,
+        EndpointId = command.EndpointId,
+        RequestedAt = now,
+        CompletedAt = now,
+    };
+
+    private async Task TryAckAsync(string apiToken, string id, CommandAckRequest ack, CancellationToken ct)
+    {
+        try
+        {
+            await _api.AckCommandAsync(apiToken, id, ack, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "[COMMAND] Could not report status {Status} for command {Id}.", ack.Status, id);
+        }
+    }
+
     private async Task<(bool success, string result)> ExecuteCommandAsync(RemoteCommandItem command, CancellationToken ct)
     {
         try
@@ -146,6 +278,7 @@ public class RemoteCommandWorker : BackgroundService
                 "collect_logs" => ExecuteCollectLogs(),
                 "restart_agent" => ExecuteRestartAgent(),
                 "lock_workstation" => await ExecuteLockWorkstationAsync(ct),
+                "disable_clipboard" => ExecuteDisableClipboard(command),
                 "restart_endpoint" => ExecuteRestartEndpoint(),
                 "shutdown_endpoint" => ExecuteShutdownEndpoint(),
                 "force_scan" => ForceScanNotStarted(),
@@ -286,6 +419,25 @@ private (bool, string) ExecuteRestartAgent()
         {
             return (false, $"Failed to lock workstation: {ex.Message}");
         }
+    }
+
+    // disable_clipboard: a timed paste lockdown in every user session (see
+    // ClipboardLockdownState). Sent by an administrator, or by the manager's
+    // automatic risk enforcement together with lock_workstation.
+    internal (bool, string) ExecuteDisableClipboard(RemoteCommandItem command)
+    {
+        if (ClipboardLockdown is null)
+        {
+            return (false, "Clipboard lockdown is not available in this agent process.");
+        }
+        var (minutes, error) = ClipboardLockdownState.ParseMinutes(command.Parameters);
+        if (minutes is null)
+        {
+            return (false, $"Invalid disable_clipboard parameters: {error}.");
+        }
+        var until = ClipboardLockdown.Activate(TimeSpan.FromMinutes(minutes.Value), Clock());
+        _logger.LogWarning("[COMMAND] Clipboard paste disabled in all user sessions until {Until:o}.", until);
+        return (true, $"Clipboard paste disabled in all user sessions until {until:yyyy-MM-dd HH:mm} UTC ({minutes} minutes).");
     }
 
     // Uses shutdown.exe rather than ExitWindowsEx directly: shutdown.exe

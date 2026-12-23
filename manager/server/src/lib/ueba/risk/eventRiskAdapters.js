@@ -26,6 +26,11 @@ function usbRule(r) {
   return { severity: r.would_block === true ? 'medium' : 'high' };
 }
 
+// A phone or camera in view of the webcam. Medium: it can photograph the
+// screen, but nothing shows that it did. The model's score only sets the
+// confidence, with bands as broad as an uncalibrated score deserves.
+const webcamRule = (r) => ({ severity: 'medium', confidence: r.confidence >= 0.8 ? 'high' : r.confidence >= 0.5 ? 'medium' : 'low' });
+
 // PII and clipboard findings carry the agent's own 0..100 risk_score and a numeric confidence.
 const confidenceBand = (c) => { const n = Number(c); return !Number.isFinite(n) ? undefined : n >= 0.9 ? 'high' : n >= 0.7 ? 'medium' : 'low'; };
 const textFinding = (r) => ({ sourceScore: r.risk_score, confidence: confidenceBand(r.confidence) });
@@ -48,6 +53,7 @@ const RULES = {
   file: (r) => ({ severity: fileSeverity(r) }),
   usb: usbRule,
   browser_upload: (r) => ({ severity: 'medium', confidence: r.confidence }),
+  webcam: webcamRule,
 };
 
 // Rows without an event_id (file events, older agents) get a content-derived id.

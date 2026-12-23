@@ -263,7 +263,11 @@ describe('migration 0056 in PostgreSQL', () => {
       'block_sensitive_clipboard', 'detect_screen_text', 'monitor_printing', 'block_sensitive_printing', 'monitor_usb_devices', 'block_usb_devices',
       'monitor_bluetooth_devices', 'block_bluetooth_devices', 'monitor_browser_uploads', 'monitor_network', 'monitor_screenshots', 'block_screenshots',
       // Restated again by 0058 (user activity monitoring) with one more type.
-      'monitor_user_activity'];
+      'monitor_user_activity',
+      // And by 0067 (webcam security).
+      'monitor_webcam',
+      // And by 0074 (outbound email DLP).
+      'email_dlp'];
     // Some earlier types need their own config to insert, so the restated
     // constraint itself is checked for every type.
     const def = (await db.query(`select pg_get_constraintdef(oid) d from pg_constraint where conname = 'policies_type_check'`)).rows[0].d;

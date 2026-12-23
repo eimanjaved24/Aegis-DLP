@@ -22,6 +22,11 @@ namespace EndpointDlp.Agent.Services;
 // (see that method's remarks) instead of the dialog-owner-handle path,
 // which has no meaning outside the upload-detection flow.
 //
+// The installed service runs in Session 0 and can't see a browser, so there
+// the address comes from the per-session helper (BrowserHelperSensors ->
+// OnHelperAddress); reading it in-process is only for an agent started by
+// hand in a user session. See AgentDesktop.
+//
 // Each observed URL goes through PhishingAnalyzer -- the same pipeline
 // clipboard/on-screen URLs use: threat feeds (URLhaus, PhishTank), the
 // typosquat heuristic, lexical features and the local ML classifier,
@@ -71,6 +76,14 @@ public class PhishingUrlDetector : BackgroundService
 
     // Test seam for the cooldown/flush clock; always DateTime.UtcNow in production.
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+    // Whether this process can see a desktop itself (test seam).
+    internal bool SenseLocally { get; set; } = AgentDesktop.Available;
+    // (pid, browser, session) -> see BrowserProcessMonitor.IsBrowserInSession.
+    internal Func<int, string, int, bool?> BrowserInSession { get; set; } = BrowserProcessMonitor.IsBrowserInSession;
+    // Addresses arrive from the tick and from each session's helper connection.
+    private readonly object _analysisLock = new();
+
     private DateTime _lastFlush = DateTime.MinValue;
     private DateTime _lastBlocklistRefresh = DateTime.MinValue;
     private DateTime _lastPhishTankRefresh = DateTime.MinValue;
@@ -146,7 +159,10 @@ public class PhishingUrlDetector : BackgroundService
         }
 
         await MaybeRefreshBlocklistAsync(ct);
-        CheckForegroundBrowser();
+        if (SenseLocally)
+        {
+            CheckForegroundBrowser();
+        }
         await MaybeFlushAsync(ct);
     }
 
@@ -171,6 +187,24 @@ public class PhishingUrlDetector : BackgroundService
             _lastPhishTankRefresh = DateTime.UtcNow;
             await _feeds.PhishTank.RefreshAsync(PhishTankFeed.FeedUrlFor(opts.PhishTankFeedUrl, opts.PhishTankAppKey), ct);
         }
+    }
+
+    // An address a session helper read. The process it names must be that
+    // browser in that helper's own session, so one session can't report (or
+    // be attributed) as another.
+    internal void OnHelperAddress(InteractiveSessionInfo session, BrowserAddressObserved message)
+    {
+        if (!_state.Enabled)
+        {
+            return;
+        }
+        if (BrowserInSession(message.BrowserProcessId, message.Browser, session.SessionId) != true)
+        {
+            _logger.LogDebug("[PHISHING] Session {Session}: address ignored -- pid {Pid} is not that browser in this session.",
+                session.SessionId, message.BrowserProcessId);
+            return;
+        }
+        AnalyzeAddress(message.Address, message.Browser, message.BrowserProcessId);
     }
 
     private void CheckForegroundBrowser()
@@ -203,6 +237,14 @@ public class PhishingUrlDetector : BackgroundService
     // time and recently analyzed, or its host is in cooldown) and record a
     // detection. Internal so tests can drive it without a real browser.
     internal PhishingAnalysis? AnalyzeAddress(string addressBarText, string browserProcessName, int browserProcessId)
+    {
+        lock (_analysisLock)
+        {
+            return AnalyzeAddressLocked(addressBarText, browserProcessName, browserProcessId);
+        }
+    }
+
+    private PhishingAnalysis? AnalyzeAddressLocked(string addressBarText, string browserProcessName, int browserProcessId)
     {
         var url = PhishingUrlParser.TryParse(addressBarText);
         if (url is null || IsRecentlyFlagged(url.Host))

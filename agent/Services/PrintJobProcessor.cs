@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Services.Enforcement;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -46,8 +48,17 @@ public sealed class PrintJobProcessor
     private readonly TimeSpan _pollInterval;
     private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _recentSensitive = new(StringComparer.Ordinal);
 
-    public PrintJobProcessor(IPrintSpooler spooler, IPrintEventSink sink, ILogger logger, Func<DateTimeOffset>? now = null, TimeSpan? pollInterval = null)
+    private readonly IPolicyEvaluationService _evaluator;
+    private readonly IEnforcementEngine _enforcement;
+
+    public PrintJobProcessor(IPrintSpooler spooler, IPrintEventSink sink, ILogger logger, Func<DateTimeOffset>? now = null, TimeSpan? pollInterval = null,
+        IPolicyEvaluationService? evaluator = null, IEnforcementEngine? enforcement = null)
     {
+        _evaluator = evaluator ?? PolicyEvaluationService.Shared;
+        // Job deletion runs through the Central Enforcement Engine: Enforce()
+        // below is the adapter's operation, unchanged.
+        _enforcement = enforcement ?? new EnforcementEngine();
+        _enforcement.Register(new PrintJobAdapter(operand => Enforce((PendingPrintJob)operand)));
         _spooler = spooler;
         _sink = sink;
         _logger = logger;
@@ -84,7 +95,7 @@ public sealed class PrintJobProcessor
         var facts = new PrintJobFacts(printer.Name, job.UserName, AppName: null, AppAttributionReliable: false, destination.Type);
         var preDecision = PrintPolicyEvaluator.DependsOnContent(snapshot, facts)
             ? null
-            : PrintPolicyEvaluator.Evaluate(snapshot, facts, PrintVerdicts.Unclassified);
+            : Decide(snapshot, facts, PrintVerdicts.Unclassified).Detail;
         var key = JobKeyOf(printer.Name, job);
         var pending = new PendingPrintJob
         {
@@ -130,7 +141,8 @@ public sealed class PrintJobProcessor
         var verdict = PrintPolicyEvaluator.VerdictOf(inspection.Status, findings.Count, risk.Score, s);
         if (verdict is PrintVerdicts.Sensitive or PrintVerdicts.Suspicious) RecordSensitive(userKey);
 
-        var decision = PrintPolicyEvaluator.Evaluate(snapshot, pending.Facts, verdict);
+        var verdictEnvelope = Decide(snapshot, pending.Facts, verdict);
+        var decision = verdictEnvelope.Detail!;
         var enforce = decision.Action == PrintActions.Block && snapshot.EnforcementActive;
 
         string enforcementResult;
@@ -138,7 +150,7 @@ public sealed class PrintJobProcessor
         bool possibleLeakage;
         if (enforce)
         {
-            (enforcementResult, enforcementDetail, possibleLeakage) = Enforce(pending);
+            (enforcementResult, enforcementDetail, possibleLeakage) = EnforceThroughEngine(pending, verdictEnvelope);
         }
         else
         {
@@ -156,7 +168,14 @@ public sealed class PrintJobProcessor
 
         var latest = _spooler.GetJob(pending.Printer.Name, job.JobId, out _);
         var item = BuildEvent(pending, inspection, findings, risk, decision, outcome, enforcementResult, enforcementDetail, possibleLeakage,
-            lifecycle: latest?.Lifecycle ?? "gone");
+            lifecycle: latest?.Lifecycle ?? "gone") with
+        {
+            // Provenance only for a versioned policy (0059+ manager), the same
+            // policy the event's policy_id names.
+            PolicyVersion = verdictEnvelope.Provenance.PolicyVersion,
+            PolicyContentHash = verdictEnvelope.Provenance.PolicyVersion is null ? null : verdictEnvelope.Provenance.ContentHash,
+            PolicyDecisionId = verdictEnvelope.Provenance.PolicyVersion is null ? null : verdictEnvelope.DecisionId,
+        };
 
         LogDecision(pending, decision, outcome, enforcementResult, inspection, risk);
         // Monitoring logs every job; enforcement alone logs only what it acted on.
@@ -177,6 +196,14 @@ public sealed class PrintJobProcessor
 
     // Shutdown / overflow: a held job that will not be processed is resumed
     // rather than left paused forever.
+    // Through the central evaluator. A rule failure is rethrown: the caller's
+    // existing error path releases the job unjudged (PrintPolicyRuleSet).
+    private PolicyDecision<PrintDecision> Decide(PrintPolicySnapshot snapshot, PrintJobFacts facts, string verdict)
+    {
+        var d = _evaluator.Evaluate(PrintPolicyRuleSet.Instance, snapshot, new PrintEvaluationInput(facts, verdict));
+        return d.Detail is null ? throw new PolicyEvaluationFailedException(d.Module, d.Explanation) : d;
+    }
+
     public void ReleaseUnprocessed(PendingPrintJob pending)
     {
         if (!pending.Held) return;
@@ -279,6 +306,33 @@ public sealed class PrintJobProcessor
         return started
             ? (PrintEnforcementResults.TooLate, "deleted, but the job had already started printing -- some output may have reached the printer", true)
             : (PrintEnforcementResults.Succeeded, pending.HoldResult == PrintHoldResults.Deleted ? "paused on arrival, then deleted" : "deleted", false);
+    }
+
+    private (string Result, string? Detail, bool PossibleLeakage) EnforceThroughEngine(PendingPrintJob pending, PolicyDecision<PrintDecision> verdict)
+    {
+        var p = verdict.Provenance;
+        var result = _enforcement.Execute(new EnforcementRequest
+        {
+            RequestId = Guid.NewGuid().ToString(),
+            Origin = EnforcementOrigins.LocalPolicy,
+            SourceModule = "print",
+            Action = EnforcementActions.Block,
+            TargetType = EnforcementTargetTypes.PrintJob,
+            TargetId = string.Create(CultureInfo.InvariantCulture, $"{pending.Printer.Name}|{pending.Job.JobId}"),
+            Policy = new EnforcementPolicyRef(verdict.DecisionId, p.PolicyId, p.PolicyVersion, p.PolicyVersion is null ? null : p.ContentHash, verdict.Detail?.Reason),
+            ReasonCode = verdict.Detail?.Reason,
+            RequestedAt = _now(),
+            LocalOperand = pending,
+        });
+        if (result.Data.TryGetValue(PrintJobAdapter.ResultKey, out var code))
+        {
+            result.Data.TryGetValue(PrintJobAdapter.DetailKey, out var detail);
+            return (code, detail, result.Data.TryGetValue(PrintJobAdapter.LeakageKey, out var leak) && leak == "true");
+        }
+        // The engine did not run the adapter (rejected / unsupported / timed
+        // out): never a silent block -- release the held job and say so.
+        Release(pending);
+        return (PrintEnforcementResults.Failed, "enforcement engine: " + result.ResultCode + " -- " + result.Explanation, true);
     }
 
     private int RecentSensitive(string user)

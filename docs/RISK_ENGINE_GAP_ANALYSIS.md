@@ -13,9 +13,9 @@ beyond that.
 | Device risk | On-request calculation and API | Criticality, ownership confidence, incidents, history |
 | Session risk | On-request API for events linked to a session | Lock/idle/after-hours signals, sources without a session id, history |
 | SOC ranking | Top users, devices and events with source and period filters | Sessions ranking, escalation filters, risk increase/decrease |
-| Escalation (migration 0064) | High/critical users and devices open one escalation each; raise, lower, recover, acknowledge, resolve, audit events; admin-only API | A screen for it, notifications, automatic evaluation schedule, session escalation, hysteresis against flapping |
+| Escalation (migration 0066) | High/critical users and devices open one escalation each; raise, lower, recover, acknowledge, resolve, audit events; admin-only API | A screen for it, notifications, automatic evaluation schedule, session escalation, hysteresis against flapping |
 | Central event engine | Not found in the repository | Adapter once it exists |
 
 Known limits: default weights and thresholds are uncalibrated; scores are
 calculated on request and not stored; ranking reads at most 5000 recent
-events; events scored before migrations 0060 and 0063 lack user or session.
+events; events scored before migrations 0063 and 0065 lack user or session.

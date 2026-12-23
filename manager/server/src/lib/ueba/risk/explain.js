@@ -8,6 +8,7 @@ const { getDeviceRisk } = require('./deviceService');
 const { getSessionRisk } = require('./sessionService');
 const { getActiveSettings } = require('./riskSettings');
 const { listHistory } = require('./history');
+const { riskNarrative, eventNarrative } = require('./narrative');
 
 const EVENT_COLUMNS = 'source,source_event_id,endpoint_id,user_id,occurred_at,status,score,level,formula_version,config_hash,factors,missing';
 const json = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
@@ -57,11 +58,13 @@ async function explainRisk(client, kind, id, sessionKey, now = new Date()) {
   const events = await contributors(client, kind, result, config, now);
   const weights = active.resolved.event.sourceWeights;
   const entity = kind === 'users' ? result.user_id : kind === 'sessions' ? `${id}/${sessionKey}` : id;
-  return { kind, current: result, previous_score: previous,
+  const out = { kind, current: result, previous_score: previous,
     change: previous === null || result.score === null ? null : result.score - previous,
     behaviour, events, source_weights: Object.fromEntries(events.map((e) => [e.source, weights[e.source]])),
+    enforcement: active.resolved.enforcement || null,
     incidents: [], incidents_included: false,
     history: await listHistory(client, kind.slice(0, -1), entity) };
+  return { ...out, narrative: riskNarrative(out) };
 }
 
 async function getEventRisk(client, source, eventId) {
@@ -70,6 +73,8 @@ async function getEventRisk(client, source, eventId) {
   const { data, error } = await client.from('event_risk_scores').select(EVENT_COLUMNS)
     .eq('source', source).eq('source_event_id', eventId).order('formula_version', { ascending: false }).limit(20);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
-  return data.length ? { source, event_id: eventId, records: data.map(shape) } : null;
+  if (!data.length) return null;
+  const records = data.map(shape);
+  return { source, event_id: eventId, records, narrative: eventNarrative(source, records) };
 }
 module.exports = { explainRisk, getEventRisk };

@@ -1,4 +1,5 @@
 const { supabase } = require('./supabaseClient');
+const { collectComplianceEvidence, buildComplianceReport } = require('./complianceReport');
 
 // ---------------------------------------------------------------------
 // STANDALONE NOTICE (read this before touching the file/usb/printing
@@ -66,7 +67,7 @@ const { supabase } = require('./supabaseClient');
 // and are blocked/attempted only, so they match the first branch.
 const PRINT_VIOLATION_FILTER = 'outcome.in.(blocked,attempted),verdict.in.(sensitive,suspicious)';
 
-const REPORT_TYPES = ['summary', 'top-users', 'top-violation-types', 'usb', 'file-copy', 'printing', 'browser-upload'];
+const REPORT_TYPES = ['summary', 'top-users', 'top-violation-types', 'usb', 'file-copy', 'printing', 'browser-upload', 'compliance'];
 
 const DEFAULT_RANGE_DAYS = 7;
 
@@ -491,6 +492,10 @@ const REPORT_HANDLERS = {
   'file-copy': { label: 'File Copy', run: getFileCopyReport },
   printing: { label: 'Printing', run: getPrintingReport },
   'browser-upload': { label: 'Browser Upload', run: getBrowserUploadReport },
+  compliance: {
+    label: 'Compliance (GDPR Art. 88 / PCI-DSS 12.10)',
+    run: async (range) => buildComplianceReport(await collectComplianceEvidence(supabase, range)),
+  },
 };
 
 // Shared entry point for both the JSON route and the export route, so

@@ -36,6 +36,14 @@ public record UsbDeviceEventItem(
     [JsonPropertyName("attributed_user_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttributedUserName { get; init; }
     [JsonPropertyName("attributed_user_sid"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? AttributedUserSid { get; init; }
     [JsonPropertyName("attributed_session_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AttributedSessionId { get; init; }
+
+    // Decision provenance (manager migration 0060; docs/CENTRAL_POLICY_EVALUATOR.md):
+    // the version and content hash of the policy the decision was made under
+    // and the evaluator's decision id. Only sent when the manager supplied a
+    // policy version (so never to a manager that would reject the fields).
+    [JsonPropertyName("policy_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PolicyVersion { get; init; }
+    [JsonPropertyName("policy_content_hash"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyContentHash { get; init; }
+    [JsonPropertyName("policy_decision_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyDecisionId { get; init; }
 }
 
 public record UsbDeviceMeta(

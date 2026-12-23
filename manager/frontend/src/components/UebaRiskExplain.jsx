@@ -21,6 +21,22 @@ function Events({ rows }) {
   );
 }
 
+// Plain-language reading of the score (server: lib/ueba/risk/narrative.js),
+// shown above the raw evidence it is derived from.
+function Narrative({ narrative }) {
+  if (!narrative) return null;
+  return (
+    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+      <p className="text-sm font-medium text-slate-900">{narrative.headline}</p>
+      {narrative.points.length > 0 && (
+        <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-slate-700">
+          {narrative.points.map((p) => <li key={p}>{p}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 // Why the selected user, device, session or event has its score.
 export default function UebaRiskExplain({ target, onClose }) {
   const { kind, id, source } = target;
@@ -42,6 +58,7 @@ export default function UebaRiskExplain({ target, onClose }) {
       </div>
       {state.loading && <p className="text-sm text-slate-500">Loading…</p>}
       {state.error && <p className="text-sm text-red-600">Failed to load: {state.error}</p>}
+      {d && <Narrative narrative={d.narrative} />}
       {d && kind === 'events' && <Events rows={d.records} />}
       {d && kind !== 'events' && (
         <>
@@ -60,7 +77,7 @@ export default function UebaRiskExplain({ target, onClose }) {
             Current source weights: {Object.entries(d.source_weights).map(([s, w]) => `${s.replace('_', ' ')} ${w}`).join(', ') || '-'}. Related incidents are not included yet.
           </p>
           <p className="text-xs text-slate-500">
-            {!d.history.available ? 'Score history is not available (migration 0066 not applied).'
+            {!d.history.available ? 'Score history is not available (migration 0069 not applied).'
               : d.history.items.length ? `History: ${d.history.items.map((h) => `${h.score} (${new Date(h.recorded_at).toLocaleDateString()})`).join(', ')}`
                 : 'No stored history yet. It is recorded when escalations are evaluated.'}
           </p>

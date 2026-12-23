@@ -9,7 +9,7 @@ async function pruneRiskScores(client, days, now = new Date()) {
   const cutoff = new Date(now.getTime() - days * 86400000).toISOString();
   const { error, count } = await client.from('event_risk_scores').delete({ count: 'exact' }).lt('occurred_at', cutoff);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
-  // history is pruned with the same age; a missing table (0066 not applied) is not an error
+  // history is pruned with the same age; a missing table (0069 not applied) is not an error
   const history = await client.from('risk_score_history').delete().lt('recorded_at', cutoff);
   if (history.error) console.error('[risk-retention] history not pruned:', history.error.message);
   return { deleted: count ?? 0, cutoff };

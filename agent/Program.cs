@@ -2,7 +2,10 @@ using EndpointDlp.Agent;
 using EndpointDlp.Agent.Logging;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Security;
+using EndpointDlp.Agent.Services.Enforcement;
+using EndpointDlp.Agent.Services.Policy;
 using EndpointDlp.Agent.Services;
+using EndpointDlp.Agent.Services.EmailDlp;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
 // Internal-only re-invocation of this same executable, launched by
@@ -25,6 +28,13 @@ if (InteractiveSessionLauncher.IsHelperInvocation(args))
 if (InteractiveSessionLauncher.IsSessionHelperInvocation(args))
 {
     return SessionHelperHost.Run(args[1]);
+}
+
+// The process that holds the webcam, started by the session helper above
+// (monitor_webcam). Metadata to its parent over stdout; never the agent.
+if (WebcamWorkerHost.IsInvocation(args))
+{
+    return WebcamWorkerHost.Run();
 }
 
 // Browser upload security, Phase 2: Chrome / Edge launch this executable as
@@ -127,6 +137,39 @@ builder.Services.AddSingleton<IUsbEnforcer, WindowsUsbStorageEnforcer>();
 builder.Services.AddSingleton<IFileCopyEnforcer, WindowsFileCopyEnforcer>();
 builder.Services.AddSingleton<AgentHealthCollector>();
 builder.Services.AddHostedService<RemoteCommandWorker>();
+// Central Enforcement Engine (docs/CENTRAL_ENFORCEMENT_ENGINE.md): one
+// dispatcher for every enforcement action, its adapters, and the structured
+// result log (queued locally, uploaded to /api/agents/enforcement-results).
+// Module adapters (USB, Bluetooth, print) are registered by their modules.
+builder.Services.AddSingleton(sp => new EnforcementResultQueue(logger: sp.GetRequiredService<ILogger<EnforcementResultQueue>>()));
+builder.Services.AddSingleton(sp =>
+{
+    var q = new FileQuarantineService(logger: sp.GetRequiredService<ILogger<FileQuarantineService>>());
+    try
+    {
+        q.RecoverInterrupted();
+    }
+    catch (Exception ex)
+    {
+        sp.GetRequiredService<ILogger<FileQuarantineService>>().LogError(ex, "[QUARANTINE] Recovery of interrupted operations failed.");
+    }
+    return q;
+});
+builder.Services.AddSingleton(sp => new ProcessEnforcementService(logger: sp.GetRequiredService<ILogger<ProcessEnforcementService>>()));
+builder.Services.AddSingleton(sp => new UserNotificationService(
+    new HelperNotificationTargets(() => sp.GetRequiredService<SessionHelperSupervisor>(), sp.GetRequiredService<IWindowsUserSessions>()),
+    logger: sp.GetRequiredService<ILogger<UserNotificationService>>()));
+builder.Services.AddSingleton<IEnforcementEngine>(sp =>
+{
+    var engine = new EnforcementEngine(sp.GetRequiredService<ILogger<EnforcementEngine>>());
+    engine.AddSink(sp.GetRequiredService<EnforcementResultQueue>());
+    engine.Register(new AllowAdapter());
+    engine.Register(new FileQuarantineAdapter(sp.GetRequiredService<FileQuarantineService>()));
+    engine.Register(new ProcessEnforcementAdapter(sp.GetRequiredService<ProcessEnforcementService>()));
+    engine.Register(new UserNotificationAdapter(sp.GetRequiredService<UserNotificationService>()));
+    return engine;
+});
+builder.Services.AddHostedService<EnforcementResultUploader>();
 // Print security (monitor_printing / block_sensitive_printing / legacy
 // block_printing): spooler access, per-job decisions, the job monitor and
 // the always-on event uploader.
@@ -134,7 +177,8 @@ builder.Services.AddSingleton<PrintEventQueue>();
 builder.Services.AddSingleton<PrintPolicyState>();
 builder.Services.AddSingleton<IPrintSpooler, WindowsPrintSpooler>();
 builder.Services.AddSingleton(sp => new PrintJobProcessor(
-    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>()));
+    sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintEventQueue>(), sp.GetRequiredService<ILogger<PrintJobProcessor>>(),
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>(), enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddSingleton<IPrintMonitor>(sp => new PrintJobMonitor(
     sp.GetRequiredService<IPrintSpooler>(), sp.GetRequiredService<PrintJobProcessor>(), sp.GetRequiredService<PrintPolicyState>(),
     sp.GetRequiredService<ILogger<PrintJobMonitor>>()));
@@ -142,6 +186,9 @@ builder.Services.AddHostedService<PrintEventUploader>();
 // USB device security (monitor_usb_devices / block_usb_devices; legacy
 // block_usb_storage stays on IUsbEnforcer): device inventory, per-device
 // policy and enforcement, and the always-on event uploader.
+// Central policy evaluator (docs/CENTRAL_POLICY_EVALUATOR.md): stateless;
+// modules register their rule sets with it per call.
+builder.Services.AddSingleton<IPolicyEvaluationService>(PolicyEvaluationService.Shared);
 builder.Services.AddSingleton<UsbEventQueue>();
 builder.Services.AddSingleton<IUsbDeviceSource, WindowsUsbDeviceSource>();
 builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
@@ -149,7 +196,8 @@ builder.Services.AddSingleton<IUsbDeviceMonitor>(sp => new UsbDeviceMonitor(
     // Console-user attribution is added only while monitor_user_activity is on.
     new AttributingUsbEventSink(sp.GetRequiredService<UsbEventQueue>(), sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<IWindowsUserSessions>()),
     new UsbDisabledDeviceStore(),
-    () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>()));
+    () => sp.GetRequiredService<IUsbEnforcer>().IsCurrentlyBlocked(), sp.GetRequiredService<ILogger<UsbDeviceMonitor>>(),
+    evaluator: sp.GetRequiredService<IPolicyEvaluationService>(), enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddHostedService<UsbEventUploader>();
 // Bluetooth device security (monitor_bluetooth_devices /
 // block_bluetooth_devices): paired-device inventory, policy, risk and
@@ -158,10 +206,13 @@ builder.Services.AddSingleton<BluetoothEventQueue>();
 builder.Services.AddSingleton<IBluetoothDeviceSource, WindowsBluetoothDeviceSource>();
 builder.Services.AddSingleton<IBluetoothDeviceMonitor>(sp => new BluetoothDeviceMonitor(
     sp.GetRequiredService<IBluetoothDeviceSource>(), sp.GetRequiredService<BluetoothEventQueue>(), new BluetoothStateStore(),
-    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>()));
+    sp.GetRequiredService<ILogger<BluetoothDeviceMonitor>>(), evaluator: sp.GetRequiredService<IPolicyEvaluationService>(),
+    enforcement: sp.GetRequiredService<IEnforcementEngine>()));
 builder.Services.AddHostedService<BluetoothEventUploader>();
 builder.Services.AddSingleton<PhishingDetectionState>();
+builder.Services.AddSingleton(sp => new BrowserSensingPolicyState(sp.GetRequiredService<PhishingDetectionState>(), AgentDesktop.Available));
 builder.Services.AddSingleton<ClipboardPolicyState>();
+builder.Services.AddSingleton<ClipboardLockdownState>();
 builder.Services.AddSingleton<ScreenTextPolicyState>();
 builder.Services.AddSingleton<PhishingBlocklistFeed>();
 builder.Services.AddSingleton<PhishTankFeed>();
@@ -173,6 +224,13 @@ builder.Services.AddSingleton(sp => new PhishingAnalyzer(sp.GetRequiredService<P
 // Email phishing: the same URL pipeline plus the CEAS-trained email model.
 builder.Services.AddSingleton(sp => new EmailPhishingAnalyzer(sp.GetRequiredService<PhishingAnalyzer>(), EmailMlModel.Shared));
 builder.Services.AddHostedService<EmailPhishingWorker>();
+// Outbound email DLP (email_dlp): pickup-folder filter, quarantine, sender notice.
+builder.Services.AddSingleton<EmailDlpPolicyState>();
+builder.Services.AddSingleton(_ => new RecipientTrustStore(RecipientTrustStore.DefaultPath));
+builder.Services.AddSingleton<EmailDlpEventQueue>();
+builder.Services.AddSingleton<EmailDlpWebmailChecker>();
+builder.Services.AddHostedService<EmailDlpWorker>();
+builder.Services.AddHostedService<EmailDlpEventUploader>();
 builder.Services.AddSingleton(sp => new PhishingUrlEventQueue(
     secureFileStore: sp.GetRequiredService<ISecureFileStore>(), logger: sp.GetRequiredService<ILogger<PhishingUrlEventQueue>>())
 {
@@ -184,7 +242,10 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<PolicyWorker>());
 // Also a singleton: RemoteCommandWorker reaches its on-demand scanner (force_scan).
 builder.Services.AddSingleton<FileActivityWatcher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<FileActivityWatcher>());
-builder.Services.AddHostedService<BrowserUploadDetector>();
+// Singletons as well: the session helpers report browser addresses and file
+// dialogs to these two (SessionHelperMessageRouter).
+builder.Services.AddSingleton<BrowserUploadDetector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<BrowserUploadDetector>());
 builder.Services.AddHostedService<BrowserExtensionBroker>();
 // Network monitoring, Phase 1 (monitor_network): connection tables + ETW,
 // metadata only, alerting only. Off unless the policy is enabled.
@@ -197,7 +258,8 @@ builder.Services.AddSingleton<INetworkThreatLookup>(sp => new PhishingFeedNetwor
 // LocalSystem). No packet capture.
 builder.Services.AddSingleton<ITcpFlowCounterSource, WindowsTcpEStats>();
 builder.Services.AddHostedService<NetworkMonitor>();
-builder.Services.AddHostedService<PhishingUrlDetector>();
+builder.Services.AddSingleton<PhishingUrlDetector>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PhishingUrlDetector>());
 builder.Services.AddHostedService<UpdateWorker>();
 builder.Services.AddSingleton<IInteractiveSessionSource, WindowsInteractiveSessionSource>();
 builder.Services.AddSingleton<ISessionHelperProcessLauncher, WindowsSessionHelperProcessLauncher>();
@@ -229,17 +291,29 @@ builder.Services.AddSingleton<IForegroundApplicationResolver>(sp => new Foregrou
 builder.Services.AddSingleton<UserActivityMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UserActivityMonitor>());
 builder.Services.AddHostedService<UserActivityEventUploader>();
+// Webcam security (monitor_webcam): log only. Capture and detection run in a
+// worker process in the user's session; here only its reports are judged.
+builder.Services.AddSingleton<WebcamPolicyState>();
+builder.Services.AddSingleton<WebcamSessionGate>();
+builder.Services.AddSingleton<WebcamEventQueue>();
+builder.Services.AddSingleton<IWebcamEventSink>(sp => sp.GetRequiredService<WebcamEventQueue>());
+builder.Services.AddSingleton<WebcamDetectionService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WebcamDetectionService>());
+builder.Services.AddHostedService<WebcamEventUploader>();
 builder.Services.AddSingleton<ISessionHelperMessageHandler>(sp => new SessionHelperMessageRouter(
     sp.GetRequiredService<ClipboardScanHandler>(), sp.GetRequiredService<ScreenshotDetectionService>(),
-    sp.GetRequiredService<UserActivityMonitor>()));
+    sp.GetRequiredService<UserActivityMonitor>(), sp.GetRequiredService<PhishingUrlDetector>(), sp.GetRequiredService<BrowserUploadDetector>(),
+    sp.GetRequiredService<WebcamDetectionService>()));
 builder.Services.AddSingleton<IHelperInstanceFactory, PipeHelperInstanceFactory>();
-builder.Services.AddHostedService(sp => new SessionHelperSupervisor(
+builder.Services.AddSingleton(sp => new SessionHelperSupervisor(
     sp.GetRequiredService<ClipboardPolicyState>(), sp.GetRequiredService<ScreenTextPolicyState>(),
     sp.GetRequiredService<IInteractiveSessionSource>(), sp.GetRequiredService<IHelperInstanceFactory>(),
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<AgentOptions>>(), sp.GetRequiredService<ILogger<SessionHelperSupervisor>>(),
     sp.GetRequiredService<SessionLogoffNotifications>(), sp.GetRequiredService<ScreenshotPolicyState>(),
     sp.GetRequiredService<ScreenshotDetectionService>().OnHelperFailed,
-    sp.GetRequiredService<UserActivityPolicyState>()));
+    sp.GetRequiredService<UserActivityPolicyState>(), sp.GetRequiredService<BrowserSensingPolicyState>(),
+    sp.GetRequiredService<WebcamSessionGate>(), sp.GetRequiredService<ClipboardLockdownState>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionHelperSupervisor>());
 
 var logFilePath = Path.Combine(
     Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

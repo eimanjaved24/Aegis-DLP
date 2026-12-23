@@ -27,6 +27,7 @@ const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
 const settingsLib = require('../lib/ueba/risk/riskSettings');
 const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
 const esc = require('../lib/ueba/risk/escalationService');
+const { listAutoEnforcements } = require('../lib/ueba/risk/autoEnforcement');
 const { getRanking } = require('../lib/ueba/risk/rankingService');
 const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
@@ -114,6 +115,10 @@ for (const action of ['acknowledge', 'resolve']) {
     return esc.actOnEscalation(supabase, req.params.id, action, req.user.id, note);
   }));
 }
+
+// Automatic enforcement actions (lock workstation / clipboard lockdown at the threshold).
+router.get('/ueba/risk/auto-enforcements', ...guard, handle('auto-enforcements', (req) =>
+  listAutoEnforcements(supabase, { limit: req.query.limit })));
 
 router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
   const active = await settingsLib.getActiveSettings(supabase, Infinity);

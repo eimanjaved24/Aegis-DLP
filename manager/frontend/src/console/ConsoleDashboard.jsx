@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BellRing, Ban, Monitor, ShieldAlert } from 'lucide-react';
+import { Activity, BellRing, Ban, Check, CircleAlert, Clock, Monitor, PieChart, Search, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { ACTION_LABELS, SOURCE_LABELS, STATUS_LABELS } from '../components/incidentLabels';
 import { Bars, CountUp, LineChart, RadialRings } from './charts';
@@ -10,9 +10,12 @@ import { useConsoleData } from './useConsoleData';
 const RING_COLORS = ['var(--a1)', 'var(--a2)', 'var(--a3)', 'var(--a4)'];
 const when = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-function Kpi({ icon: Icon, color, label, value, sub, i }) {
+// Small icon in front of each incident status badge.
+const STATUS_ICONS = { open: CircleAlert, investigating: Search, resolved: Check };
+
+function Kpi({ icon: Icon, color, label, value, sub, i, cls = '' }) {
   return (
-    <div className="ac-card ac-k" style={{ '--c': color, animationDelay: `${i * 70}ms` }}>
+    <div className={`ac-card ac-k ${cls}`.trim()} style={{ '--c': color, animationDelay: `${i * 70}ms` }}>
       <Icon aria-hidden="true" />
       <div>
         <p>{label}</p>
@@ -22,10 +25,10 @@ function Kpi({ icon: Icon, color, label, value, sub, i }) {
   );
 }
 
-function Card({ cls, title, desc, children }) {
+function Card({ cls, title, desc, icon: Icon, children }) {
   return (
     <div className={`ac-card ${cls}`}>
-      <h2 className="ac-h2">{title}</h2>
+      <h2 className="ac-h2">{Icon && <Icon className="ac-hi" aria-hidden="true" />}{title}</h2>
       <p className="ac-d">{desc}</p>
       {children}
     </div>
@@ -51,7 +54,7 @@ export default function ConsoleDashboard({ t }) {
 
   return (
     <div className="ac-pg">
-      <h1 className="ac-h1">{t('Dashboard')}</h1>
+      <h1 className="ac-h1">{t('Dashboard')} <span className="ac-live"><i />{t('Live')}</span></h1>
       <p className="ac-sub">{t('Live overview of endpoints, incidents and alerts.')}</p>
       <RangePicker value={range} onChange={setRange} />
       {data?.expanded && <p className="ac-note">No incidents in the last 14 days, so this shows the {data.rangeLabel}.</p>}
@@ -60,7 +63,7 @@ export default function ConsoleDashboard({ t }) {
 
       <div className="ac-grid">
         <Kpi i={0} icon={Monitor} color="var(--ok)" label="Endpoints online" value={online} sub={`of ${endpoints.length}`} />
-        <Kpi i={1} icon={ShieldAlert} color="var(--crit)" label="Open incidents" value={data?.open} sub={data ? `${data.investigating} investigating` : ''} />
+        <Kpi i={1} cls="crit" icon={ShieldAlert} color="var(--crit)" label="Open incidents" value={data?.open} sub={data ? `${data.investigating} investigating` : ''} />
         <Kpi i={2} icon={Ban} color="var(--a1)" label={data ? `Blocked, ${data.rangeLabel}` : 'Blocked'} value={data?.blockedTotal} sub={data ? `of ${data.total} incidents` : ''} />
         <Kpi i={3} icon={BellRing} color="var(--warn)" label="Unacknowledged alerts" value={data?.unacknowledged} sub="last 30 days" />
       </div>
@@ -69,7 +72,7 @@ export default function ConsoleDashboard({ t }) {
       {data && (
         <>
           <div className="ac-grid">
-            <Card cls="ac-c8" title={`Incidents, ${data.rangeLabel}`} desc={`All incidents vs those blocked${data.unit === 'week' ? ' (per week)' : ''}`}>
+            <Card cls="ac-c8" icon={Activity} title={`Incidents, ${data.rangeLabel}`} desc={`All incidents vs those blocked${data.unit === 'week' ? ' (per week)' : ''}`}>
               {data.total === 0 ? (
                 <Empty>No incidents in the {data.rangeLabel}.</Empty>
               ) : (
@@ -85,20 +88,20 @@ export default function ConsoleDashboard({ t }) {
                 </>
               )}
             </Card>
-            <Card cls="ac-c4" title="Incidents by source" desc={`Share of the ${data.rangeLabel}`}>
+            <Card cls="ac-c4" icon={PieChart} title="Incidents by source" desc={`Share of the ${data.rangeLabel}`}>
               {ringItems.length === 0 ? <Empty>No incidents yet.</Empty> : <RadialRings on={on} items={ringItems} />}
             </Card>
           </div>
 
           <div className="ac-grid">
-            <Card cls="ac-c4" title="Alerts by severity" desc="Last 30 days">
+            <Card cls="ac-c4" icon={TriangleAlert} title="Alerts by severity" desc="Last 30 days">
               <Bars on={on} items={[
                 { label: 'Critical', value: data.severity.critical, color: 'var(--crit)' },
                 { label: 'Warning', value: data.severity.warning, color: 'var(--warn)' },
                 { label: 'Info', value: data.severity.info, color: 'var(--med)' },
               ]} />
             </Card>
-            <Card cls="ac-c8" title="Recent incidents" desc="Newest first">
+            <Card cls="ac-c8" icon={Clock} title="Recent incidents" desc="Newest first">
               {data.recent.length === 0 ? (
                 <Empty>No incidents recorded.</Empty>
               ) : (
@@ -108,7 +111,12 @@ export default function ConsoleDashboard({ t }) {
                     <tbody>
                       {data.recent.map((r, i) => (
                         <tr key={r.id} style={{ animationDelay: `${250 + i * 70}ms` }}>
-                          <td><span className={`ac-st ${r.status}`}>{STATUS_LABELS[r.status] || r.status}</span></td>
+                          <td>
+                            <span className={`ac-st ${r.status}`}>
+                              {(() => { const SI = STATUS_ICONS[r.status]; return SI ? <SI aria-hidden="true" /> : null; })()}
+                              {STATUS_LABELS[r.status] || r.status}
+                            </span>
+                          </td>
                           <td style={{ color: 'var(--a1)' }}>{SOURCE_LABELS[r.source] || r.source}</td>
                           <td>{r.summary}</td>
                           <td style={{ color: 'var(--mute)' }}>{r.endpoints?.hostname || '—'}</td>

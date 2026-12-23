@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { fetchUebaRiskMetrics, fetchUebaRiskSettings, previewUebaRiskSettings, saveUebaRiskSettings } from '../lib/api';
+import { fetchUebaAutoEnforcements, fetchUebaRiskMetrics, fetchUebaRiskSettings, previewUebaRiskSettings, saveUebaRiskSettings } from '../lib/api';
 
 const GROUPS = [['user', 'User risk'], ['device', 'Device risk'], ['session', 'Session risk']];
 const LEVELS = ['medium', 'high', 'critical'];
@@ -13,6 +13,23 @@ const AGGREGATION = [['windowDays', 'Window (days)'], ['halfLifeDays', 'Decay ha
   ['repeatStep', 'Repeat increase'], ['repeatMax', 'Repeat cap'], ['sourceBoost', 'Other sources share'], ['partBoost', 'Other parts share']];
 const EVENT_GROUPS = [['severityPoints', 'Severity points'], ['sensitivity', 'Sensitivity multipliers'], ['confidence', 'Confidence multipliers'],
   ['bonus', 'Bonuses'], ['levels', 'Event thresholds']];
+
+// Automatic enforcement (FYP Module 8): lock the workstation and disable the
+// clipboard when a score reaches the threshold. Off by default.
+const ENFORCE_SWITCHES = [['enforcement.enabled', 'Enabled'], ['enforcement.lockWorkstation', 'Lock the workstation'],
+  ['enforcement.disableClipboard', 'Disable clipboard paste'], ['enforcement.includeUsers', 'Also act on user scores (on their latest endpoint)']];
+const ENFORCE_NUMBERS = [['enforcement.threshold', 'Score threshold'], ['enforcement.clipboardMinutes', 'Clipboard lockdown (minutes)'],
+  ['enforcement.cooldownMinutes', 'Cooldown per user or device (minutes)'], ['enforcement.commandExpiryMinutes', 'Command expiry (minutes)']];
+
+function Switch({ label, path, edits, current, disabled, onChange }) {
+  const value = edits[path] ?? current;
+  return (
+    <label className="flex items-center gap-2 text-sm text-slate-700">
+      <input type="checkbox" aria-label={label} checked={!!value} disabled={disabled} onChange={(e) => onChange(path, e.target.checked)} />
+      {label}
+    </label>
+  );
+}
 
 function Field({ label, path, edits, current, fallback, onChange }) {
   return (
@@ -34,17 +51,24 @@ export default function UebaRiskSettings() {
   const [message, setMessage] = useState(null);
   const [preview, setPreview] = useState(null);
   const [metrics, setMetrics] = useState(null);
+  const [autoActions, setAutoActions] = useState(null);
 
   const load = () => fetchUebaRiskSettings().then((data) => setState({ data })).catch((e) => setState({ error: e.message }));
-  useEffect(() => { load(); fetchUebaRiskMetrics().then(setMetrics).catch(() => {}); }, []);
+  useEffect(() => {
+    load();
+    fetchUebaRiskMetrics().then(setMetrics).catch(() => {});
+    fetchUebaAutoEnforcements().then((r) => setAutoActions(r.items)).catch(() => setAutoActions([]));
+  }, []);
 
   if (state.loading) return <p className="text-sm text-slate-500">Loading…</p>;
   if (state.error) return <p className="text-sm text-red-600">Failed to load risk settings: {state.error}</p>;
   const { data } = state;
   const eff = data.effective;
-  const changed = Object.keys(edits).filter((p) => edits[p] !== '' && Number(edits[p]) !== Number(getIn(eff, p)));
+  const isBool = (p) => typeof edits[p] === 'boolean';
+  const changed = Object.keys(edits).filter((p) => (isBool(p) ? edits[p] !== getIn(eff, p)
+    : edits[p] !== '' && Number(edits[p]) !== Number(getIn(eff, p))));
   const field = (label, path) => <Field key={path} label={label} path={path} edits={edits} current={getIn(eff, path)} fallback={getIn(data.defaults, path)} onChange={onChange} />;
-  const proposed = () => changed.reduce((next, path) => setIn(next, path.split('.'), Number(edits[path])), data.settings || {});
+  const proposed = () => changed.reduce((next, path) => setIn(next, path.split('.'), isBool(path) ? edits[path] : Number(edits[path])), data.settings || {});
 
   const onChange = (path, v) => { setEdits((e) => ({ ...e, [path]: v })); setMessage(null); setPreview(null); };
   const runPreview = async () => {
@@ -94,6 +118,39 @@ export default function UebaRiskSettings() {
           </section>
         ))}
       </div>
+      <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+        <h3 className="text-sm font-semibold text-slate-900">Automatic enforcement</h3>
+        <p className="text-xs text-slate-500">
+          When a user or device score reaches the threshold, the manager sends the selected actions to the endpoint during the
+          escalation evaluation (scheduled job or Evaluate now). Each user or device is acted on at most once per cooldown, and
+          commands expire if the endpoint is offline. Every action is recorded below.
+        </p>
+        <div className="grid gap-x-6 gap-y-1 md:grid-cols-2">
+          {ENFORCE_SWITCHES.map(([path, label]) => (
+            <Switch key={path} label={label} path={path} edits={edits} current={getIn(eff, path)} disabled={!canEdit} onChange={onChange} />
+          ))}
+          {ENFORCE_NUMBERS.map(([path, label]) => field(label, path))}
+        </div>
+        <h4 className="pt-2 text-xs font-semibold uppercase text-slate-500">Recent automatic actions</h4>
+        {!autoActions ? <p className="text-sm text-slate-500">Loading…</p> : !autoActions.length ? (
+          <p className="text-sm text-slate-500">None yet.</p>
+        ) : (
+          <table className="w-full text-left text-sm">
+            <thead><tr className="text-xs text-slate-500"><th>When</th><th>Entity</th><th>Endpoint</th><th>Score</th><th>Actions</th></tr></thead>
+            <tbody>
+              {autoActions.map((a) => (
+                <tr key={a.id} className="border-t border-slate-100">
+                  <td className="py-1">{new Date(a.created_at).toLocaleString()}</td>
+                  <td>{a.entity_kind} {a.entity_kind === 'user' ? a.entity_id : ''}</td>
+                  <td className="font-mono text-xs">{a.endpoint_id.slice(0, 8)}</td>
+                  <td>{a.score} ≥ {a.threshold}</td>
+                  <td>{a.actions.map((x) => x.replace('_', ' ')).join(', ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
       {canEdit ? (
         <div className="flex flex-wrap items-center gap-2">
           <input aria-label="Reason for change" placeholder="Reason for change" value={note} onChange={(e) => setNote(e.target.value)}

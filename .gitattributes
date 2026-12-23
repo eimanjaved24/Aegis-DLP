@@ -1,0 +1,8 @@
+# The agent checks these files against a SHA-256 pinned in its build, and refuses
+# to load a model that does not match. They must be checked out byte for byte:
+# with core.autocrlf=true (the Git for Windows default) Git would otherwise add
+# CRLF line endings, change the hash and turn ML phishing detection off.
+agent/PhishingModel/*.json -text
+
+# Written with LF by the agent tests (and compared with the manager's tests).
+manager/server/test/fixtures/*.json text eol=lf

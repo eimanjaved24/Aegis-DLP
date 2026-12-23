@@ -20,7 +20,7 @@ public sealed class InactiveHelperSensors : IHelperSensors
 {
     public HelperStatus Apply(HelperPolicy policy) =>
         new(ClipboardWatching: false, PasteHookInstalled: false, ScreenCaptureActive: false,
-            Reason: policy.WatchClipboard || policy.CaptureScreenText ? "Sensors are not available in this build." : null);
+            Reason: policy.WatchClipboard || policy.CaptureScreenText || policy.Browser is not null ? "Sensors are not available in this build." : null);
 
     public void OnVerdict(ClipboardVerdict verdict) { }
 
@@ -66,13 +66,34 @@ public sealed class SessionHelperClient : ISessionHelperChannel
         }
     }
 
+    private static async Task ReportNotificationAsync(ISessionHelperChannel client, IUserNotificationPresenter presenter, UserNotification n, CancellationToken ct)
+    {
+        UserNotificationResult result;
+        try
+        {
+            result = await presenter.ShowAsync(n, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            result = new UserNotificationResult(n.NotificationId, false, UserNotificationFailures.DisplayFailed);
+        }
+        try
+        {
+            await client.SendAsync(result, ct);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
     public static async Task<int> RunAsync(
         string pipeName,
         int expectedServerSessionId,
         Func<ISessionHelperChannel, IHelperSensors> createSensors,
         CancellationToken ct,
         TimeSpan? connectTimeout = null,
-        Task? sessionEnding = null)
+        Task? sessionEnding = null,
+        IUserNotificationPresenter? presenter = null)
     {
         if (!SessionHelperPipe.IsValidPipeName(pipeName))
         {
@@ -138,6 +159,12 @@ public sealed class SessionHelperClient : ISessionHelperChannel
                     case ScreenshotClipboardAction action:
                         sensors.OnScreenshotClipboardAction(action);
                         break;
+                    case UserNotification notification:
+                        // Shown off the read loop (a dialog stays open until
+                        // the user closes it); the report is sent once the
+                        // dialog is confirmed on screen or known to have failed.
+                        _ = ReportNotificationAsync(client, presenter ?? UserNotificationPresenters.Default, notification, ct);
+                        break;
                 }
             }
             return SessionHelperExitCodes.Normal;
@@ -185,7 +212,9 @@ public static class SessionHelperHost
             : channel => new CompositeHelperSensors(
                 new ClipboardHelperSensors(channel, window),
                 new ScreenshotHelperSensors(channel, window),
-                new UserActivityHelperSensors(channel));
+                new UserActivityHelperSensors(channel),
+                new BrowserHelperSensors(channel),
+                new WebcamHelperSensors(channel));
         return SessionHelperClient
             .RunAsync(pipeName, expectedServerSessionId: 0, createSensors, CancellationToken.None,
                 sessionEnding: window?.SessionEnding)

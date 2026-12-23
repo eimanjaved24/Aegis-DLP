@@ -54,7 +54,7 @@ function Status({ state }) {
   return null;
 }
 
-const SOURCES = ['', 'pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing', 'screenshot', 'bluetooth', 'network', 'application', 'session'];
+const SOURCES = ['', 'pii', 'file', 'clipboard', 'print', 'usb', 'browser_upload', 'phishing', 'screenshot', 'bluetooth', 'network', 'application', 'session', 'webcam'];
 
 // Highest-risk users, devices and events. User scores include behaviour unless a source is filtered.
 function Ranking({ onUser, onDevice, onExplain, endpoints }) {

@@ -40,8 +40,8 @@ what it cannot trust; it is tested but nothing feeds it yet. Missing fields lowe
 supported by `computeCompositeRisk` but nothing feeds it yet.
 
 ## Deployment sequence
-1. Apply migrations in order: `0059` event scores, `0060` attribution,
-   `0062` settings, `0063` session link (`0052` to `0055` must already be applied).
+1. Apply migrations in order: `0062` event scores, `0063` attribution,
+   `0064` settings, `0065` session link, `0066` escalations (`0052` to `0055` must already be applied).
 2. Deploy the server, then the frontend.
 3. Only events received after each migration carry its new fields.
 

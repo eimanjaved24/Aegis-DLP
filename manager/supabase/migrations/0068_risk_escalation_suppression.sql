@@ -1,6 +1,7 @@
 -- Stops a manually resolved escalation from reopening on the next evaluation: the same
 -- entity at the same or a lower level stays quiet for 24 hours (a higher level reopens).
--- Replaces risk_escalation_apply from 0064 (the new signature has one extra defaulted argument).
+-- Replaces risk_escalation_apply from 0066 (the new signature has one extra defaulted argument).
+-- Numbered 0068: written as 0065 on feature/ueba-event-risk, but it needs 0066 first.
 drop function if exists public.risk_escalation_apply(text, text, text, integer, text, jsonb, timestamptz);
 create or replace function public.risk_escalation_apply(p_kind text, p_entity text, p_level text, p_score integer,
   p_config_hash text, p_reason jsonb, p_now timestamptz, p_suppress_seconds integer default 86400) returns text

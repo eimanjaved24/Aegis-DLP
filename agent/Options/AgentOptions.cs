@@ -125,12 +125,30 @@ public class AgentOptions
     public int EmailDropPollIntervalSeconds { get; set; } = 30;
     public bool EmailDropDeleteAfterScan { get; set; } = true;
 
+    // Outbound email DLP (EmailDlpWorker, email_dlp policy): the pickup
+    // folder a relay writes outgoing .eml messages to, the folder it delivers
+    // from, and where held messages go (empty = %ProgramData%\EndpointDLP\
+    // email-outbox / email-release / email-quarantine). EmailDlpNoticeFrom is
+    // the sender of the notice a held message's author receives (empty =
+    // postmaster@ the author's domain).
+    public string EmailDlpOutboundFolder { get; set; } = "";
+    public string EmailDlpReleaseFolder { get; set; } = "";
+    public string EmailDlpQuarantineFolder { get; set; } = "";
+    public string EmailDlpNoticeFrom { get; set; } = "";
+    public int EmailDlpPollIntervalSeconds { get; set; } = 5;
+
     // --- Clipboard / screen text (session helper) ------------------------
     //
     // How often SessionHelperSupervisor re-checks the active interactive
     // sessions and the clipboard/screen-text policies -- i.e. how quickly a
     // logon, logoff or policy change reaches the helpers.
     public int SessionHelperPollIntervalSeconds { get; set; } = 5;
+
+    // Run the per-session helper (all sensors off) even when no clipboard,
+    // screen-text, screenshot or user-activity policy needs it, so user
+    // warnings from the enforcement engine can be shown. Off by default:
+    // without a helper a warning is reported "unavailable", never "shown".
+    public bool KeepSessionHelperForNotifications { get; set; }
 
     // How often the helper OCRs the foreground window while
     // detect_screen_text is on. Clamped to 5s..24h. The replacement for
@@ -145,6 +163,10 @@ public class AgentOptions
     // How often queued screenshot security events are uploaded
     // (POST /api/agents/screenshot-events). Floor 5 s.
     public int ScreenshotEventFlushIntervalSeconds { get; set; } = 15;
+
+    // How often queued webcam security events are uploaded
+    // (POST /api/agents/webcam-events). Floor 5 s.
+    public int WebcamEventFlushIntervalSeconds { get; set; } = 15;
 
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has

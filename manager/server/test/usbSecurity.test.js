@@ -280,6 +280,32 @@ describe('migration 0039 in PostgreSQL', () => {
     `select i.summary, i.action_taken, a.severity from public.incidents i join public.alerts a on a.incident_id = i.id
      where i.endpoint_id = $1 and i.source = 'usb' order by i.created_at, i.summary`, [endpointId])).rows;
 
+  test('decision provenance (0060): stored when sent, optional, and validated', async () => {
+    const h = 'c'.repeat(64);
+    const decision = '6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+    const ok = await post([
+      usbEvent({ occurred_at: '2026-12-14T09:00:01.000Z', policy_version: 4, policy_content_hash: h, policy_decision_id: decision }),
+      allowedEvent({ occurred_at: '2026-12-14T09:00:02.000Z', device_key: 'dev-666666666666666666666666' }),
+    ]);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const rows = await events();
+    assert.deepEqual(rows.map((r) => [r.policy_version, r.policy_content_hash, r.policy_decision_id]), [[4, h, decision], [null, null, null]]);
+
+    for (const [bad, msg] of [
+      [{ policy_version: 0, policy_decision_id: decision }, /policy_version/],
+      [{ policy_content_hash: 'ABC', policy_decision_id: decision }, /policy_content_hash/],
+      [{ policy_decision_id: 'not-a-uuid' }, /policy_decision_id/],
+      [{ policy_version: 2, policy_content_hash: h }, /need the policy_decision_id/],
+    ]) {
+      const r = await post([usbEvent({ occurred_at: '2026-12-14T09:00:03.000Z', device_key: 'dev-777777777777777777777777', ...bad })]);
+      assert.equal(r.status, 400);
+      assert.match(r.body.error, msg);
+    }
+    assert.equal(await tryQuery(
+      "update public.usb_device_events set policy_decision_id = null where policy_version = 4",
+    ), false, 'the table refuses a version without its decision id');
+  });
+
   test('events are stored once; incidents only for blocks, failures, protected, uncovered, would-block and alerts', async () => {
     const t = (n) => `2026-10-11T09:00:0${n}.000Z`;
     const batch = [
@@ -313,6 +339,25 @@ describe('migration 0039 in PostgreSQL', () => {
     // Nothing raw anywhere.
     const all = JSON.stringify([await events(), inc]);
     assert.doesNotMatch(all, new RegExp(SERIAL));
+  });
+
+  test('block_usb_storage (0087): a connected drive with the driver off is a blocked incident; discovery and removal are not', async () => {
+    const legacy = (o) => usbEvent({
+      decision_reason: 'legacy_usbstor_driver', matched_rule: 'block_usb_storage', policy_source: 'block_usb_storage',
+      enforcement_status: 'legacy_driver_disabled', enforcement_detail: 'block_usb_storage: the USBSTOR driver is disabled',
+      enforcement_scope: 'driver_wide', mount_prevention: 'pre_enumeration_driver_block',
+      charging_status: 'storage_driver_disabled_device_powered_charging_not_guaranteed', ...o,
+    });
+    const before = (await incidents()).length;
+    const r = await post([
+      legacy({ occurred_at: '2026-10-12T09:00:01.000Z', device_key: 'dev-a00000000000000000000001' }),
+      legacy({ occurred_at: '2026-10-12T09:00:02.000Z', device_key: 'dev-a00000000000000000000002', event_type: 'discovered' }),
+      legacy({ occurred_at: '2026-10-12T09:00:03.000Z', device_key: 'dev-a00000000000000000000001', event_type: 'removed' }),
+    ]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const added = (await incidents()).slice(before);
+    assert.deepEqual(added.map((i) => [i.action_taken, i.severity]), [['blocked', 'warning']]);
+    assert.match(added[0].summary, /was blocked \(USB storage driver off\) \[legacy usbstor driver; block_usb_storage\]/);
   });
 
   test('the inventory keeps the latest state per device, including removal and out-of-order arrival', async () => {

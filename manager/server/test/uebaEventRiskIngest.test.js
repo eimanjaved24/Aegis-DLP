@@ -23,6 +23,13 @@ test('stored bluetooth rows are scored once and are immutable', async () => {
     assert.strictEqual(await recordBluetoothRisk(supabase, [row]), true);
     const { rows } = await db.query('select score, level from public.event_risk_scores');
     assert.deepStrictEqual(rows, [{ score: 61, level: 'high' }]);
+    // PostgREST stores a pre-stringified value as a jsonb string, so the store
+    // must hand over arrays.
+    const sent = [];
+    await recordBluetoothRisk({ from: () => ({ upsert: async (r) => { sent.push(...r); return { error: null }; } }) }, [row]);
+    assert.ok(Array.isArray(sent[0].factors) && Array.isArray(sent[0].missing));
+    const types = await db.query('select jsonb_typeof(factors) as f, jsonb_typeof(missing) as m from public.event_risk_scores');
+    assert.deepStrictEqual(types.rows, [{ f: 'array', m: 'array' }]);
     await assert.rejects(db.query('update public.event_risk_scores set score = 1'), /immutable/);
   } finally {
     restore();

@@ -37,6 +37,17 @@ function routeFileEventsToDb(supabase, db, getEndpointId, tables = ['file_events
   supabase.from = (table) => {
     if (table === 'endpoint_secrets') return chain({ data: { endpoint_id: getEndpointId() }, error: null });
     if (table === 'endpoints') return chain({ data: { id: getEndpointId(), group_id: null }, error: null });
+    // select('id').in('id', ids): which referenced policies exist.
+    if (table === 'policies') {
+      return {
+        select: () => ({
+          in: async (col, ids) => {
+            const { rows } = await db.query(`select ${col} from public.policies where ${col} = any($1::uuid[])`, [ids]);
+            return { data: rows, error: null };
+          },
+        }),
+      };
+    }
     if (tables.includes(table)) {
       return chain(null, async (rows, conflictClause = '') => {
         const cols = Object.keys(rows[0]);

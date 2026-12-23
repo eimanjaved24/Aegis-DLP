@@ -64,6 +64,7 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
     public bool SubscribeFails;
     public Action? Notify;
     public readonly HashSet<string> FailDisable = new(StringComparer.OrdinalIgnoreCase);
+    public readonly HashSet<string> NotDisableable = new(StringComparer.OrdinalIgnoreCase);
     public readonly HashSet<string> IgnoreRemove = new(StringComparer.OrdinalIgnoreCase);
     public readonly List<string> Disabled = new();
     public readonly List<string> Enabled = new();
@@ -104,6 +105,7 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         {
             Disabled.Add(instanceId);
             if (FailDisable.Contains(instanceId)) return new(false, "access denied: the agent service must run as LocalSystem / administrator");
+            if (NotDisableable.Contains(instanceId)) return new(false, BluetoothControlDetails.NotDisableable);
             SetDisabled(instanceId, true);
             return new(true, "disabled");
         }
@@ -124,7 +126,9 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         lock (_lock)
         {
             var d = Devices.FirstOrDefault(x => x.InstanceId == instanceId);
-            return d is null ? (false, false) : (true, d.IsDisabled);
+            if (d is not null) return (true, CompanionsOf(d).Count == 0 ? d.IsDisabled : PrimaryDisabled.Contains(instanceId));
+            if (Devices.Any(x => x.CompanionInstanceIds?.Contains(instanceId) == true)) return (true, CompanionDisabled.Contains(instanceId));
+            return (false, false);
         }
     }
 
@@ -138,10 +142,26 @@ internal sealed class FakeBluetoothDeviceSource : IBluetoothDeviceSource
         }
     }
 
+    // Dual-mode devices (CompanionInstanceIds set): each node has its own
+    // state, and the record's IsDisabled is true only when all are disabled,
+    // as WindowsBluetoothDeviceSource reports it.
+    public readonly HashSet<string> PrimaryDisabled = new(StringComparer.OrdinalIgnoreCase);
+    public readonly HashSet<string> CompanionDisabled = new(StringComparer.OrdinalIgnoreCase);
+    private static IReadOnlyList<string> CompanionsOf(BluetoothDeviceRecord d) => d.CompanionInstanceIds ?? Array.Empty<string>();
+
     private void SetDisabled(string id, bool disabled)
     {
-        var i = Devices.FindIndex(d => d.InstanceId == id);
-        if (i >= 0) Devices[i] = Devices[i] with { IsDisabled = disabled };
+        var i = Devices.FindIndex(d => d.InstanceId == id || d.CompanionInstanceIds?.Contains(id) == true);
+        if (i < 0) return;
+        var d = Devices[i];
+        if (CompanionsOf(d).Count == 0)
+        {
+            Devices[i] = d with { IsDisabled = disabled };
+            return;
+        }
+        var set = id == d.InstanceId ? PrimaryDisabled : CompanionDisabled;
+        if (disabled) set.Add(id); else set.Remove(id);
+        Devices[i] = d with { IsDisabled = PrimaryDisabled.Contains(d.InstanceId!) && CompanionsOf(d).All(CompanionDisabled.Contains) };
     }
 }
 

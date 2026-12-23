@@ -86,10 +86,17 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
         PhishingDetectionState phishing,
         PhishingAnalyzer phishingAnalyzer,
         ClipboardEventQueue queue,
-        ILogger<ClipboardScanHandler> logger)
+        ILogger<ClipboardScanHandler> logger,
+        Enforcement.IEnforcementEngine? enforcement = null)
         : this(clipboardPolicy, phishing, phishingAnalyzer, (EncryptedEventQueue<ClipboardEventItem>)queue, logger, null)
     {
+        EnforcementEngine = enforcement;
     }
+
+    // Central Enforcement Engine: the helper suppresses a blocked paste in the
+    // user's session; the service records the outcome it reported (a block
+    // the helper did not carry out is recorded as failed).
+    internal EndpointDlp.Agent.Services.Enforcement.IEnforcementEngine? EnforcementEngine { get; set; }
 
     // Tests: a host predicate as the only URL feed, the shipped model.
     internal ClipboardScanHandler(
@@ -319,6 +326,11 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             return Task.CompletedTask; // blocked pastes are always reported
         }
 
+        if (message.Intercepted || reason == "not_intercepted")
+        {
+            RecordPasteEnforcement(session, message, destination, clipboard.PolicyIdFor(true), reason, now);
+        }
+
         var provenance = new TextFindingProvenance(session.SessionId, session.UserName, clipboard.PolicyIdFor(message.Intercepted), now);
         _queue.Enqueue(ClipboardEventItem.ForOperation(operation, sensitive.Classification, sensitive.Findings, risk,
             message.Intercepted ? ClipboardDecisions.Blocked : ClipboardDecisions.Allowed, reason,
@@ -327,6 +339,36 @@ public sealed class ClipboardScanHandler : StatusOnlySessionHelperHandler
             "[CLIPBOARD] Session {Session}: {Outcome} a {Method} paste of sensitive clipboard content (change {Sequence}) into {Process} ({Reason}); risk {Risk} ({Band}).",
             session.SessionId, message.Intercepted ? "blocked" : "allowed", method, message.Sequence, destination, reason, risk.Score, risk.Band);
         return Task.CompletedTask;
+    }
+
+    // A blocked paste (helper suppressed it) or a paste that blocking should
+    // have stopped but did not reach the helper's interception.
+    private void RecordPasteEnforcement(InteractiveSessionInfo session, PasteAttempted message, string destination, string? policyId, string reason, DateTimeOffset now)
+    {
+        if (EnforcementEngine is null) return;
+        try
+        {
+            EnforcementEngine.RecordModuleOutcome(new EndpointDlp.Agent.Services.Enforcement.EnforcementRequest
+            {
+                RequestId = Guid.NewGuid().ToString(),
+                Origin = EndpointDlp.Agent.Services.Enforcement.EnforcementOrigins.ModuleReported,
+                SourceModule = "clipboard",
+                Action = EndpointDlp.Agent.Services.Enforcement.EnforcementActions.Block,
+                TargetType = EndpointDlp.Agent.Services.Enforcement.EnforcementTargetTypes.ClipboardPaste,
+                TargetId = $"session:{session.SessionId}|seq:{message.Sequence}|dest:{destination}",
+                Policy = new EndpointDlp.Agent.Services.Enforcement.EnforcementPolicyRef(PolicyId: policyId, ReasonCode: reason),
+                ReasonCode = reason,
+                RequestedAt = now,
+            }, message.Intercepted
+                // Helper-reported suppression of the paste; no independent read-back exists.
+                ? EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Success("paste_suppressed", "the session helper suppressed the paste", verified: false)
+                : EndpointDlp.Agent.Services.Enforcement.AdapterOutcome.Fail("paste_not_intercepted",
+                    "blocking applied but the paste was not intercepted (" + (message.Method ?? PasteAttempted.Keyboard) + ")", attempted: false),
+                adapterName: "session-helper-clipboard");
+        }
+        catch (Exception)
+        {
+        }
     }
 
     public override void OnDisconnected(InteractiveSessionInfo session)

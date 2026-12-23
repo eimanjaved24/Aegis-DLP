@@ -1,0 +1,10 @@
+# Look-alikes exported by `fetch_openimages_negatives.py --keep-lookalike-labels` (class order below) -> COCO ids.
+# Keeping these as real classes lets "remote" etc. keep competing with "cell phone".
+targets: coco80
+mapping:
+  0: remote        # Remote control
+  1: book          # Book
+  2: keyboard      # Computer keyboard
+  3: mouse         # Computer mouse
+  4: laptop        # Laptop
+unmapped: error

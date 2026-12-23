@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Plain net8.0 so the library is testable anywhere; the Windows agent
+         (net8.0-windows) can reference it. Lives OUTSIDE agent/ on purpose:
+         EndpointDlp.Agent.csproj globs every **/*.cs beneath agent/, so a
+         nested project there would be compiled into the agent. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>EndpointDlp.WebcamPrivacy.Detection</RootNamespace>
+    <AssemblyName>EndpointDlp.WebcamPrivacy.Detection</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EndpointDlp.WebcamPrivacy.Detection.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- VERSION NOT VERIFIED against nuget.org from the authoring sandbox;
+         bump to the current stable Microsoft.ML.OnnxRuntime if you like.
+         CPU package only (no GPU/DirectML) to keep the endpoint footprint small. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
+  </ItemGroup>
+
+</Project>

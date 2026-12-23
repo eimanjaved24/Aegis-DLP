@@ -1,5 +1,5 @@
 # Risk engine: demo script
-Prepare: migrations 0059 to 0065 applied, server running, signed in as an admin with MFA, the
+Prepare: migrations 0062 to 0068 applied, server running, signed in as an admin with MFA, the
 device high threshold at its default (50). Do not enable the escalation job for the demo.
 
 1. **Event scoring.** Copy a harmless file to a USB drive. Wait about a minute. In

@@ -25,6 +25,24 @@ public static class BrowserProcessMonitor
         "firefox",
     };
 
+    public static bool IsMonitoredName(string? processName) =>
+        processName is not null && MonitoredBrowserProcessNames.Contains(processName);
+
+    // Whether a process a session helper named really is that browser, in
+    // that session. Null: the process has already exited.
+    public static bool? IsBrowserInSession(int processId, string browserName, int sessionId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.SessionId == sessionId && string.Equals(process.ProcessName, browserName, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     // Checks whether the given process ID belongs to a monitored browser.
     // Returns false (rather than throwing) if the process has already
     // exited by the time we check -- this happens often since dialogs can

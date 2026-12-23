@@ -209,7 +209,9 @@ describe('print_config validation (API)', () => {
     const models = fs.readFileSync(path.join(__dirname, '../../../agent/Models/FileEventModels.cs'), 'utf8');
     const record = models.slice(models.indexOf('public record PrintEventItem('), models.indexOf('public record PrintPrinterMeta('));
     const agentFields = [...record.matchAll(/JsonPropertyName\("([a-z_]+)"\)/g)].map((m) => m[1]).sort();
-    assert.deepEqual(agentFields, Object.keys(printEvent()).sort());
+    // + decision provenance (0060), accepted by the route beside the event.
+    const { PROVENANCE_KEYS } = require('../src/lib/policyProvenance');
+    assert.deepEqual(agentFields, [...Object.keys(printEvent()), ...PROVENANCE_KEYS].sort());
     for (const [name, sample] of [['PrintPrinterMeta', printEvent().printer_meta], ['PrintDocumentMeta', printEvent().document_meta],
       ['PrintUserContext', printEvent().user_context], ['PrintFindingItem', printEvent().findings[0]], ['PrintRiskReasonItem', printEvent().risk_reasons[0]]]) {
       const start = models.indexOf(`public record ${name}(`);
@@ -364,6 +366,18 @@ describe('migration 0038 in PostgreSQL', () => {
   const incidents = async () => (await db.query(
     `select i.summary, i.action_taken, i.policy_id, a.severity from public.incidents i join public.alerts a on a.incident_id = i.id
      where i.endpoint_id = $1 and i.source = 'printing' order by i.summary`, [endpointId])).rows;
+
+  test('decision provenance (0060): stored when sent, optional, and validated', async () => {
+    const h = 'e'.repeat(64);
+    const decision = '8b1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+    const ok = await post([printEvent({ policy_version: 3, policy_content_hash: h, policy_decision_id: decision })]);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const [row] = await rows();
+    assert.deepEqual([row.policy_version, row.policy_content_hash, row.policy_decision_id], [3, h, decision]);
+    const bad = await post([printEvent({ policy_content_hash: h })]);
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /need the policy_decision_id/);
+  });
 
   test('blocked, attempted, allowed-sensitive and allowed-clean jobs: stored, and incidentized only when they matter', async () => {
     const policyId = (await db.query(

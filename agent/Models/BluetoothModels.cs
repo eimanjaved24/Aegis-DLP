@@ -35,7 +35,14 @@ public record BluetoothDeviceEventItem(
     [property: JsonPropertyName("risk_score")] int RiskScore,
     [property: JsonPropertyName("risk_band")] string RiskBand,
     [property: JsonPropertyName("risk_factors")] List<BluetoothRiskFactorItem> RiskFactors,
-    [property: JsonPropertyName("alert")] bool Alert);
+    [property: JsonPropertyName("alert")] bool Alert)
+{
+    // Decision provenance (manager migration 0060; docs/CENTRAL_POLICY_EVALUATOR.md).
+    // Only sent when the manager supplied a policy version.
+    [JsonPropertyName("policy_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PolicyVersion { get; init; }
+    [JsonPropertyName("policy_content_hash"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyContentHash { get; init; }
+    [JsonPropertyName("policy_decision_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PolicyDecisionId { get; init; }
+}
 
 public record BluetoothDeviceMeta(
     [property: JsonPropertyName("identity_status")] string IdentityStatus,

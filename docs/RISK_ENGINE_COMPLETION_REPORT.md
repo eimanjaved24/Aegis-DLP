@@ -16,9 +16,9 @@ and its `insufficient_data` status are unchanged and still shown separately.
 | Area | What exists |
 |---|---|
 | Event risk (formula v2) | 0 to 100 score with factors, config hash and formula version; stored immutably per event and config; idempotent; missing severity gives `insufficient_data` |
-| Sources fed | Bluetooth, print, file, USB, browser upload, PII, clipboard, phishing, screenshot, network (10 of 12). Application and session activity are not scored (no security signal) |
+| Sources fed | Bluetooth, print, file, USB, browser upload, PII, clipboard, phishing, screenshot, network, webcam (11 of 13). Application and session activity are not scored (no security signal) |
 | Composite user risk (v1) | Behaviour score plus event part, damped; decay, caps, duplicate and activity-group protection; incident input supported but nothing feeds it |
-| Device and session risk (v1) | On-request scores from stored event scores; session link needs migration 0063 |
+| Device and session risk (v1) | On-request scores from stored event scores; session link needs migration 0065 |
 | Settings | Versioned, validated overrides for event, user, device and session; separate thresholds; admin-only writes; history screen |
 | SOC view | Highest-risk users, devices and events with source and period filters and change since yesterday |
 | Escalation | High and critical users and devices: open once, raise, lower, recover, acknowledge, resolve, 24 hour suppression after a manual resolve, audit events; screen; optional scheduled job |
@@ -26,8 +26,8 @@ and its `insufficient_data` status are unchanged and still shown separately.
 | Central engine | Canonical event adapter and documented contract; no engine exists to connect to |
 
 ## 3. Migrations
-0059 event scores, 0060 attribution, 0062 settings, 0063 session link, 0064 escalation, 0065
-suppression. (0061 was used by another team member.) Apply in order after 0052 to 0058.
+0062 event scores, 0063 attribution, 0064 settings, 0065 session link, 0066 escalation, 0068
+suppression. (The other numbers in between belong to other modules.) Apply in order after 0052 to 0058.
 None were applied by me; the team Supabase was changed by hand with the team's agreement,
 and it first needed 0052 to 0055 re-applied because it held an older UEBA schema.
 
@@ -56,17 +56,17 @@ Default weights, thresholds and the rules for the newer sources are uncalibrated
 Composite, device and session scores are calculated on request, not stored. Reads are
 bounded (1000 rows per entity, 5000 for rankings) and count only events that can contribute to a score
 (25 and above by default), so thousands of informational events do not hide a serious one; a live check
-found the earlier version did (device 86 in the ranking, 90 on the device page). Events scored before migrations 0060 and
-0063 lack a user or session. Bluetooth risk comes from the agent's score; the server weights
+found the earlier version did (device 86 in the ranking, 90 on the device page). Events scored before migrations 0063 and
+0065 lack a user or session. Bluetooth risk comes from the agent's score; the server weights
 it and does not classify devices. Screenshot and network events are not user-attributed.
 The behaviour part and the event part come from overlapping signals, so they are damped, not
 separated. Performance has only synthetic measurements (`RISK_ENGINE_PERFORMANCE.md`): no production latency or database growth figures exist.
 
 ## 7. Deployment
-Apply 0059, 0060, 0062, 0063, 0064, 0065, then deploy the server and frontend. Optional
+Apply 0062, 0063, 0064, 0065, 0066, 0068, then deploy the server and frontend. Optional
 settings in `server/.env`: `RISK_ESCALATION_JOB_ENABLED`, `RISK_ESCALATION_INTERVAL_SECONDS`,
-`RISK_SCORE_RETENTION_DAYS`. Rollback: see `UNIFIED_RISK_ENGINE_ARCHITECTURE.md`; after 0064
-and 0065, also drop the two escalation tables and their functions.
+`RISK_SCORE_RETENTION_DAYS`. Rollback: see `UNIFIED_RISK_ENGINE_ARCHITECTURE.md`; after 0066
+and 0068, also drop the two escalation tables and their functions.
 
 ## 8. Changed files
 Run `git diff --name-only 9c14d8d..HEAD` for the exact list. They are: the six migrations above;
@@ -80,7 +80,7 @@ their tests; and the documents in `docs/`.
 | Component | Implemented | Tested | Evidence | Remaining work |
 |---|---|---|---|---|
 | Behaviour score | Existing | Existing tests | Unchanged | Show beside composite live |
-| Event risk | Yes, 10 of 12 sources | Unit and database tests | Live: file events only | Calibration; live check of other sources |
+| Event risk | Yes, 11 of 13 sources | Unit and database tests | Live: file events only | Calibration; live check of other sources |
 | Composite user risk | Yes (calculation, API) | Unit, route, end-to-end (synthetic) | Live: event part only | Incidents, history, behaviour overlap |
 | Session risk | Yes (API) | Database test, end-to-end | None live | Link sources without session ids; history |
 | Device risk | Yes (API) | Database test, end-to-end | Live | Criticality, ownership, history |
@@ -94,7 +94,7 @@ their tests; and the documents in `docs/`.
 ## Update, 22 December 2026
 
 - Shown live: behaviour score (78) beside the composite score (79) for one user.
-- Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0066, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
+- Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0069, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
 - Still open: live checks, team review of weights and source rules, related incidents and the central engine adapter, device criticality and ownership, migration of environment thresholds.
 
 ## Update, 23 December 2026

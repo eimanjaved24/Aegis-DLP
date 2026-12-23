@@ -62,7 +62,11 @@ test('invalid and conflicting values are refused before saving', async () => {
 test('remediation impact is spelled out, and always says it happens after pairing', async () => {
   const form = await formModule();
   const base = form.bluetoothFormState(null);
-  assert.deepEqual(form.bluetoothImpactWarnings(base, 'block_bluetooth_devices'), []);
+  // 0072: by default a block policy remediates spoofed input devices, and says so
+  const def = form.bluetoothImpactWarnings(base, 'block_bluetooth_devices').join('\n');
+  assert.match(def, /treated as spoofed and remediated/);
+  assert.match(def, /genuine keyboards, mice and other input devices are never remediated/);
+  assert.deepEqual(form.bluetoothImpactWarnings({ ...base, spoofedDeviceAction: 'alert' }, 'block_bluetooth_devices'), []);
   assert.deepEqual(form.bluetoothImpactWarnings({ ...base, blockedCategories: ['phone'] }, 'monitor_bluetooth_devices'), []);
   const w = form.bluetoothImpactWarnings({ ...base, blockedCategories: ['file_transfer'], remediation: 'remove_pairing' }, 'block_bluetooth_devices').join('\n');
   assert.match(w, /file transfer device is remediated: their pairing is removed/);
@@ -70,4 +74,17 @@ test('remediation impact is spelled out, and always says it happens after pairin
   assert.match(w, /never remediated/);
   assert.match(form.bluetoothImpactWarnings({ ...base, requireApproval: true, unapprovedDeviceAction: 'block' }, 'block_bluetooth_devices').join('\n'),
     /nothing is approved yet/);
+});
+
+test('spoofed_device_action (0072): the form saves only a non-default value the API accepts', async () => {
+  const form = await formModule();
+  const base = form.bluetoothFormState(null);
+  assert.equal(base.spoofedDeviceAction, 'block');
+  assert.deepEqual(form.buildBluetoothConfig(base, 'block_bluetooth_devices'), { config: null });
+  const { config } = form.buildBluetoothConfig({ ...base, spoofedDeviceAction: 'alert' }, 'monitor_bluetooth_devices');
+  assert.deepEqual(config, { spoofed_device_action: 'alert' });
+  assert.deepEqual(validateBluetoothConfig(config, 'monitor_bluetooth_devices'), { value: config });
+  assert.deepEqual(form.bluetoothFormState(config).spoofedDeviceAction, 'alert');
+  assert.ok(validateBluetoothConfig({ spoofed_device_action: 'allow' }).error);
+  assert.deepEqual(validateBluetoothConfig({ spoofed_device_action: 'block' }), { value: null });
 });

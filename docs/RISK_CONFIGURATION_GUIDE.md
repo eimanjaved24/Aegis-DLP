@@ -1,5 +1,5 @@
 # Risk configuration (settings v1)
-Migration `0062_risk_settings.sql`; code `lib/ueba/risk/riskSettings.js`.
+Migration `0064_risk_settings.sql`; code `lib/ueba/risk/riskSettings.js`.
 
 Settings are `{ event, user, device }` overrides on the code defaults:
 - `event`: sourceWeights, severityPoints, sensitivity, confidence, bonus, levels
@@ -25,6 +25,6 @@ no escalation, no migration of the old environment-variable thresholds.
 
 ## History and preview
 
-Migration 0066 stores user, device and session score history. Rows are added during escalation evaluation when a score, level or configuration changes. Rollback: the app works without the table; drop `risk_score_history` and `risk_history_record` to remove it.
+Migration 0069 (`0069_risk_score_history.sql`) stores user, device and session score history. Rows are added during escalation evaluation when a score, level or configuration changes. Rollback: the app works without the table; drop `risk_score_history` and `risk_history_record` to remove it.
 
 "Preview impact" shows which user and device scores would change and writes nothing. Event scoring settings apply only to events scored after saving.

@@ -38,6 +38,9 @@ test('explanation, event details, history and preview', async () => {
     const x = await explainRisk(client, 'devices', endpoint, undefined, NOW);
     assert.strictEqual(x.events[0].source_event_id, 'e1');
     assert.strictEqual(x.current.score, 78);
+    assert.match(x.narrative.headline, /^This device is at critical risk with a score of 78/);
+    assert.ok(x.narrative.points.some((p) => p.startsWith('The strongest single event was USB activity')));
+    assert.match((await getEventRisk(client, 'usb', 'e1')).narrative.headline, /USB activity event scored 78/);
     assert.strictEqual(x.previous_score, null); // nothing 24 hours earlier
     assert.strictEqual((await getEventRisk(client, 'usb', 'e1')).records.length, 1);
     assert.strictEqual(await getEventRisk(client, 'usb', 'nope'), null);

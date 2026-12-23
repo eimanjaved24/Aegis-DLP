@@ -58,8 +58,19 @@ public static class PiiDiscoveryDetector
     // people type them lowercase (e.g. "gb29nwbk..."), and the shape
     // check has no reason to reject that -- the checksum below is the
     // real validation gate either way.
+    //
+    // Compact ("PK36SCBL0000001123456702") or in the print format of ISO
+    // 13616, groups of four separated by single spaces ("PK36 SCBL 0000
+    // 0011 2345 6702"), which is how banks print them. A grouped match can
+    // run on into a following four-letter word ("... 6702 from"); see
+    // FindIbans, which trims trailing groups until the checksum holds.
     private static readonly Regex IbanPattern =
-        new(@"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b", OptsI, BuiltInTimeout);
+        new(@"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b", OptsI, BuiltInTimeout);
+
+    // A Pakistani CNIC written with its dashes (5-7-1) is never a card
+    // number, even when its 13 digits happen to pass Luhn (about 1 in 10).
+    private static readonly Regex CnicLayout =
+        new(@"^\d{5}-\d{7}-\d$", Opts, BuiltInTimeout);
 
     // Pakistani CNIC: 5 digits - 7 digits - 1 digit, dash optional.
     // Strictly digits only (the source branch's OCR-confusable letter
@@ -352,6 +363,18 @@ public static class PiiDiscoveryDetector
             return true;
         }
 
+        // Checksum-valid IBANs, found once: the IBAN detector reports them,
+        // and the card detector must not report the digit groups inside
+        // one (an IBAN's last 16 digits pass Luhn about 1 time in 10) --
+        // whether or not the policy enables IBAN detection.
+        List<(int Index, int Length, string Compact)>? ibans = null;
+        List<(int Index, int Length, string Compact)> Ibans() => ibans ??= FindIbans(text);
+
+        // Values right after a bank-account label ("Account number: ...").
+        List<(int Index, int Length)>? accountValues = null;
+        List<(int Index, int Length)> AccountValues() => accountValues ??=
+            BankAccountPattern.Matches(text).Select(a => (a.Groups["value"].Index, a.Groups["value"].Length)).ToList();
+
         if (config.CardNumber)
         {
             RunDetector(() =>
@@ -362,6 +385,23 @@ public static class PiiDiscoveryDetector
                     if (digitsOnly.Length is < 13 or > 19 || !PassesLuhn(digitsOnly))
                     {
                         continue; // digit run that isn't actually a valid card number
+                    }
+                    if (CnicLayout.IsMatch(m.Value.Trim()) || Ibans().Any(i => m.Index < i.Index + i.Length && i.Index < m.Index + m.Length))
+                    {
+                        continue; // a CNIC's layout, or digits inside an IBAN
+                    }
+                    // A plain digit run the text itself labels as something
+                    // else -- an account number, or a 13-digit CNIC next to
+                    // CNIC / NADRA wording -- is that, not a card, unless
+                    // card wording is near too (1 in 10 such numbers passes
+                    // Luhn). A number printed in a card's groups ("4111
+                    // 1111 1111 1111") stays a card whatever its label.
+                    var plainRun = digitsOnly.Length == m.Value.Trim().Length;
+                    if (plainRun && !HasContext(text, m.Index, m.Length, CardContext)
+                        && (AccountValues().Any(a => m.Index < a.Index + a.Length && a.Index < m.Index + m.Length)
+                            || (digitsOnly.Length == 13 && HasContext(text, m.Index, m.Length, NationalIdContext))))
+                    {
+                        continue;
                     }
 
                     var confidence = ComputeConfidence(ChecksumValidated, HasContext(text, m.Index, m.Length, CardContext) ? ChecksumContextBonus : 0, checksumValid: true);
@@ -375,19 +415,11 @@ public static class PiiDiscoveryDetector
         {
             RunDetector(() =>
             {
-                foreach (Match m in IbanPattern.Matches(text))
+                foreach (var (index, length, compact) in Ibans())
                 {
-                    // Upper-case once so the checksum/masking helpers only
-                    // ever see the canonical form.
-                    var upper = m.Value.ToUpperInvariant();
-                    if (!PassesIbanChecksum(upper))
-                    {
-                        continue; // shape matched but mod-97 failed -- not a real IBAN
-                    }
-
-                    var confidence = ComputeConfidence(ChecksumValidated, HasContext(text, m.Index, m.Length, IbanContext) ? ChecksumContextBonus : 0, checksumValid: true);
-                    if (!Add(BuildMatch(PiiDetectionTypes.Iban, MaskGeneric(upper, keepStart: 4, keepEnd: 2), text, m.Index,
-                            m.Length, hasChecksum: true, checksumValid: true, confidence))) break;
+                    var confidence = ComputeConfidence(ChecksumValidated, HasContext(text, index, length, IbanContext) ? ChecksumContextBonus : 0, checksumValid: true);
+                    if (!Add(BuildMatch(PiiDetectionTypes.Iban, MaskGeneric(compact, keepStart: 4, keepEnd: 2), text, index,
+                            length, hasChecksum: true, checksumValid: true, confidence))) break;
                 }
             });
         }
@@ -1090,6 +1122,34 @@ public static class PiiDiscoveryDetector
             alternate = !alternate;
         }
         return sum % 10 == 0;
+    }
+
+    // Every IBAN in the text that passes mod-97, compact or grouped. A
+    // grouped candidate that fails is retried without its trailing groups
+    // (a following word such as "from" fits the group shape), longest first.
+    private static List<(int Index, int Length, string Compact)> FindIbans(string text)
+    {
+        var found = new List<(int, int, string)>();
+        foreach (Match m in IbanPattern.Matches(text))
+        {
+            var value = m.Value;
+            while (true)
+            {
+                // Upper-case once so the checksum/masking helpers only ever
+                // see the canonical form.
+                var compact = value.Replace(" ", "").ToUpperInvariant();
+                if (PassesIbanChecksum(compact))
+                {
+                    found.Add((m.Index, value.Length, compact));
+                    break;
+                }
+                var cut = value.LastIndexOf(' ');
+                if (cut < 4) break; // shape matched but mod-97 failed -- not a real IBAN
+                value = value[..cut];
+            }
+            if (found.Count >= MaxMatchesPerDetector) break;
+        }
+        return found;
     }
 
     private static bool PassesIbanChecksum(string iban)

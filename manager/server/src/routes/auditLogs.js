@@ -74,4 +74,27 @@ router.get('/audit-logs', requireRole(['admin', 'auditor', 'super_admin']), asyn
   return res.json({ data, page, pageSize, total: count });
 });
 
+// GET /api/audit-logs/integrity
+// Walks the hash chain (migration 0073) and says whether every row is as it
+// was written. ok=false names the first row that was changed, removed or
+// reordered outside the append-only trigger.
+router.get('/audit-logs/integrity', requireRole(['admin', 'auditor', 'super_admin']), async (req, res) => {
+  const { data, error } = await supabase.rpc('verify_audit_log_chain');
+  if (error) {
+    console.error('[audit-logs] integrity check failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) return res.status(500).json({ error: 'internal error' });
+  return res.json({
+    ok: row.ok === true,
+    checked: Number(row.checked),
+    total: Number(row.total),
+    firstBadSeq: row.first_bad_seq === null ? null : Number(row.first_bad_seq),
+    firstBadId: row.first_bad_id,
+    reason: row.reason,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
 module.exports = router;

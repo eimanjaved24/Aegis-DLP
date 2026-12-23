@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -519,7 +520,11 @@ public sealed record UsbPolicySnapshot(
     UsbSecuritySettings Settings,
     string? ResolvedHash,
     string? MonitorPolicyId,
-    string? BlockPolicyId)
+    string? BlockPolicyId,
+    // The policy decisions are attributed to (the block policy when enabled,
+    // else the monitor policy -- the same one PolicyId names), with its
+    // version and content hash.
+    PolicyProvenance? Provenance = null)
 {
     public static readonly UsbPolicySnapshot Off = new(false, false, false, UsbSecuritySettings.Default, null, null, null);
 
@@ -542,7 +547,8 @@ public sealed record UsbPolicySnapshot(
         var block = Enabled(UsbPolicyTypes.BlockUsbDevices);
         var legacy = Enabled(UsbPolicyTypes.LegacyBlockUsbStorage);
         return new UsbPolicySnapshot(monitor is not null, block is not null, legacy is not null,
-            UsbSecuritySettings.From(block?.UsbConfig, monitor?.UsbConfig), resolvedHash, monitor?.Id, block?.Id);
+            UsbSecuritySettings.From(block?.UsbConfig, monitor?.UsbConfig), resolvedHash, monitor?.Id, block?.Id,
+            PolicyProvenance.Of(block ?? monitor, resolvedHash));
     }
 }
 
@@ -600,6 +606,39 @@ public static class UsbPolicyEvaluator
 
     private static string? BestMatch(IReadOnlyList<string> rules, UsbDevice d) =>
         rules.Where(r => UsbDeviceRule.Matches(r, d)).OrderByDescending(UsbDeviceRule.Specificity).FirstOrDefault();
+}
+
+// USB rules as registered with the central evaluator. Pure delegation to
+// UsbPolicyEvaluator: decisions are identical to calling it directly.
+public sealed class UsbPolicyRuleSet : IPolicyRuleSet<UsbPolicySnapshot, UsbDevice, UsbDecision>
+{
+    public static readonly UsbPolicyRuleSet Instance = new();
+
+    public string Module => "usb";
+
+    public PolicyProvenance ProvenanceOf(UsbPolicySnapshot snapshot, UsbDecision? detail) =>
+        snapshot.Provenance ?? PolicyProvenance.None with { ResolvedHash = snapshot.ResolvedHash };
+
+    public bool Applies(UsbPolicySnapshot snapshot) => snapshot.WatchingActive;
+
+    // block_usb_devices disables devices; monitor_usb_devices (and the legacy
+    // driver-wide block, enforced by PolicyWorker) only report here.
+    public string EnforcementModeOf(UsbPolicySnapshot snapshot) =>
+        snapshot.EnforcementActive ? PolicyEnforcementModes.Enforced : PolicyEnforcementModes.Observational;
+
+    public UsbDecision Evaluate(UsbPolicySnapshot snapshot, UsbDevice subject) => UsbPolicyEvaluator.Evaluate(snapshot, subject);
+
+    public (string Action, string ModuleAction, string Reason, string Explanation, string? MatchedRule) Describe(UsbDecision d) => (
+        d.Action switch { UsbActions.Block => PolicyActions.Block, UsbActions.Alert => PolicyActions.Warn, _ => PolicyActions.Allow },
+        d.Action,
+        d.Reason,
+        $"{d.Action} ({d.Reason}{(d.MatchedRule is null ? "" : ": " + d.MatchedRule)}) across {d.Functions.Count} function(s)",
+        d.MatchedRule);
+
+    // USB has no fail-open/fail-closed setting. Before the evaluator a rule
+    // exception aborted the scan, so nothing was enabled or disabled; that is
+    // kept: no decision, the device keeps its current state (fail-static).
+    public UsbDecision? OnEvaluationFailure(UsbPolicySnapshot snapshot, UsbDevice subject, Exception error) => null;
 }
 
 // ------------------------------------------------------------------------------------------

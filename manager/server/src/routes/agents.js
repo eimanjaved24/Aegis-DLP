@@ -1,8 +1,13 @@
 const express = require('express');
+const {
+  validateEnforcementResult, toEnforcementResultRow, isValidAckStatus, COMMAND_STATUSES, FINAL_COMMAND_STATUSES,
+} = require('../lib/enforcement');
 const { supabase } = require('../lib/supabaseClient');
 const { generateApiToken, hashApiToken } = require('../lib/token');
 const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { contentHashOf, RESOLVED_HASH_VERSION } = require('../lib/policyHash');
+const { PROVENANCE_KEYS, validatePolicyProvenance, provenanceColumns } = require('../lib/policyProvenance');
 const { recordHeartbeat: recordUebaLiveness } = require('../lib/ueba/liveness');
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
@@ -16,6 +21,8 @@ const {
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const { recordBluetoothRisk, recordRisk } = require('../lib/ueba/risk/eventRiskStore');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
+const { validateWebcamEventItem, toWebcamRow, MAX_EVENTS_PER_BATCH: MAX_WEBCAM_EVENTS_PER_BATCH } = require('../lib/webcamSecurity');
+const { validateEmailDlpEventItem, toEmailDlpRow, MAX_EVENTS_PER_BATCH: MAX_EMAIL_DLP_EVENTS_PER_BATCH } = require('../lib/emailDlp');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
@@ -94,6 +101,21 @@ const MAX_PHISHING_URL_EVENTS_PER_BATCH = 1000;
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
 // callers can `if (!endpoint) return;`.
+// An agent can report events under a policy that was deleted after its last
+// policy sync (its queue holds them). The policy_id column references
+// policies, so one such row made the whole batch fail; the agent then re-sent
+// the same batch forever and no later event of that kind arrived. Unknown
+// policy ids are stored as null, as "on delete set null" does for rows
+// already stored.
+async function withKnownPolicies(rows) {
+  const ids = [...new Set(rows.map((r) => r.policy_id).filter(Boolean))];
+  if (ids.length === 0) return rows;
+  const { data, error } = await supabase.from('policies').select('id').in('id', ids);
+  if (error || !Array.isArray(data)) return rows; // the insert reports the real failure
+  const known = new Set(data.map((p) => p.id));
+  return rows.map((r) => (r.policy_id && !known.has(r.policy_id) ? { ...r, policy_id: null } : r));
+}
+
 async function authenticateAgent(req, res) {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -301,6 +323,10 @@ router.get('/policy', async (req, res) => {
       type: p.type,
       enabled: p.enabled,
       updated_at: p.updated_at,
+      // Provenance for the agent's policy decisions (migration 0059): the
+      // policy's version number and its content hash. Older agents ignore them.
+      version: Number.isInteger(p.version) ? p.version : null,
+      content_hash: contentHashOf(p),
       // Only meaningful for block_file_copy (null for every other type) --
       // included unconditionally since it's harmless for types that don't
       // use it, same as this route omits target_type/target_id, which the
@@ -342,8 +368,17 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_user_activity (migration 0058); null =
       // every user activity setting at its default.
       user_activity_config: p.user_activity_config ?? null,
+      // Only meaningful for monitor_webcam (migration 0067); null = every
+      // webcam setting at its default (log-only).
+      webcam_config: p.webcam_config ?? null,
+      // Only meaningful for email_dlp (migration 0074); null = every email
+      // DLP setting at its default.
+      email_dlp_config: p.email_dlp_config ?? null,
     })),
     resolved_hash: resolvedHash,
+    // Format of resolved_hash (lib/policyHash.js). Agents treat the hash as
+    // opaque; the first poll after the switch from v1 re-applies once.
+    hash_version: RESOLVED_HASH_VERSION,
     poll_interval_seconds: POLICY_POLL_INTERVAL_SECONDS,
   });
 });
@@ -811,7 +846,7 @@ router.post('/file-classifications', async (req, res) => {
     content_source: item.content_source ?? null,
     classified_at: item.classified_at,
   }));
-  const { error } = await supabase.from('file_classifications').insert(rows);
+  const { error } = await supabase.from('file_classifications').insert(await withKnownPolicies(rows));
   if (error) {
     console.error('[file-classifications] batch insert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
@@ -842,14 +877,16 @@ router.post('/print-events', async (req, res) => {
     return res.status(400).json({ error: `events must not exceed ${MAX_PRINT_EVENTS_PER_BATCH} per batch` });
   }
 
+  // Decision provenance (0060) is validated apart from the event itself.
+  const split = events.map((e) => splitKeys(e, PROVENANCE_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = validatePrintEventItem(events[i], i);
+    const validationError = validatePrintEventItem(split[i][0], i) || validatePolicyProvenance(split[i][1], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
-  const rows = events.map((item) => toPrintRow(endpoint.id, item));
+  const rows = split.map(([item, provenance]) => ({ ...toPrintRow(endpoint.id, item), ...provenanceColumns(provenance) }));
   const legacyRows = rows.filter((r) => !r.event_id);
   const securityRows = rows.filter((r) => r.event_id);
 
@@ -891,9 +928,16 @@ router.post('/usb-events', async (req, res) => {
   if (events.length > MAX_USB_EVENTS_PER_BATCH) {
     return res.status(400).json({ error: `events must not exceed ${MAX_USB_EVENTS_PER_BATCH} per batch` });
   }
-  const split = events.map((e) => splitKeys(e, USB_ATTRIBUTION_KEYS));
+  // Attribution (0058) and decision provenance (0060) are validated apart
+  // from the USB event itself.
+  const split = events.map((e) => {
+    const [rest, attribution] = splitKeys(e, USB_ATTRIBUTION_KEYS);
+    const [item, provenance] = splitKeys(rest, PROVENANCE_KEYS);
+    return [item, attribution, provenance];
+  });
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateUsbEventItem(split[i][0], i) || validateUsbAttribution(split[i][1], `events[${i}]`);
+    const validationError = validateUsbEventItem(split[i][0], i) || validateUsbAttribution(split[i][1], `events[${i}]`)
+      || validatePolicyProvenance(split[i][2], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
@@ -901,7 +945,9 @@ router.post('/usb-events', async (req, res) => {
 
   // Oldest first, so the inventory trigger sees events in order. Attribution
   // (0058) is the console-session user, or none -- see lib/userActivity.js.
-  const rows = split.map(([item, attribution]) => ({ ...toUsbRow(endpoint.id, item), ...usbAttributionColumns(attribution) }))
+  const rows = split.map(([item, attribution, provenance]) => ({
+    ...toUsbRow(endpoint.id, item), ...usbAttributionColumns(attribution), ...provenanceColumns(provenance),
+  }))
     .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
   const { error } = await supabase.from('usb_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
@@ -969,15 +1015,17 @@ router.post('/bluetooth-events', async (req, res) => {
   if (events.length > MAX_BLUETOOTH_EVENTS_PER_BATCH) {
     return res.status(400).json({ error: `events must not exceed ${MAX_BLUETOOTH_EVENTS_PER_BATCH} per batch` });
   }
+  // Decision provenance (0060) is validated apart from the event itself.
+  const split = events.map((e) => splitKeys(e, PROVENANCE_KEYS));
   for (let i = 0; i < events.length; i++) {
-    const validationError = validateBluetoothEventItem(events[i], i);
+    const validationError = validateBluetoothEventItem(split[i][0], i) || validatePolicyProvenance(split[i][1], `events[${i}]`);
     if (validationError) {
       return res.status(400).json({ error: validationError });
     }
   }
 
   // Oldest first, so the inventory trigger sees events in order.
-  const rows = events.map((item) => toBluetoothRow(endpoint.id, item))
+  const rows = split.map(([item, provenance]) => ({ ...toBluetoothRow(endpoint.id, item), ...provenanceColumns(provenance) }))
     .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
   const { error } = await supabase.from('bluetooth_device_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
   if (error) {
@@ -1022,6 +1070,80 @@ router.post('/screenshot-events', async (req, res) => {
     return res.status(500).json({ error: 'internal error' });
   }
   await recordRisk(supabase, 'screenshot', rows);
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/webcam-events -- monitor_webcam (migration 0067): phone /
+// camera detections and monitoring status, ingested once per event_id;
+// incidents are raised and correlated by trigger. Metadata only and log-only:
+// unknown fields (images, frames, boxes) and any other mode are refused.
+router.post('/webcam-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_WEBCAM_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_WEBCAM_EVENTS_PER_BATCH} per batch` });
+  }
+  const now = Date.now();
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateWebcamEventItem(events[i], i, now);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+
+  // Oldest first, so an incident is opened by the first sighting.
+  const rows = events.map((item) => toWebcamRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('webcam_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[webcam-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  // Monitoring status is not a risk.
+  await recordRisk(supabase, 'webcam', rows.filter((r) => r.detection_class));
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
+// POST /api/agents/email-dlp-events -- email_dlp (migration 0074): one
+// event per outbound message with findings, ingested once per event_id;
+// quarantines and alerts raise incidents by trigger. Metadata only: unknown
+// fields (subjects, addresses, content) are refused.
+router.post('/email-dlp-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_EMAIL_DLP_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_EMAIL_DLP_EVENTS_PER_BATCH} per batch` });
+  }
+  const now = Date.now();
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateEmailDlpEventItem(events[i], i, now);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+  const rows = events.map((item) => toEmailDlpRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('email_dlp_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[email-dlp-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1237,7 +1359,7 @@ router.post('/pii-scan-events', async (req, res) => {
   // and are inserted as before (NULLs never conflict).
   const { error } = await supabase
     .from('pii_scan_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[pii-scan-events] batch insert failed:', error.message);
@@ -1509,13 +1631,14 @@ router.post('/phishing-url-events', async (req, res) => {
   // older agents have no event_id and insert as before.
   const { error } = await supabase
     .from('phishing_url_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[phishing-url-events] batch insert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
 
+  await recordRisk(supabase, 'phishing', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
@@ -1544,7 +1667,7 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempo
     }
   }
 
-  const rows = events.map((item) => toRow(endpoint.id, item));
+  const rows = await withKnownPolicies(events.map((item) => toRow(endpoint.id, item)));
   // idempotent: rows carry an agent event_id (clipboard security, 0037); a
   // re-sent batch is ignored row by row. Rows without one (older agents)
   // never conflict and insert as before.
@@ -1556,7 +1679,6 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempo
     return res.status(500).json({ error: 'internal error' });
   }
 
-  await recordRisk(supabase, 'phishing', rows);
   if (table === 'clipboard_events') await recordRisk(supabase, 'clipboard', rows);
   return res.status(200).json({ ok: true, inserted: rows.length });
 }
@@ -1591,12 +1713,25 @@ router.post('/screen-text-events', (req, res) =>
     toRow: toScreenTextRow,
   }));
 
-const VALID_COMMAND_STATUSES = new Set(['pending', 'acknowledged', 'completed', 'failed']);
-
-// GET /api/agents/commands -- UNCHANGED from main.
+// GET /api/agents/commands
+// Pending commands for this endpoint, oldest first. Enforcement commands
+// past their expiry are marked expired first (and never handed out); the
+// agent checks expiry, endpoint and integrity again before acting.
 router.get('/commands', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
+
+  const nowIso = new Date().toISOString();
+  const { error: expireError } = await supabase
+    .from('remote_commands')
+    .update({ status: 'expired', result_code: 'expired', result: 'expired before the agent picked it up' })
+    .eq('endpoint_id', endpoint.id)
+    .eq('status', 'pending')
+    .lt('expires_at', nowIso);
+  if (expireError) {
+    console.error('[commands] expiry sweep failed:', expireError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
 
   const { data, error } = await supabase
     .from('remote_commands')
@@ -1613,7 +1748,15 @@ router.get('/commands', async (req, res) => {
   return res.status(200).json({ commands: data || [] });
 });
 
-// POST /api/agents/commands/:id/ack -- UNCHANGED from main.
+// POST /api/agents/commands/:id/ack
+// Status report for one of this endpoint's commands. Lifecycle (enforced by
+// the remote_commands_guard trigger, 0061):
+//   pending -> acknowledged -> [accepted -> executing ->] completed | failed |
+//   partially_succeeded   (and expired / cancelled before execution).
+// Acknowledged only means the agent received it. Re-sending the current
+// status is a no-op (idempotent); a finished command never changes.
+// enforcement_result (enforcement commands, on completion): the structured
+// result, stored in enforcement_results and linked to the command.
 router.post('/commands/:id/ack', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
@@ -1623,17 +1766,58 @@ router.post('/commands/:id/ack', async (req, res) => {
     return res.status(400).json({ error: 'invalid command id' });
   }
 
-  const { status, result } = req.body || {};
-  if (!status || !VALID_COMMAND_STATUSES.has(status) || status === 'pending') {
-    return res.status(400).json({ error: 'status must be one of: acknowledged, completed, failed' });
+  const { status, result, enforcement_result: enforcementResult } = req.body || {};
+  if (!status || !isValidAckStatus(status)) {
+    return res.status(400).json({ error: `status must be one of: ${COMMAND_STATUSES.filter((s) => s !== 'pending').join(', ')}` });
   }
-  if (result !== undefined && result !== null && typeof result !== 'string') {
-    return res.status(400).json({ error: 'result must be a string or null' });
+  if (result !== undefined && result !== null && (typeof result !== 'string' || result.length > 4000)) {
+    return res.status(400).json({ error: 'result must be a string (at most 4000 characters) or null' });
+  }
+  if (enforcementResult !== undefined && enforcementResult !== null) {
+    const invalid = validateEnforcementResult(enforcementResult);
+    if (invalid) return res.status(400).json({ error: `enforcement_result: ${invalid}` });
+    if (enforcementResult.remote_command_id !== id) {
+      return res.status(400).json({ error: 'enforcement_result must belong to this command' });
+    }
+    if (!FINAL_COMMAND_STATUSES.has(status)) {
+      return res.status(400).json({ error: 'enforcement_result is only accepted with a final status' });
+    }
+  }
+
+  const { data: current, error: currentError } = await supabase
+    .from('remote_commands')
+    .select('*')
+    .eq('id', id)
+    .eq('endpoint_id', endpoint.id)
+    .maybeSingle();
+  if (currentError) {
+    console.error('[commands] ack lookup failed:', currentError.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  if (!current) {
+    return res.status(404).json({ error: 'command not found for this endpoint' });
+  }
+  if (current.status === status && FINAL_COMMAND_STATUSES.has(status)) {
+    return res.status(200).json(current); // a repeated final report: nothing changes
+  }
+
+  if (enforcementResult) {
+    const { error: resultError } = await supabase
+      .from('enforcement_results')
+      .upsert(toEnforcementResultRow(enforcementResult, endpoint.id), { onConflict: 'id', ignoreDuplicates: true });
+    if (resultError) {
+      console.error('[commands] enforcement result store failed:', resultError.message);
+      return res.status(resultError.code === '23514' || resultError.code === '23503' ? 400 : 500).json({ error: 'could not store the enforcement result' });
+    }
   }
 
   const update = { status };
   if (result !== undefined) {
     update.result = result;
+  }
+  if (enforcementResult) {
+    update.enforcement_result_id = enforcementResult.result_id;
+    update.result_code = enforcementResult.result_code;
   }
 
   const { data, error } = await supabase
@@ -1645,6 +1829,9 @@ router.post('/commands/:id/ack', async (req, res) => {
     .maybeSingle();
 
   if (error) {
+    if (error.code === '23514') {
+      return res.status(409).json({ error: `command status ${current.status} cannot change to ${status}` });
+    }
     console.error('[commands] ack failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
   }
@@ -1653,6 +1840,52 @@ router.post('/commands/:id/ack', async (req, res) => {
   }
 
   return res.status(200).json(data);
+});
+
+// POST /api/agents/enforcement-results
+// Batch of structured results from the agent's Central Enforcement Engine
+// (policy-driven, module-reported, agent-lifecycle and remote). Idempotent
+// on the agent's result id. A result naming a remote command that is not
+// this endpoint's is refused.
+router.post('/enforcement-results', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const results = req.body?.results;
+  if (!Array.isArray(results) || results.length === 0 || results.length > 200) {
+    return res.status(400).json({ error: 'results must be a non-empty array of at most 200 results' });
+  }
+  for (let i = 0; i < results.length; i += 1) {
+    const invalid = validateEnforcementResult(results[i]);
+    if (invalid) return res.status(400).json({ error: `results[${i}]: ${invalid}` });
+  }
+
+  const commandIds = [...new Set(results.map((r) => r.remote_command_id).filter(Boolean))];
+  if (commandIds.length > 0) {
+    const { data: owned, error: ownedError } = await supabase
+      .from('remote_commands')
+      .select('id')
+      .eq('endpoint_id', endpoint.id)
+      .in('id', commandIds);
+    if (ownedError) {
+      console.error('[enforcement-results] command lookup failed:', ownedError.message);
+      return res.status(500).json({ error: 'internal error' });
+    }
+    const ownedIds = new Set((owned || []).map((c) => c.id));
+    const foreign = commandIds.find((c) => !ownedIds.has(c));
+    if (foreign) return res.status(400).json({ error: 'a result names a remote command of another endpoint' });
+  }
+
+  const rows = results.map((r) => toEnforcementResultRow(r, endpoint.id));
+  const { data, error } = await supabase
+    .from('enforcement_results')
+    .upsert(rows, { onConflict: 'id', ignoreDuplicates: true })
+    .select('id');
+  if (error) {
+    console.error('[enforcement-results] insert failed:', error.message);
+    return res.status(error.code === '23514' || error.code === '23503' ? 400 : 500).json({ error: 'could not store enforcement results' });
+  }
+  return res.status(200).json({ inserted: (data || []).length });
 });
 
 // POST /api/agents/uninstall-token/verify

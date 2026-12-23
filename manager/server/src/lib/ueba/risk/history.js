@@ -1,4 +1,4 @@
-// Stored score history (migration 0066). Recording never breaks the caller.
+// Stored score history (migration 0069). Recording never breaks the caller.
 'use strict';
 const { getRanking } = require('./rankingService');
 const { getActiveSettings } = require('./riskSettings');
@@ -33,7 +33,7 @@ async function listHistory(client, kind, id, limit = 30) {
   const { data, error } = await client.from('risk_score_history')
     .select('score,level,formula_version,config_hash,settings_version,sources,recorded_at')
     .eq('entity_kind', kind).eq('entity_id', id).order('recorded_at', { ascending: false }).limit(limit);
-  if (error) return { available: false, items: [] }; // e.g. 0066 not applied yet
+  if (error) return { available: false, items: [] }; // e.g. 0069 not applied yet
   return { available: true, items: data || [] };
 }
 module.exports = { recordHistory, listHistory };

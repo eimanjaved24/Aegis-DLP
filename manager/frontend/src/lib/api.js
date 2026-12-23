@@ -114,6 +114,26 @@ export function deletePolicy(id) {
   return request(`/api/policies/${id}`, { method: 'DELETE' });
 }
 
+// Policy version history (migration 0059).
+export function fetchPolicyVersions(id) {
+  return request(`/api/policies/${id}/versions`);
+}
+
+export function fetchPolicyVersion(id, version) {
+  return request(`/api/policies/${id}/versions/${version}`);
+}
+
+export function comparePolicyVersions(id, from, to) {
+  return request(`/api/policies/${id}/versions/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+}
+
+export function rollbackPolicy(id, version, changeNote) {
+  return request(`/api/policies/${id}/rollback`, {
+    method: 'POST',
+    body: JSON.stringify({ version, change_note: changeNote || undefined }),
+  });
+}
+
 export function fetchPolicySyncStatus(id) {
   return request(`/api/policies/${id}/sync-status`);
 }
@@ -395,6 +415,12 @@ export function fetchAuditLogs(filters = {}) {
   return request(`/api/audit-logs?${params.toString()}`);
 }
 
+// Audit log hash-chain check (migration 0073): { ok, checked, total,
+// firstBadSeq, firstBadId, reason, checkedAt }.
+export function fetchAuditLogIntegrity() {
+  return request('/api/audit-logs/integrity');
+}
+
 function usbQuery(path, filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -454,6 +480,24 @@ export function fetchScreenshotEvents(filters = {}) {
   return usbQuery('/api/screenshot-events', filters);
 }
 
+// Webcam security (migration 0067; admin / auditor / super_admin).
+export function fetchWebcamEvents(filters = {}) {
+  return usbQuery('/api/webcam-events', filters);
+}
+
+export function fetchWebcamEvent(id) {
+  return usbQuery(`/api/webcam-events/${encodeURIComponent(id)}`);
+}
+
+export function fetchWebcamStatus() {
+  return usbQuery('/api/webcam-security/status');
+}
+
+// Outbound email DLP (migration 0074; admin / auditor / super_admin).
+export function fetchEmailDlpEvents(filters = {}) {
+  return usbQuery('/api/email-dlp-events', filters);
+}
+
 // UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
 // paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
 function uebaGet(path, query = {}) {
@@ -471,6 +515,7 @@ export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encod
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
 export const fetchUebaRanking = (params) => uebaGet(`/api/ueba/risk/ranking?${new URLSearchParams(params)}`);
 export const fetchUebaRiskSettings = () => uebaGet('/api/ueba/risk/settings');
+export const fetchUebaAutoEnforcements = (limit = 20) => uebaGet('/api/ueba/risk/auto-enforcements', { limit });
 export const saveUebaRiskSettings = (settings, note) => request('/api/ueba/risk/settings', { method: 'PUT', body: JSON.stringify({ settings, note }) });
 export const fetchUebaEscalations = (status, filters = {}) => uebaGet('/api/ueba/risk/escalations', { status, ...filters });
 export const fetchUebaExplain = (kind, id) => uebaGet(`/api/ueba/risk/explain/${kind}/${String(id).split('/').map(encodeURIComponent).join('/')}`);
@@ -490,4 +535,33 @@ export const fetchUebaSessions = (query) => uebaGet('/api/ueba/sessions', query)
 // admin / super_admin only (the server enforces it; the UI hides the buttons).
 export function transitionUebaAlert(id, action, body = {}) {
   return request(`/api/ueba/alerts/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+// Enforcement Center (routes/enforcement.js; admin/auditor/super_admin).
+export function fetchEnforcementResults(filters = {}) {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(filters)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  }
+  return request(`/api/enforcement/results?${params.toString()}`);
+}
+export function fetchEnforcementSummary(days = 7) {
+  return request(`/api/enforcement/summary?days=${encodeURIComponent(days)}`);
+}
+export function fetchEnforcementResult(id) {
+  return request(`/api/enforcement/results/${encodeURIComponent(id)}`);
+}
+export function fetchEnforcementCommands(endpointId) {
+  return request(`/api/enforcement/commands${endpointId ? `?endpoint_id=${encodeURIComponent(endpointId)}` : ''}`);
+}
+export function fetchEnforcementCommandHistory(id) {
+  return request(`/api/enforcement/commands/${encodeURIComponent(id)}/history`);
+}
+// Remote enforcement command (admin/super_admin with MFA). body:
+// { command_type, parameters, confirm_target?, reason?, expires_in_minutes?, idempotency_key? }
+export function issueEnforcementCommand(endpointId, body) {
+  return request(`/api/endpoints/${endpointId}/commands`, { method: 'POST', body: JSON.stringify(body) });
+}
+export function cancelCommand(endpointId, commandId) {
+  return request(`/api/endpoints/${endpointId}/commands/${commandId}/cancel`, { method: 'POST' });
 }

@@ -141,7 +141,7 @@ public class WebcamCaptureLifecycleTests
         var provider = new FakeWebcamProvider();
         await using var service = NewService(provider, Enabled(o => o with { CaptureFps = 500, BufferSize = 0 }), out _);
 
-        Assert.Equal(5, service.Options.CaptureFps);
+        Assert.Equal(WebcamCaptureOptions.MaxFps, service.Options.CaptureFps);
         Assert.Equal(1, service.Options.BufferSize);
         await service.StartAsync(); // must still work
         Assert.Equal(WebcamCaptureState.Running, service.GetStatus().State);

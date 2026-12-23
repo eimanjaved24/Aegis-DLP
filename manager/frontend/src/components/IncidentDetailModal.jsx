@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Modal from './Modal';
+import IncidentExplanation from './IncidentExplanation';
 import { updateIncident } from '../lib/api';
 import { SOURCE_LABELS, STATUS_LABELS, ACTION_LABELS } from './incidentLabels';
 
@@ -35,21 +36,23 @@ export default function IncidentDetailModal({ incident, onClose, onSaved }) {
   }
 
   return (
-    <Modal title="Incident details" onClose={onClose}>
-      <div className="space-y-4">
-        <div className="space-y-1 text-sm">
-          <Row label="Endpoint" value={endpointName} />
-          <Row label="Source" value={SOURCE_LABELS[incident.source] || incident.source} />
-          <Row label="Action" value={ACTION_LABELS[incident.action_taken] || incident.action_taken} />
-          <Row label="Reported" value={new Date(incident.created_at).toLocaleString()} />
-          <Row label="Last updated" value={new Date(incident.updated_at).toLocaleString()} />
-          {incident.file_path && <Row label="File" value={incident.file_path} mono />}
-          {incident.resolver?.email && <Row label="Resolved by" value={incident.resolver.email} />}
-        </div>
-
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Summary</p>
-          <p className="mt-1 text-sm text-slate-700">{incident.summary}</p>
+    <Modal title="Incident details" onClose={onClose} wide>
+      <p className="mb-4 text-sm text-slate-500">
+        <b className="text-slate-900">{SOURCE_LABELS[incident.source] || incident.source}</b> on{' '}
+        <b className="text-slate-900">{endpointName}</b> · {new Date(incident.created_at).toLocaleString()} ·{' '}
+        {ACTION_LABELS[incident.action_taken] || incident.action_taken}
+      </p>
+      <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="min-w-0 space-y-3">
+          <IncidentExplanation incidentId={incident.id} />
+          <details className="px-3 text-sm">
+            <summary className="cursor-pointer text-slate-500">Technical details</summary>
+            <div className="mt-2 space-y-1">
+              <p className="break-words text-slate-700">{incident.summary}</p>
+              {incident.file_path && <Row label="File" value={incident.file_path} mono />}
+              <Row label="Last updated" value={new Date(incident.updated_at).toLocaleString()} />
+            </div>
+          </details>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -80,6 +83,7 @@ export default function IncidentDetailModal({ incident, onClose, onSaved }) {
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
+          {incident.resolver?.email && <p className="text-xs text-slate-500">Resolved by {incident.resolver.email}</p>}
           {error && <p className="text-sm text-red-600">{error}</p>}
           <button
             type="submit"
