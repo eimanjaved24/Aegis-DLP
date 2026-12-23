@@ -340,7 +340,10 @@ public sealed record PrintPolicySnapshot(
         var monitor = Enabled(PrintPolicyTypes.MonitorPrinting);
         var block = Enabled(PrintPolicyTypes.BlockSensitivePrinting);
         var legacy = Enabled(PrintPolicyTypes.LegacyBlockPrinting);
-        var settings = PrintSecuritySettings.From(block?.PrintConfig, monitor?.PrintConfig, inspectDefault: block is not null);
+        // A policy saved with every setting at its default has no print_config; it
+        // is still the blocking policy, so From must not take it for absent.
+        var blockConfig = block is null ? null : block.PrintConfig ?? new PrintConfig();
+        var settings = PrintSecuritySettings.From(blockConfig, monitor?.PrintConfig, inspectDefault: block is not null);
         return new PrintPolicySnapshot(monitor is not null, block is not null, legacy is not null, settings, resolvedHash,
             monitor?.Id, block?.Id, legacy?.Id,
             monitor is null ? null : PolicyProvenance.Of(monitor, resolvedHash),

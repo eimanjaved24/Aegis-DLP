@@ -30,6 +30,25 @@ public class PrintSecurityTests
         Assert.Equal(expected, s.HoldJobsForInspection);
     }
 
+    [Fact]
+    public void BlockingPolicySavedWithDefaults_HoldsAndBlocks_DespiteMonitoringThatDoesNotHold()
+    {
+        // An all-default policy is stored with no print_config at all.
+        var snapshot = PrintPolicySnapshot.FromPolicies(new List<PolicyItem>
+        {
+            new("m", PrintPolicyTypes.MonitorPrinting, true, "2026-10-10T00:00:00Z", PrintConfig: new PrintConfig(HoldJobsForInspection: false)),
+            new("b", PrintPolicyTypes.BlockSensitivePrinting, true, "2026-10-10T00:00:00Z", PrintConfig: null),
+        }, "h");
+        Assert.True(snapshot.Settings.HoldJobsForInspection);
+
+        var spooler = new FakeSpooler();
+        var job = Job();
+        spooler.Add(job, Xps(FixedPage("Card on file: " + CardGrouped)));
+        var e = PrintHarness.Run(spooler, new ListSink(), Printer(), job, snapshot)!;
+        Assert.Equal(new[] { PrintJobCommand.Pause, PrintJobCommand.Delete }, spooler.CommandsFor(job.JobId));
+        Assert.Equal((PrintOutcomes.Blocked, PrintHoldResults.Deleted), (e.Outcome, e.HoldResult));
+    }
+
     [Theory]
     [InlineData("*4111 1111 1111 1111 - Notepad", "***** 1111 - Notepad")]
     [InlineData("Card 4532-0151-1283-0366.docx", "Card **** 0366.docx")]
