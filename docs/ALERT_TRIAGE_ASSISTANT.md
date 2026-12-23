@@ -1,6 +1,7 @@
 # Alert Triage Assistant
 
-A chat page in the console (**Overview → Triage Assistant**) for admin and super_admin. It answers:
+A chat panel in the console for admin and super_admin. The **Assistant** button in the top bar
+opens it over any page; closing it keeps the conversation. It answers:
 
 - what to look at first, and why
 - what happened in an incident, and what to check next
@@ -21,7 +22,7 @@ migration is needed.
 | Cost | none | each question costs money, usually several requests |
 
 If the AI fails or its answer is refused, the page shows the built-in answer and says why. Each person
-can switch the AI off with the checkbox above the chat.
+can switch the AI off with the checkbox under the question.
 
 `TRIAGE_AI_MODEL` changes the model. The default, Claude Opus 5.6, requires Anthropic's 30-day data
 retention. If it declines a request, another Claude model may answer; the page shows which one did.
@@ -77,7 +78,7 @@ been measured against real incidents. They only sort this list; no severity or r
 | `manager/server/src/lib/triage/builtIn.js` | recognises questions without AI |
 | `manager/server/src/lib/triage/aliases.js` | stand-ins for names |
 | `manager/server/src/lib/triage/ai.js` | AI requests, tools and checks |
-| `manager/frontend/src/components/TriageAssistantPage.jsx` | the page |
+| `manager/frontend/src/components/TriageAssistant.jsx` | the panel |
 
 ```
 cd manager/server

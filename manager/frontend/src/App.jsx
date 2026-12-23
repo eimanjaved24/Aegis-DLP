@@ -18,7 +18,7 @@ import ScreenshotActivityPage from './components/ScreenshotActivityPage';
 import WebcamSecurityPage from './components/WebcamSecurityPage';
 import NetworkMonitoringPage from './components/NetworkMonitoringPage';
 import IncidentsPage from './components/IncidentsPage';
-import TriageAssistantPage from './components/TriageAssistantPage';
+import TriageAssistant from './components/TriageAssistant';
 import AlertCenter from './components/AlertCenter';
 import DesktopNotifier from './components/DesktopNotifier';
 import ReportsPage from './components/ReportsPage';
@@ -105,7 +105,6 @@ function AppShell() {
     { id: 'network', label: 'Network Monitoring' },
     ...(ENFORCEMENT_ROLES.has(role) ? [{ id: 'enforcement', label: 'Enforcement Center' }] : []),
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
-    ...(INCIDENTS_ROLES.has(role) ? [{ id: 'triage', label: 'Triage Assistant' }] : []),
     ...(UEBA_ROLES.has(role) ? [{ id: 'ueba', label: 'User Behaviour (UEBA)' }] : []),
     ...(UEBA_ROLES.has(role) ? [{ id: 'central-security', label: 'Security Intelligence' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
@@ -125,6 +124,7 @@ function AppShell() {
       tab={tab}
       onTab={setTab}
       onSignOut={signOut}
+      assistant={INCIDENTS_ROLES.has(role) ? TriageAssistant : null}
       extras={
         <>
           <AlertCenter />
@@ -144,7 +144,6 @@ function AppShell() {
       {tab === 'network' && <NetworkMonitoringPage />}
       {tab === 'enforcement' && ENFORCEMENT_ROLES.has(role) && <EnforcementCenterPage />}
       {tab === 'incidents' && <IncidentsPage />}
-      {tab === 'triage' && INCIDENTS_ROLES.has(role) && <TriageAssistantPage />}
       {tab === 'ueba' && UEBA_ROLES.has(role) && <UebaPage />}
       {tab === 'central-security' && UEBA_ROLES.has(role) && <CentralSecurityPage />}
       {tab === 'reports' && <ReportsPage />}

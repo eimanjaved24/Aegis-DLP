@@ -16,7 +16,7 @@ import LiveMap from './LiveMap';
 // Which sidebar group each tab id belongs to. Tabs the App adds later that are
 // not listed here still appear, under "MORE", so nothing silently disappears.
 const GROUPS = [
-  ['OVERVIEW', ['dashboard', 'charts', 'live-map', 'incidents', 'triage', 'ueba', 'central-security']],
+  ['OVERVIEW', ['dashboard', 'charts', 'live-map', 'incidents', 'ueba', 'central-security']],
   ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'webcam-security', 'network', 'enforcement']],
   ['ADMIN', ['reports', 'notifications', 'login-history', 'audit-log', 'users', 'security']],
 ];
@@ -28,7 +28,6 @@ const NAV_ICONS = {
   charts: Activity,
   'live-map': MapPin,
   incidents: TriangleAlert,
-  triage: MessageSquare,
   'central-security': ShieldAlert,
   endpoints: Monitor,
   policies: ClipboardCheck,
@@ -79,13 +78,16 @@ function Opts({ name, value, list, onPick, t }) {
   );
 }
 
-export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, children }) {
+export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, assistant: Assistant, children }) {
   const { prefs, set, reset } = useConsolePrefs();
   const t = makeT(prefs.lang);
   const [drawer, setDrawer] = useState(false);
   const [replay, setReplay] = useState(0);
   const [q, setQ] = useState('');
   const search = useRef(null);
+  // The Triage Assistant is a side panel over any page. It stays mounted once opened, so closing it keeps the conversation.
+  const [assistant, setAssistant] = useState({ used: false, open: false });
+  const assistantButton = useRef(null);
   const openIncidents = useOpenIncidents();
 
   // Ctrl/Cmd+K focuses the jump box; Escape closes the drawer.
@@ -180,6 +182,12 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, chil
               )}
             </div>
             <span className="ac-sp" />
+            {Assistant && (
+              <button ref={assistantButton} className="ac-btn ghost" type="button" aria-label={t('Triage Assistant')} title={t('Triage Assistant')} aria-expanded={assistant.open} onClick={() => setAssistant({ used: true, open: !assistant.open })}>
+                <MessageSquare size={16} aria-hidden="true" style={{ display: 'inline', verticalAlign: '-3px', marginInlineEnd: 6 }} />
+                {t('Assistant')}
+              </button>
+            )}
             <button className="ac-btn ghost" type="button" onClick={() => set('mode', prefs.mode === 'light' ? 'dark' : 'light')}>
               {t(prefs.mode === 'light' ? 'Dark mode' : 'Light mode')}
             </button>
@@ -195,6 +203,12 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, chil
           {!CONSOLE_TABS.has(tab) && <div className="ac-legacy">{children}</div>}
         </main>
       </div>
+
+      {Assistant && assistant.used && (
+        <div className="ac-legacy" style={{ padding: 0 }}>
+          <Assistant open={assistant.open} onClose={() => { setAssistant({ used: true, open: false }); assistantButton.current?.focus(); }} />
+        </div>
+      )}
 
       <div className={`ac-scrim${drawer ? ' open' : ''}`} onClick={() => setDrawer(false)} />
       <div className={`ac-drawer${drawer ? ' open' : ''}`} role="dialog" aria-modal="true" aria-label={t('Customize')} aria-hidden={!drawer}>

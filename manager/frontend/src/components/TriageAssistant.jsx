@@ -13,10 +13,10 @@ const BAND = {
 const STARTERS = ['What should I look at first?', 'Give me an overview', 'Which critical alerts are not acknowledged?', 'Who changed a policy this week?'];
 const MAX_QUESTION = 1000;
 
-// Chat about open incidents, alerts and the audit log. It only reads; an
-// incident is changed in its own window, which opens from here.
-export default function TriageAssistantPage() {
-  const queue = useLoad(fetchTriageQueue, []);
+// Side panel with a chat about open incidents, alerts and the audit log. It only
+// reads; an incident is changed in its own window, which opens from here.
+export default function TriageAssistant({ open: shown, onClose }) {
+  const queue = useLoad(fetchTriageQueue, [shown]); // up to date each time it opens
   const [turns, setTurns] = useState([]);
   const [conversation, setConversation] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -61,31 +61,48 @@ export default function TriageAssistantPage() {
     try { setOpen(await fetchTriageIncident(id)); } catch (err) { setOpenError(`The incident could not be opened: ${err.message}`); }
   }
 
+  // Escape closes the panel, but not from behind an open incident.
+  useEffect(() => {
+    if (!shown || open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [shown, open, onClose]);
+
   return (
-    <div className="space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold text-slate-900">Alert Triage Assistant</h2>
-        <p className="text-sm text-slate-500">Ask what to handle first, why an incident was raised, or who changed a setting. The assistant only reads. You make the decisions.</p>
-      </div>
-      {openError && <ErrorBox message={openError} />}
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <Chat turns={turns} busy={busy} ask={ask} onOpen={openIncident} onStartOver={startOver} aiAvailable={aiAvailable} useAi={useAi} setUseAi={setUseAi} />
-        <Queue queue={queue} busy={busy} onOpen={openIncident} onExplain={(id) => ask('Explain this incident', id)} />
-      </div>
+    <>
+      <aside aria-label="Alert Triage Assistant" hidden={!shown} className={`fixed inset-y-0 end-0 z-40 w-full max-w-xl flex-col border-s border-slate-200 bg-white shadow-xl ${shown ? 'flex' : ''}`}>
+        <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Alert Triage Assistant</h2>
+            <p className="text-xs text-slate-500">It only reads. You make the decisions.</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {turns.length > 0 && <button type="button" onClick={startOver} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">New conversation</button>}
+            <button type="button" aria-label="Close the assistant" onClick={onClose} className="rounded-md px-2 py-1 text-slate-700 hover:bg-slate-100">✕</button>
+          </div>
+        </header>
+        {openError && <div className="p-3"><ErrorBox message={openError} /></div>}
+        <Chat turns={turns} busy={busy} ask={ask} onOpen={openIncident} aiAvailable={aiAvailable} useAi={useAi} setUseAi={setUseAi} shown={shown}>
+          <Queue queue={queue} busy={busy} onOpen={openIncident} onExplain={(id) => ask('Explain this incident', id)} />
+        </Chat>
+      </aside>
       {open && <IncidentDetailModal incident={open} onClose={() => setOpen(null)} onSaved={queue.retry} />}
-    </div>
+    </>
   );
 }
 
-function Chat({ turns, busy, ask, onOpen, onStartOver, aiAvailable, useAi, setUseAi }) {
+function Chat({ turns, busy, ask, onOpen, aiAvailable, useAi, setUseAi, shown, children }) {
   const [draft, setDraft] = useState('');
   const log = useRef(null); const input = useRef(null);
   const last = turns[turns.length - 1];
 
+  useEffect(() => { if (shown) input.current?.focus(); }, [shown]);
+
   // Show the newest question at the top of the log, so a long answer is read from its start.
   useEffect(() => {
     const box = log.current; const el = box?.querySelector('[data-turn]:last-of-type');
-    if (el) box.scrollTop = el.offsetTop - box.offsetTop - 8;
+    if (box) box.scrollTop = el ? el.offsetTop - box.offsetTop - 8 : 0;
   }, [turns.length, last?.answer, last?.error]);
 
   function submit(e) {
@@ -96,21 +113,15 @@ function Chat({ turns, busy, ask, onOpen, onStartOver, aiAvailable, useAi, setUs
   const send = (q) => { ask(q); input.current?.focus(); };
 
   return (
-    <section aria-label="Conversation" className="flex min-w-0 flex-col rounded-lg border border-slate-200 bg-white">
-      <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-2">
-        {aiAvailable ? (
-          <label className="flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Answer with AI (Claude)
-          </label>
-        ) : <p className="text-sm text-slate-500">Built-in answers, no AI</p>}
-        <button type="button" onClick={onStartOver} disabled={!turns.length} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50">New conversation</button>
-      </div>
-
-      <div ref={log} role="log" aria-live="polite" aria-busy={busy} className="h-[28rem] space-y-5 overflow-y-auto p-4 text-sm text-slate-700">
+    <section aria-label="Conversation" className="flex min-h-0 flex-1 flex-col">
+      <div ref={log} role="log" aria-live="polite" aria-busy={busy} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-sm text-slate-700">
         {!turns.length && (
-          <div className="space-y-3">
-            <p>Pick a question or type your own. You can name a device or a person.</p>
-            <Suggestions list={STARTERS} onPick={send} disabled={busy} />
+          <div className="space-y-5">
+            <div className="space-y-3">
+              <p>Pick a question or type your own. You can name a device or a person.</p>
+              <Suggestions list={STARTERS} onPick={send} disabled={busy} />
+            </div>
+            {children}
           </div>
         )}
         {turns.map((t, i) => (
@@ -134,6 +145,11 @@ function Chat({ turns, busy, ask, onOpen, onStartOver, aiAvailable, useAi, setUs
           />
           <button type="submit" disabled={busy || !draft.trim()} className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">Ask</button>
         </div>
+        {aiAvailable && (
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Answer with AI (Claude)
+          </label>
+        )}
         {aiAvailable && useAi && <p className="text-xs text-slate-500">Known device, user, account and policy names are replaced before your question goes to the AI service. Do not type passwords or personal data.</p>}
       </form>
     </section>
@@ -144,7 +160,7 @@ function Suggestions({ list, onPick, disabled }) {
   return (
     <div className="flex flex-wrap gap-2">
       {list.map((q) => (
-        <button key={q} type="button" disabled={disabled} onClick={() => onPick(q)} className="rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50">{q}</button>
+        <button key={q} type="button" disabled={disabled} onClick={() => onPick(q)} className="rounded-2xl border border-slate-300 bg-slate-100 px-3 py-1.5 text-start text-xs font-medium text-slate-900 hover:border-slate-400 disabled:opacity-50">{q}</button>
       ))}
     </div>
   );
@@ -234,24 +250,28 @@ function Queue({ queue, busy, onOpen, onExplain }) {
       </div>
       {error && <ErrorBox message={error} onRetry={retry} />}
       {data && !data.items.length && <Empty>No open incidents.</Empty>}
-      {data?.items.map((x) => {
-        const [text, style] = BAND[x.band];
-        return (
-          <article key={x.id} className="space-y-1 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
-            <div className="flex items-center justify-between gap-2">
-              <Badge className={style} title={`${x.score} points. Used only to sort this list.`}>{text}</Badge>
-              <span className="text-xs text-slate-500">{formatRelativeTime(x.created_at)}</span>
-            </div>
-            <p className="break-words font-medium text-slate-900">{SOURCE_LABELS[x.source] || x.source} on {x.device}</p>
-            <p className="line-clamp-2 break-words text-xs" title={x.summary}>{x.summary}</p>
-            <p className="text-xs text-slate-500">{x.reasons.join('; ') || 'nothing stands out'}{x.similar > 0 && `. ${x.similar} more like this`}</p>
-            <div className="flex gap-3 text-xs font-medium">
-              <button type="button" onClick={() => onOpen(x.id)} className="text-slate-900 underline">Open</button>
-              <button type="button" disabled={busy} onClick={() => onExplain(x.id)} className="text-slate-900 underline disabled:opacity-50">Ask about it</button>
-            </div>
-          </article>
-        );
-      })}
+      {data?.items.length > 0 && (
+        <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200">
+          {data.items.map((x) => {
+            const [text, style] = BAND[x.band];
+            return (
+              <li key={x.id} className="space-y-1 p-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Badge className={style} title={`${x.score} points. Used only to sort this list.`}>{text}</Badge>
+                  <span className="min-w-0 break-words font-medium text-slate-900">{SOURCE_LABELS[x.source] || x.source} on {x.device}</span>
+                  <span className="ms-auto text-xs text-slate-500">{formatRelativeTime(x.created_at)}</span>
+                </div>
+                <p className="truncate text-xs text-slate-500" title={`${x.summary}\n\nWhy: ${x.reasons.join('; ')}`}>{x.summary}</p>
+                <div className="flex gap-3 text-xs font-medium">
+                  <button type="button" onClick={() => onOpen(x.id)} className="text-slate-900 underline">Open</button>
+                  <button type="button" disabled={busy} onClick={() => onExplain(x.id)} className="text-slate-900 underline disabled:opacity-50">Ask about it</button>
+                  {x.similar > 0 && <span className="ms-auto font-normal text-slate-500">{x.similar} more like this</span>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {data?.notes.map((n) => <p key={n} className="text-xs text-slate-500">{n}</p>)}
     </section>
   );

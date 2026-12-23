@@ -311,7 +311,8 @@
 
 .ac-sw {
    position: relative;
-   flex: 0 1 300px
+   flex: 100 1 170px;
+   max-width: 300px
 }
 
 .ac-search {
