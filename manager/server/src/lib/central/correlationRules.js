@@ -111,12 +111,43 @@ function scoreGroup({ rule, evidence, links, windowSeconds, extraPoints = [] }) 
   return { score, strength, identity, breakdown, limits, modules: [...modules].sort() };
 }
 
+// Time windows over one list of events: for every event, the events at most
+// windowMs before it (events at the same instant included). Only windows that no
+// later window contains are returned, because evaluatePool drops the contained
+// ones anyway. Linear after the sort: building every window's evidence first made
+// a burst of a few thousand events (a bulk delete on a USB drive) quadratic and
+// blocked the whole manager process for tens of seconds.
+// Returns { events (sorted), windows: [{ lo, hi, end }] }, hi inclusive.
+function slidingWindows(list, windowMs) {
+  const events = [...list].sort((a, b) => ts(a) - ts(b));
+  const times = events.map(ts);
+  const windows = [];
+  let lo = 0;
+  for (let i = 0; i < events.length;) {
+    let hi = i;
+    while (hi + 1 < events.length && times[hi + 1] === times[i]) hi += 1;
+    while (times[lo] < times[i] - windowMs) lo += 1;
+    // The next instant's window starts at the same event: it contains this one.
+    const contained = hi + 1 < events.length && times[lo] >= times[hi + 1] - windowMs;
+    if (!contained) windows.push({ lo, hi, end: events[i] });
+    i = hi + 1;
+  }
+  return { events, windows };
+}
+
+// The part of a window that buildGroup can keep: the first MAX_EVIDENCE events and the anchor.
+function windowEvidence(events, { lo, hi, end }) {
+  const head = events.slice(lo, Math.min(hi + 1, lo + MAX_EVIDENCE));
+  return head.includes(end) ? head : [...head, end];
+}
+
 // Turns a rule's candidate into the object stored in the database.
+// candidate.total: how many events it stands for, when evidence lists only a part.
 function buildGroup(rule, candidate, config) {
   const unique = new Map();
   for (const x of candidate.evidence) if (!unique.has(x.event.event_id)) unique.set(x.event.event_id, x);
   let list = [...unique.values()].sort((a, b) => ts(a.event) - ts(b.event));
-  const total = list.length;
+  const total = Math.max(list.length, candidate.total || 0);
   if (list.length > MAX_EVIDENCE) {
     const anchorId = candidate.anchor.event_id;
     const kept = list.filter((x) => x.event.event_id === anchorId);
@@ -305,16 +336,16 @@ const RULES = [
       for (const e of ops) { const k = shortName(e.user_id); if (!byUser.has(k)) byUser.set(k, []); byUser.get(k).push(e); }
       const out = [];
       for (const list of byUser.values()) {
-        for (let i = 0; i < list.length; i += 1) {
-          const end = list[i];
-          const cluster = list.filter((e) => ts(e) <= ts(end) && ts(e) >= ts(end) - cfg.windowSeconds * 1000);
-          if (cluster.length < cfg.minEvents) continue;
-          const extra = Math.min(30, 5 * (cluster.length - cfg.minEvents + 1));
+        const { events, windows } = slidingWindows(list, cfg.windowSeconds * 1000);
+        for (const w of windows) {
+          const count = w.hi - w.lo + 1;
+          if (count < cfg.minEvents) continue;
+          const extra = Math.min(30, 5 * (count - cfg.minEvents + 1));
           out.push({
-            anchor: end, evidence: cluster.map((e) => ({ event: e, role: 'file_operation', basis: [], why: e.event_type })),
+            anchor: w.end, total: count, evidence: windowEvidence(events, w).map((e) => ({ event: e, role: 'file_operation', basis: [], why: e.event_type })),
             links: [],
-            extraPoints: [{ basis: 'event_count', weight: 20 + extra, detail: `${cluster.length} suspicious operations in ${cfg.windowSeconds / 60} minutes (threshold ${cfg.minEvents})` }],
-            summary: `${cluster.length} suspicious file operations by the same user within ${cfg.windowSeconds / 60} minutes.`,
+            extraPoints: [{ basis: 'event_count', weight: 20 + extra, detail: `${count} suspicious operations in ${cfg.windowSeconds / 60} minutes (threshold ${cfg.minEvents})` }],
+            summary: `${count} suspicious file operations by the same user within ${cfg.windowSeconds / 60} minutes.`,
           });
         }
       }
@@ -362,19 +393,21 @@ const RULES = [
       for (const e of bad) { const k = shortName(e.user_id); if (!byUser.has(k)) byUser.set(k, []); byUser.get(k).push(e); }
       const out = [];
       for (const list of byUser.values()) {
-        for (const end of list) {
-          const cluster = list.filter((e) => ts(e) <= ts(end) && ts(e) >= ts(end) - cfg.windowSeconds * 1000);
-          const modules = new Set(cluster.map((e) => e.source_module));
-          if (cluster.length < cfg.minEvents || modules.size < cfg.minModules) continue;
-          const counted = [...modules].reduce((n, m) => n + Math.min(cfg.perModuleCap, cluster.filter((e) => e.source_module === m).length), 0);
+        const { events, windows } = slidingWindows(list, cfg.windowSeconds * 1000);
+        for (const w of windows) {
+          const count = w.hi - w.lo + 1;
+          const modules = new Map();
+          for (let i = w.lo; i <= w.hi; i += 1) modules.set(events[i].source_module, (modules.get(events[i].source_module) || 0) + 1);
+          if (count < cfg.minEvents || modules.size < cfg.minModules) continue;
+          const counted = [...modules.values()].reduce((n, m) => n + Math.min(cfg.perModuleCap, m), 0);
           out.push({
-            anchor: end, evidence: cluster.map((e) => ({ event: e, role: 'violation', basis: [], why: `${e.policy_violation} by ${e.source_module}` })),
+            anchor: w.end, total: count, evidence: windowEvidence(events, w).map((e) => ({ event: e, role: 'violation', basis: [], why: `${e.policy_violation} by ${e.source_module}` })),
             links: [],
             extraPoints: [
-              { basis: 'event_count', weight: Math.min(40, counted * 10), detail: `${cluster.length} violations (at most ${cfg.perModuleCap} per module counted)` },
+              { basis: 'event_count', weight: Math.min(40, counted * 10), detail: `${count} violations (at most ${cfg.perModuleCap} per module counted)` },
               { basis: 'modules', weight: Math.min(20, (modules.size - 1) * 10), detail: `${modules.size} different modules` },
             ],
-            summary: `${cluster.length} policy violations from ${modules.size} modules by the same user within ${cfg.windowSeconds / 60} minutes.`,
+            summary: `${count} policy violations from ${modules.size} modules by the same user within ${cfg.windowSeconds / 60} minutes.`,
           });
         }
       }
@@ -411,4 +444,4 @@ const RULES = [
   },
 ];
 
-module.exports = { RULES, RULES_VERSION, LINK_WEIGHTS, THRESHOLDS, MAX_EVIDENCE, buildIndex, buildGroup, scoreGroup, identityOf, sensitivityOf, STRENGTH_ORDER };
+module.exports = { slidingWindows, RULES, RULES_VERSION, LINK_WEIGHTS, THRESHOLDS, MAX_EVIDENCE, buildIndex, buildGroup, scoreGroup, identityOf, sensitivityOf, STRENGTH_ORDER };

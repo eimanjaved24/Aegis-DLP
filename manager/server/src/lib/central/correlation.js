@@ -39,6 +39,9 @@ function loadCorrelationConfig(env = process.env, logger = console) {
   return config;
 }
 
+// How many events a candidate stands for (its evidence may list only a part).
+const size = (c) => c.total || c.evidence.length;
+
 // Pure: every group the rules find in one device's pool. `insufficient` counts
 // candidates that did not reach "weak".
 function evaluatePool(pool, config) {
@@ -49,11 +52,13 @@ function evaluatePool(pool, config) {
     const cfg = config[rule.id];
     if (!cfg || cfg.enabled === false) continue;
     const kept = [];
-    const candidates = rule.evaluate(ix, cfg).sort((a, b) => b.evidence.length - a.evidence.length);
+    const candidates = rule.evaluate(ix, cfg).sort((a, b) => size(b) - size(a));
     for (const c of candidates) {
       const ids = new Set(c.evidence.map((x) => x.event.event_id));
       // Overlapping clusters of one rule are the same finding: keep the biggest.
-      if (kept.some((k) => [...ids].every((id) => k.ids.has(id)))) continue;
+      // The anchor is looked up first because it usually settles the question.
+      const list = [...ids];
+      if (kept.some((k) => k.ids.has(c.anchor.event_id) && list.every((id) => k.ids.has(id)))) continue;
       kept.push({ ids, c });
     }
     for (const { c } of kept) {

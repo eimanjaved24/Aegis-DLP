@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 const { evaluatePool, loadCorrelationConfig, correlatePending } = require('../src/lib/central/correlation');
-const { RULES, scoreGroup, identityOf, buildGroup, MAX_EVIDENCE } = require('../src/lib/central/correlationRules');
+const { RULES, scoreGroup, identityOf, buildGroup, slidingWindows, MAX_EVIDENCE } = require('../src/lib/central/correlationRules');
 
 const quiet = { warn() {}, error() {}, log() {} };
 const T0 = Date.parse('2026-12-17T10:00:00Z');
@@ -28,6 +28,41 @@ const byRule = (r, id) => r.groups.filter((g) => g.rule_id === id);
 const scan = (o = {}) => ev({ source_module: 'file_classification', event_type: 'file.classified', file_path_hash: P1, classification: 'restricted', event_timestamp: at(-30), ...o });
 const usb = (o = {}) => ev({ source_module: 'usb', event_type: 'usb.connected', risk_indicators: ['class:mass_storage'], event_timestamp: at(-60), ...alice, ...o });
 const copy = (o = {}) => ev({ event_type: 'file.copy', file_location_type: 'usb', file_path_hash: P2, meta: { source_path_hash: P1 }, ...alice, ...o });
+
+describe('time windows', () => {
+  test('are exactly the windows no other window contains (compared with trying every event)', () => {
+    let seed = 7;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    for (let round = 0; round < 200; round += 1) {
+      const list = Array.from({ length: 1 + rnd(25) }, () => ev({ event_timestamp: at(rnd(60)) }))
+        .sort((a, b) => Date.parse(a.event_timestamp) - Date.parse(b.event_timestamp));
+      const ms = (1 + rnd(20)) * 1000;
+      const t = (e) => Date.parse(e.event_timestamp);
+      const every = list.map((end) => list.filter((e) => t(e) <= t(end) && t(e) >= t(end) - ms).map((e) => e.event_id));
+      const maximal = new Set(every.filter((w) => !every.some((o) => o.length > w.length && w.every((id) => o.includes(id)))).map(String));
+      const { events, windows } = slidingWindows(list, ms);
+      assert.deepEqual(new Set(windows.map((w) => String(events.slice(w.lo, w.hi + 1).map((e) => e.event_id)))), maximal);
+    }
+  });
+
+  test('a burst does not make the work quadratic: each candidate lists a bounded number of events', () => {
+    const burst = (o) => Array.from({ length: 4000 }, (_, i) => ev({ event_timestamp: at(i / 2), ...alice, ...o(i) }));
+    const cases = {
+      repeated_file_operations: burst(() => ({ event_type: 'file.delete', file_location_type: 'usb' })),
+      repeated_violations_cross_module: burst((i) => ({ source_module: i % 2 ? 'usb' : 'print', event_type: 'x', policy_violation: 'blocked' })),
+    };
+    for (const [id, pool] of Object.entries(cases)) {
+      const rule = RULES.find((r) => r.id === id);
+      const candidates = rule.evaluate({ pool, files: pool, scansByPath: new Map(), filesByHash: new Map() }, config()[id]);
+      assert.ok(candidates.length > 1, id);
+      assert.ok(candidates.every((c) => c.evidence.length <= MAX_EVIDENCE + 1), id);
+      const g = buildGroup(rule, candidates[0], config()[id]);
+      assert.equal(g.evidence.length, MAX_EVIDENCE);
+      assert.equal(g.events_total, candidates[0].total);
+      assert.equal(g.explanation.not_listed, candidates[0].total - MAX_EVIDENCE);
+    }
+  });
+});
 
 describe('rule: sensitive file to USB', () => {
   test('finds the copy, links it to the scan and the USB connection, and explains', () => {
