@@ -1,2 +1,4 @@
 # Model files are large and separately licensed; see README.md for where to get them.
-Model/
+# The fine-tuned model is kept in git, because the agent build needs it.
+Model/*
+!Model/fine-tuned/

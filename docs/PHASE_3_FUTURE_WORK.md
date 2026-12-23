@@ -2,7 +2,7 @@
 
 Status as of 24 December 2026, on `main`. This lists what is still open after the current phase:
 checks that remain, improvements to what exists, and features not built yet. Finished work is in the
-module documents and in `RISK_ENGINE_COMPLETION_REPORT.md`.
+module documents and in `RISK_ENGINE_COMPLETION_REPORT.md`; live results are in `LIVE_TEST_RESULTS.md`.
 
 **Priority:** High = affects how far results can be trusted, or blocks other work.
 Medium = clear improvement. Low = useful, but nothing depends on it.
@@ -74,7 +74,7 @@ These work in automated tests. Unless a row says otherwise, they have not been s
 ## 4. Before wider deployment
 
 - Settle the **licence of the webcam model**. It is based on Ultralytics YOLOv8 (AGPL-3.0 unless an
-  Enterprise licence is held).
+  Enterprise licence is held). The model file is in the public repository since 24 December 2026, with a notice beside it.
 - Measure **speed and database growth** with real data. Risk engine figures so far are synthetic.
 - Test on **several computers**. Most live checks used one Windows 11 laptop.
 
