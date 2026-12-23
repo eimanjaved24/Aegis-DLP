@@ -135,3 +135,13 @@ Still open: the four sources above; session explanation; a browser walk-through 
 screens; device criticality and ownership confidence in device risk; migration of the
 environment thresholds; correlated incidents as a risk input; team review of default weights,
 source rules and whether escalations include behaviour.
+
+## Second update, 23 December 2026
+
+`main` was merged into this branch. Built and tested on synthetic data only, not yet used
+live: device criticality in device risk, ownership confidence, and saved behaviour
+thresholds that replace `UEBA_RISK_LEVELS`. See `SESSION_AND_DEVICE_RISK.md` and
+`RISK_CONFIGURATION_GUIDE.md`. New migration: 0088 (one more audit action), not applied.
+Also fixed: reading the settings screen made the server keep those settings until a restart
+or the next save, so a change made by another server process was not picked up.
+These three items are no longer open in the list above; the rest of that list is.

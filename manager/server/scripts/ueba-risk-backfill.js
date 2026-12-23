@@ -30,7 +30,7 @@ const crypto = require('node:crypto');
 const { backfillUserRisk } = require('../src/lib/ueba/pipeline/backfill');
 const { listPipelineUsers } = require('../src/lib/ueba/pipeline/progress');
 const { acquireLock, renewLock, releaseLock } = require('../src/lib/ueba/detection/lock');
-const { JOB, loadPipelineConfigFromEnv } = require('../src/lib/ueba/risk/scheduler');
+const { JOB, loadPipelineConfig } = require('../src/lib/ueba/risk/scheduler');
 const { canonicalUserIdForQuery } = require('../src/lib/ueba/identity');
 const { normalizeTime } = require('../src/lib/ueba/contract');
 
@@ -82,7 +82,7 @@ async function* usersOf(client, args) {
 
 // -> { exitCode, summary }. deps: { owner, now, config }
 async function runBackfill(client, args, deps = {}) {
-  const config = deps.config || loadPipelineConfigFromEnv(process.env);
+  const config = deps.config || await loadPipelineConfig(client, process.env);
   const owner = deps.owner || `backfill-${process.pid}-${crypto.randomUUID()}`;
   const lock = await acquireLock(client, JOB, owner, LOCK_TTL_SECONDS);
   if (lock.error) return { exitCode: 1, summary: { status: 'failed', reason: 'lock_unavailable' } };

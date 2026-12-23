@@ -39,7 +39,9 @@
 
 const crypto = require('node:crypto');
 const { acquireLock, renewLock, releaseLock } = require('../detection/lock');
-const { loadRiskConfigFromEnv, configHash } = require('./riskConfig');
+const { loadRiskConfigFromEnv, resolveRiskConfig, configHash } = require('./riskConfig');
+const { getActiveSettings } = require('./riskSettings');
+const { missingTable } = require('./deviceContext');
 const { loadAlertConfigFromEnv } = require('../alerts/alertConfig');
 const { loadEscalationPolicyFromEnv } = require('../escalation/escalationPolicy');
 const { runUserRiskPipeline } = require('../pipeline/userPipeline');
@@ -88,6 +90,21 @@ function loadPipelineConfigFromEnv(env = process.env) {
   };
 }
 
+// The same, with the behaviour thresholds an administrator saved (if any).
+// Unreadable settings are an error: falling back would silently move thresholds.
+async function loadPipelineConfig(client, env = process.env) {
+  const config = loadPipelineConfigFromEnv(env);
+  let active;
+  try {
+    active = await getActiveSettings(client);
+  } catch (err) {
+    if (missingTable(err)) return config; // 0064 not applied: environment only, as before
+    throw err;
+  }
+  if (!active.settings.behaviour) return config;
+  return { ...config, riskConfig: resolveRiskConfig({ ...config.riskConfig, levels: active.resolved.behaviour }) };
+}
+
 function jsonLogger(sink = console) {
   return (level, event, fields = {}) => {
     const line = `[ueba-risk-job] ${JSON.stringify({ event, ...fields })}`;
@@ -104,7 +121,8 @@ function createRiskJob(client, settings, config, deps = {}) {
   const timers = deps.timers || { setTimeout, clearTimeout };
   const pipeline = deps.pipeline || runUserRiskPipeline;
   const overlapSeconds = deps.overlapSeconds === undefined ? WATERMARK_OVERLAP_SECONDS : deps.overlapSeconds;
-  const activeConfigHash = configHash(config.riskConfig);
+  // re-read every cycle when deps.loadConfig is given, so saved thresholds apply without a restart
+  let current = config;
 
   const state = { running: false, stopping: false, runs: 0, consecutiveFailures: 0, lastResult: null };
   let timer = null;
@@ -114,7 +132,7 @@ function createRiskJob(client, settings, config, deps = {}) {
   async function processUser(userId, checkpoint, summary) {
     let r;
     try {
-      r = await pipeline(client, userId, { ...config, now: clock });
+      r = await pipeline(client, userId, { ...current, now: clock });
     } catch (err) {
       r = { ok: false, stage: 'unexpected', reason: 'unexpected_failure' };
     }
@@ -147,6 +165,15 @@ function createRiskJob(client, settings, config, deps = {}) {
 
   async function cycle() {
     const startedAt = clock();
+    if (deps.loadConfig) {
+      try {
+        current = await deps.loadConfig();
+      } catch (err) {
+        log('error', 'settings_unavailable', { reason: 'configuration_unreadable' });
+        return { status: 'failed', reason: 'settings_unavailable', cycle_failed: true };
+      }
+    }
+    const activeConfigHash = configHash(current.riskConfig);
     const lock = await acquireLock(client, JOB, owner, settings.lockTtlSeconds);
     if (lock.error) {
       log('error', 'lock_unavailable', { reason: 'database_error' });
@@ -305,6 +332,7 @@ function startUebaRiskJob(supabase, deps = {}) {
   }
   const job = createRiskJob(supabase, settings, config, {
     now: deps.now, log, timers: deps.timers, pipeline: deps.pipeline, owner: deps.owner,
+    loadConfig: () => loadPipelineConfig(supabase, env),
   });
   job.start();
   log('log', 'started', {
@@ -319,6 +347,7 @@ module.exports = {
   WATERMARK_OVERLAP_SECONDS,
   readRiskJobSettings,
   loadPipelineConfigFromEnv,
+  loadPipelineConfig,
   createRiskJob,
   startUebaRiskJob,
 };

@@ -525,6 +525,7 @@ export const previewUebaRiskSettings = (settings) => request('/api/ueba/risk/set
 export const evaluateUebaEscalations = () => request('/api/ueba/risk/escalations/evaluate', { method: 'POST' });
 export const actUebaEscalation = (id, action, note) => request(`/api/ueba/risk/escalations/${id}/${action}`, { method: 'POST', body: JSON.stringify({ note }) });
 export const fetchUebaCompositeRisk = (userId) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/composite`);
+export const saveUebaDeviceContext = (id, body) => request(`/api/ueba/risk/devices/${encodeURIComponent(id)}/context`, { method: 'PUT', body: JSON.stringify(body) });
 export const fetchUebaDeviceRisk = (id) => uebaGet(`/api/ueba/risk/devices/${encodeURIComponent(id)}`);
 export const fetchUebaAnomalies = (query) => uebaGet('/api/ueba/anomalies', query);
 export const fetchUebaEpisodes = (query) => uebaGet('/api/ueba/persistent-anomalies', query);

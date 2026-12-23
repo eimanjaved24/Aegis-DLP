@@ -14,6 +14,15 @@ const BONUS_NAMES = { policyViolation: 'a policy violation', criticalDevice: 'a 
 const MISSING_NAMES = { severity: 'severity', sensitivity: 'data sensitivity', confidence: 'detection confidence',
   policyViolation: 'whether a policy was violated', criticalDevice: 'whether the device is critical', threatIntel: 'threat-intelligence matches' };
 
+const OWNERSHIP_TEXT = {
+  owner_is_main_user: (o) => `The recorded owner (${o.owner_name}) is also its main user, so ownership is well supported.`,
+  owner_recorded_no_user_activity: (o) => `The recorded owner is ${o.owner_name}, but no scored activity confirms who uses it.`,
+  owner_not_matched_to_main_user: (o) => `The recorded owner (${o.owner_name}) could not be matched to its main user (${o.main_user}); check who uses it.`,
+  inferred_from_activity: (o) => `No owner is recorded; ${o.main_user} caused ${Math.round(o.main_user_share * 100)}% of the attributed activity and is probably the owner.`,
+  too_little_or_shared_activity: () => 'No owner is recorded, and the activity is too little or too shared to infer one.',
+  no_owner_and_no_user: () => 'No owner is recorded and no scored activity is tied to a user.',
+};
+
 const sourceName = (s) => SOURCE_NAMES[s] || String(s).replaceAll('_', ' ');
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const listText = (items) => (items.length <= 1 ? items.join('')
@@ -95,6 +104,13 @@ function riskNarrative(x) {
   if (x.events && x.events.length) points.push(eventSentence(x.events[0]));
   const missing = missingSentence(x.events || []);
   if (missing) points.push(missing);
+
+  if (x.kind === 'devices' && c.criticality) {
+    points.push(c.criticality_multiplier > 1
+      ? `An administrator marked this device as ${c.criticality} importance, which raises the score from ${c.base_score} to ${c.score} (×${c.criticality_multiplier}).`
+      : `An administrator marked this device as ${c.criticality} importance, which does not change the score.`);
+  }
+  if (x.kind === 'devices' && c.ownership) points.push(OWNERSHIP_TEXT[c.ownership.reason](c.ownership));
 
   if (x.kind === 'devices' && Array.isArray(c.attributed_users)) {
     points.push(c.attributed_users.length

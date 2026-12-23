@@ -5,8 +5,8 @@ const readModel = require('../api/readModel');
 const { UUID_RE } = require('../identity');
 const { computeCompositeRisk } = require('./compositeRisk');
 const { getActiveSettings } = require('./riskSettings');
+const { DEVICE_RISK_VERSION, applyCriticality, deviceConfigHash, loadAssetContext, ownershipConfidence } = require('./deviceContext');
 
-const DEVICE_RISK_VERSION = 1;
 const MAX_ROWS = 1000;
 
 async function getDeviceRisk(client, endpointId, now = new Date()) {
@@ -24,13 +24,17 @@ async function getDeviceRisk(client, endpointId, now = new Date()) {
     .order('occurred_at', { ascending: false }).limit(MAX_ROWS);
   if (error) throw new Error(`event_risk_scores: ${error.message}`);
   const rows = data.filter((r) => r.score !== null);
-  const result = computeCompositeRisk({ events: rows.map((r) => ({
+  const asset = (await loadAssetContext(client, [endpointId])).get(endpointId) || null;
+  const result = applyCriticality(computeCompositeRisk({ events: rows.map((r) => ({
     key: `${r.source}:${r.source_event_id}`, score: r.score, source: r.source, groupKey: r.group_key,
     formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString(),
-  })) }, config, { asOf: now.toISOString() });
+  })) }, config, { asOf: now.toISOString() }), asset?.criticality, active.resolved);
   return { endpoint_id: endpointId, status: result.status, score: result.score, level: result.level,
-    formula_version: DEVICE_RISK_VERSION, config_hash: result.config_hash, as_of: result.as_of,
+    formula_version: DEVICE_RISK_VERSION, config_hash: deviceConfigHash(active.resolved), as_of: result.as_of,
     sources: result.sources, settings_version: active.version, events_read: rows.length, truncated: data.length === MAX_ROWS,
+    base_score: result.base_score, criticality: result.criticality, criticality_multiplier: result.criticality_multiplier,
+    department: asset?.department || null,
+    ownership: ownershipConfidence(asset?.owner_name, rows.map((r) => ({ ...r, key: `${r.source}:${r.source_event_id}` }))),
     attributed_users: [...new Set(rows.map((r) => r.user_id).filter(Boolean))].sort() };
 }
 module.exports = { getDeviceRisk };

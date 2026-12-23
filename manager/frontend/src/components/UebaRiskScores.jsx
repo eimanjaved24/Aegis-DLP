@@ -143,7 +143,7 @@ export default function UebaRiskScores() {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <Ranking endpoints={endpoints} onExplain={setExplain} onUser={(id) => { setName(id); loadUser(id); }} onDevice={loadDevice} />
-      {explain && <UebaRiskExplain target={explain} onClose={() => setExplain(null)} />}
+      {explain && <UebaRiskExplain key={`${explain.kind}/${explain.source || ""}/${explain.id}`} target={explain} onClose={() => setExplain(null)} />}
       <section className="space-y-2">
         <h3 className="text-sm font-semibold text-slate-900">User risk</h3>
         <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); loadUser(name.trim()); }}>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { fetchUebaEventRisk, fetchUebaExplain } from '../lib/api';
+import { useAuth } from '../hooks/useAuth';
+import { fetchUebaEventRisk, fetchUebaExplain, saveUebaDeviceContext } from '../lib/api';
 
 const factorText = (f) => `${f.factor.replaceAll('_', ' ')} ${f.multiplier !== undefined ? `×${f.multiplier}` : `+${f.value}`}`;
 
@@ -37,10 +38,49 @@ function Narrative({ narrative }) {
   );
 }
 
+// Importance, owner and department of a device; admins can change them.
+function DeviceContext({ id, current, onSaved }) {
+  const { role } = useAuth();
+  const canEdit = role === 'admin' || role === 'super_admin';
+  const [form, setForm] = useState({ criticality: current.criticality || '', owner_name: current.ownership?.owner_name || '', department: current.department || '' });
+  const [status, setStatus] = useState(null);
+  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setStatus(null); };
+  const save = async (e) => {
+    e.preventDefault();
+    setStatus({ busy: true });
+    try {
+      const r = await saveUebaDeviceContext(id, form);
+      onSaved(r.audited ? null : 'Saved, but not written to the audit log (is migration 0088 applied?).');
+    } catch (err) {
+      setStatus({ error: err.message });
+    }
+  };
+  const input = 'rounded-md border border-slate-300 px-2 py-1 text-sm';
+  return (
+    <form onSubmit={save} className="flex flex-wrap items-center gap-2 text-sm text-slate-700">
+      <span>Ownership confidence: {current.ownership?.confidence || 'unknown'}.</span>
+      {!canEdit ? <span>Importance: {current.criticality || 'not set'}.</span> : (
+        <>
+          <select aria-label="Device importance" value={form.criticality} onChange={set('criticality')} className={input}>
+            <option value="">Importance not set</option>
+            {['low', 'medium', 'high', 'critical'].map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <input aria-label="Owner account" placeholder="Owner account" maxLength={200} value={form.owner_name} onChange={set('owner_name')} className={input} />
+          <input aria-label="Department" placeholder="Department" maxLength={100} value={form.department} onChange={set('department')} className={input} />
+          <button type="submit" disabled={status?.busy} className="rounded border border-slate-300 px-3 py-1 hover:bg-slate-50 disabled:opacity-50">Save</button>
+          {status?.error && <span className="text-red-600">Not saved: {status.error}</span>}
+        </>
+      )}
+    </form>
+  );
+}
+
 // Why the selected user, device, session or event has its score.
 export default function UebaRiskExplain({ target, onClose }) {
   const { kind, id, source } = target;
   const [state, setState] = useState({ loading: true });
+  const [reload, setReload] = useState(0);
+  const [notice, setNotice] = useState(null);
   useEffect(() => {
     let live = true;
     setState({ loading: true });
@@ -48,7 +88,7 @@ export default function UebaRiskExplain({ target, onClose }) {
       .then((data) => live && setState({ data }))
       .catch((e) => live && setState({ error: e.message }));
     return () => { live = false; };
-  }, [kind, id, source]);
+  }, [kind, id, source, reload]);
   const d = state.data;
   return (
     <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 md:col-span-2">
@@ -67,6 +107,8 @@ export default function UebaRiskExplain({ target, onClose }) {
             {d.previous_score !== null ? `, 24 hours ago ${d.previous_score}` : ''}.
             Formula version {d.current.formula_version}, settings version {d.current.settings_version || 'defaults'}, config {d.current.config_hash.slice(0, 8)}.
           </p>
+          {kind === 'devices' && <DeviceContext id={id} current={d.current} onSaved={(n) => { setNotice(n); setReload((x) => x + 1); }} />}
+          {notice && <p className="text-sm text-amber-700">{notice}</p>}
           {d.behaviour && (
             <p className="text-sm text-slate-700">
               Behaviour: {d.behaviour.score ?? 'insufficient data'} from {d.behaviour.flagged} flagged of {d.behaviour.classified} classified observations (see the Anomalies tab).

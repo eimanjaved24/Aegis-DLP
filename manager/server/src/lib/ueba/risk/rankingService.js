@@ -8,6 +8,7 @@ const readModel = require('../api/readModel');
 const { SOURCES } = require('./eventRisk');
 const { computeCompositeRisk } = require('./compositeRisk');
 const { getActiveSettings } = require('./riskSettings');
+const { applyCriticality, loadAssetContext } = require('./deviceContext');
 
 const MAX_ROWS = 5000;
 const KINDS = ['users', 'devices', 'events', 'sessions'];
@@ -131,11 +132,17 @@ async function getRanking(client, query, now = new Date(), { includeBehaviour = 
   for (const id of behaviour.keys()) if (!groups.has(id)) groups.set(id, []);
   const toEvents = (list) => list.map((r) => ({ key: r.key, score: r.score, source: r.source,
     groupKey: r.group_key, formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString() }));
+  const assets = o.kind === 'devices' ? await loadAssetContext(client, [...groups.keys()]) : new Map();
+  const scoreOf = (id, input, at) => {
+    const res = computeCompositeRisk(input, config, { asOf: at.toISOString() });
+    return o.kind === 'devices' ? applyCriticality(res, assets.get(id)?.criticality, active.resolved) : res;
+  };
   const items = [];
   for (const [id, list] of groups) {
-    const res = computeCompositeRisk({ behaviour: behaviour.get(id) || null, events: toEvents(list) }, config, { asOf: now.toISOString() });
+    const res = scoreOf(id, { behaviour: behaviour.get(id) || null, events: toEvents(list) }, now);
     if (res.status === 'scored' && res.score >= o.minScore) {
       items.push({ id, score: res.score, level: res.level, sources: res.sources.map((s) => s.source), events: list.length,
+        ...(o.kind === 'devices' ? { criticality: res.criticality } : {}),
         ...(withBehaviour ? { behaviour_score: res.behaviour_score } : {}) });
     }
   }
@@ -149,8 +156,8 @@ async function getRanking(client, query, now = new Date(), { includeBehaviour = 
     const then = withBehaviour && behaviour.has(t.id) ? await behaviourAt(client, t.id, before) : null;
     // behaviour counts today but had no snapshot then: no comparison, not a false jump
     const comparable = !(withBehaviour && t.behaviour_score !== null && !then);
-    const prev = computeCompositeRisk({ behaviour: then,
-      events: toEvents(groups.get(t.id).filter((r) => Date.parse(r.occurred_at) <= before.getTime())) }, config, { asOf: before.toISOString() });
+    const prev = scoreOf(t.id, { behaviour: then,
+      events: toEvents(groups.get(t.id).filter((r) => Date.parse(r.occurred_at) <= before.getTime())) }, before);
     t.previous_score = comparable && prev.status === 'scored' ? prev.score : null;
     t.change = t.previous_score === null ? null : t.score - t.previous_score;
   }
