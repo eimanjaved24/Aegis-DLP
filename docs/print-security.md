@@ -159,9 +159,12 @@ Use printer, user or destination rules, or content inspection, instead.
 
 ## Content inspection
 
-Only the spooler's own spool file for the job (`FPnnnnn.SPL` in the printer's
-or the default spool directory) is read, only when inspection is enabled,
-after spooling finishes (bounded wait), within size/character/time limits.
+Only the job's own spool data is read: from the spooler by job id
+(`OpenPrinter("printer,Job n")`, `ReadPrinter`), or from its spool file
+(`FPnnnnn.SPL`) if the spooler refuses. The file's number is not always the
+job id, so it is not used first. The copy is held in memory only. Data is read
+only when inspection is enabled, after spooling finishes (bounded wait), within
+size/character/time limits.
 Nothing is executed and nothing external is resolved (XML with DTDs
 prohibited and no resolver; ZIP parts size- and ratio-capped). The text goes
 only to the detector and is never stored, logged or uploaded.

@@ -36,6 +36,7 @@ Not scored: screen text, application and session activity (see "Remaining source
 |---|---|---|
 | Print blocked, sensitive / other | high / medium, confirmed | 65 / 40 |
 | Print attempted (block failed), sensitive / other | critical / high, confirmed | 85 / 65 |
+| Print allowed, but would have been blocked (monitoring only) | medium | 28 |
 | USB block enforced | medium, confirmed | 48 |
 | USB block failed or unconfirmed | high, confirmed | 78 |
 

@@ -11,7 +11,8 @@ function printRule(r) {
   const sensitive = r.decision_reason === 'sensitive_content';
   if (r.outcome === 'blocked') return { severity: sensitive ? 'high' : 'medium', confidence: 'confirmed' };
   if (r.outcome === 'attempted') return { severity: sensitive ? 'critical' : 'high', confidence: 'confirmed' };
-  return { severity: 'informational' };
+  // allowed only because nothing enforces it: same as USB
+  return { severity: r.would_block === true ? 'medium' : 'informational' };
 }
 const fileSeverity = (r) => {
   if (!['create', 'modify', 'move'].includes(r.event_type)) return 'informational';

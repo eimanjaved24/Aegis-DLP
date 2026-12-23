@@ -111,7 +111,9 @@ public interface IPrintSpooler
     // The job's spool data. Only ever the spooler's own file for this job
     // id -- never a path taken from the document title. Throws
     // FileNotFoundException / UnauthorizedAccessException / IOException.
-    Stream OpenSpoolFile(string printerName, uint jobId);
+    // Reads at most maxBytes + 1 bytes when the data has to be copied, so the
+    // caller can still tell that the job is over its limit.
+    Stream OpenSpoolFile(string printerName, uint jobId, long maxBytes);
 
     SessionAttribution ResolveSession(string? userName, string? machineName);
 }

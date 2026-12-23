@@ -10,6 +10,7 @@ test('agreed severity rules', () => {
   assert.strictEqual(sev('print', { outcome: 'blocked' }), 'medium');
   assert.strictEqual(sev('print', { outcome: 'attempted' }), 'high');
   assert.strictEqual(sev('print', { outcome: 'allowed' }), 'informational');
+  assert.strictEqual(sev('print', { outcome: 'allowed', would_block: true }), 'medium');
   assert.strictEqual(sev('usb', { decision: 'block' }), 'high');
   assert.strictEqual(sev('usb', { decision: 'allow', would_block: true }), 'medium');
   assert.strictEqual(sev('file', { event_type: 'move', location_type: 'usb' }), 'medium');

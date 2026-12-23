@@ -267,7 +267,9 @@ public sealed record PrintSecuritySettings(
             BlockedApps: new PrintRuleList(List(c => c.BlockedApps), PrintRuleList.NormalizeApp),
             AllowedDestinations: Destinations(c => c.AllowedDestinations),
             BlockedDestinations: Destinations(c => c.BlockedDestinations),
-            HoldJobsForInspection: Pick(c => c.HoldJobsForInspection, true),
+            // Holding only matters for blocking: a monitoring policy's "don't
+            // hold" must not let jobs print before the blocking policy decides.
+            HoldJobsForInspection: (blocking is null ? monitoring?.HoldJobsForInspection : blocking.HoldJobsForInspection) ?? true,
             MaxInspectBytes: Math.Clamp(Pick(c => c.MaxInspectMb, DefaultMaxInspectMb), 1, 200) * 1024L * 1024L,
             InspectTimeoutSeconds: Math.Clamp(Pick(c => c.InspectTimeoutSeconds, DefaultInspectTimeoutSeconds), 5, 120));
     }
@@ -338,7 +340,10 @@ public sealed record PrintPolicySnapshot(
         var monitor = Enabled(PrintPolicyTypes.MonitorPrinting);
         var block = Enabled(PrintPolicyTypes.BlockSensitivePrinting);
         var legacy = Enabled(PrintPolicyTypes.LegacyBlockPrinting);
-        var settings = PrintSecuritySettings.From(block?.PrintConfig, monitor?.PrintConfig, inspectDefault: block is not null);
+        // A policy saved with every setting at its default has no print_config; it
+        // is still the blocking policy, so From must not take it for absent.
+        var blockConfig = block is null ? null : block.PrintConfig ?? new PrintConfig();
+        var settings = PrintSecuritySettings.From(blockConfig, monitor?.PrintConfig, inspectDefault: block is not null);
         return new PrintPolicySnapshot(monitor is not null, block is not null, legacy is not null, settings, resolvedHash,
             monitor?.Id, block?.Id, legacy?.Id,
             monitor is null ? null : PolicyProvenance.Of(monitor, resolvedHash),
