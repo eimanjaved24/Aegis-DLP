@@ -7,7 +7,7 @@
 'use strict';
 const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
-const DEVICE_RISK_VERSION = 2; // 2: criticality multiplier
+const DEVICE_RISK_VERSION = 3; // 2: criticality multiplier; 3: correlated incidents
 const CRITICALITY = ['low', 'medium', 'high', 'critical'];
 // No larger than the largest default source weight (1.2): context may move a
 // score by about one level, not replace the evidence.
@@ -26,6 +26,10 @@ function resolveDeviceCriticality(input = {}) {
 
 const deviceConfigHash = (resolved) => sha256(canonicalJson({ v: DEVICE_RISK_VERSION, config: resolved.device,
   criticality: resolved.deviceCriticality || DEFAULT_CRITICALITY }));
+
+// For scoreWithIncidents: importance raises the event part, not an incident.
+const importanceOf = (criticality, resolved) => ({ multiplier: (resolved.deviceCriticality || DEFAULT_CRITICALITY)[criticality] || 1,
+  apply: (result) => applyCriticality(result, criticality, resolved) });
 
 function applyCriticality(result, criticality, resolved) {
   const multiplier = (resolved.deviceCriticality || DEFAULT_CRITICALITY)[criticality] || 1;
@@ -76,5 +80,5 @@ function ownershipConfidence(ownerName, rows) {
     : { ...base, confidence: 'low', reason: 'too_little_or_shared_activity' };
 }
 
-module.exports = { DEVICE_RISK_VERSION, CRITICALITY, resolveDeviceCriticality, deviceConfigHash, applyCriticality,
+module.exports = { DEVICE_RISK_VERSION, CRITICALITY, resolveDeviceCriticality, deviceConfigHash, applyCriticality, importanceOf,
   loadAssetContext, ownershipConfidence, missingTable };

@@ -149,10 +149,14 @@ These three items are no longer open in the list above; the rest of that list is
 ## Third update, 23 December 2026
 - Three default source weights revised, with reasons (`EVENT_RISK_SCORING.md`). Escalations
   stay without the behaviour score (`COMPOSITE_USER_RISK.md`). Both are open to team review.
-- `RISK_LIVE_CHECKS.md` and `scripts/risk-live-check.js` cover the live checks still open: PII,
-  phishing, screenshot, network and a scored session.
-- Correlated incidents as a risk input are not part of this branch. They are proposed on
-  `feature/risk-correlated-incidents` and need the central engine owner's approval first.
+- `RISK_LIVE_CHECKS.md` and `scripts/risk-live-check.js` cover the checks for PII, phishing,
+  screenshot, network and a scored session (results below).
+- Correlated incidents as an input to user and device risk (composite v2, device v3), off by
+  default. The central engine owner allowed `incidentInput.js` as the one file that may read the
+  central tables, with conditions: importance not counted twice, a reported limit on groups of
+  open incidents, one database read, an on/off setting. All are built; the guard test enforces the
+  exception. Tested with the central engine's own correlation code on synthetic data. Not verified
+  live: the hosted database has no correlation groups. Only the query itself was accepted there.
 
 ## Live results, 23 December 2026 (from 15:33 UTC)
 Real events from the installed agent on one Windows 11 computer, with synthetic test data.

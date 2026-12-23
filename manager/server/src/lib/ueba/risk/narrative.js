@@ -101,13 +101,18 @@ function riskNarrative(x) {
     points.push(`${s}. Repeated events from one source raise its value; each further source adds a smaller share.`);
   }
 
+  for (const i of (x.incidents || []).slice(0, 3)) {
+    points.push(`${i.status === 'investigating' ? 'An incident under investigation' : 'An open incident'} links ${plural(i.events, 'scored event')} (${i.severity} severity, ${i.strength} correlation). ${i.counted
+      ? 'Those events count once, through the incident.' : 'Counting the events one by one gives the higher score, so the incident adds nothing.'}`);
+  }
+
   if (x.events && x.events.length) points.push(eventSentence(x.events[0]));
   const missing = missingSentence(x.events || []);
   if (missing) points.push(missing);
 
   if (x.kind === 'devices' && c.criticality) {
     points.push(c.criticality_multiplier > 1
-      ? `An administrator marked this device as ${c.criticality} importance, which raises the score from ${c.base_score} to ${c.score} (×${c.criticality_multiplier}).`
+      ? `An administrator marked this device as ${c.criticality} importance, which ${c.score > c.base_score ? `raises the score from ${c.base_score} to ${c.score}` : 'does not change this score'} (×${c.criticality_multiplier}${x.incidents?.some((i) => i.counted) ? ' on single events only; the incident severity already includes it' : ''}).`
       : `An administrator marked this device as ${c.criticality} importance, which does not change the score.`);
   }
   if (x.kind === 'devices' && c.ownership) points.push(OWNERSHIP_TEXT[c.ownership.reason](c.ownership));

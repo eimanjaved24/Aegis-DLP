@@ -114,9 +114,17 @@ export default function UebaRiskExplain({ target, onClose }) {
               Behaviour: {d.behaviour.score ?? 'insufficient data'} from {d.behaviour.flagged} flagged of {d.behaviour.classified} classified observations (see the Anomalies tab).
             </p>
           )}
+          {d.incidents.length > 0 && (
+            <ul className="list-disc pl-5 text-sm text-slate-700">
+              {d.incidents.map((i) => (
+                <li key={i.id}>Related incident ({i.severity}, {i.status}): {i.summary}. {i.counted ? `Counts as ${i.score} before decay, in place of its ${i.events} scored event(s).` : 'Not counted: its events score higher one by one.'}</li>
+              ))}
+            </ul>
+          )}
           {d.events.length ? <Events rows={d.events} /> : <p className="text-sm text-slate-500">No contributing events.</p>}
           <p className="text-xs text-slate-500">
-            Current source weights: {Object.entries(d.source_weights).map(([s, w]) => `${s.replace('_', ' ')} ${w}`).join(', ') || '-'}. Related incidents are not included yet.
+            Current source weights: {Object.entries(d.source_weights).map(([s, w]) => `${s.replace('_', ' ')} ${w}`).join(', ') || '-'}.{kind === 'sessions' ? ' Incidents are not part of session scores.' : d.incidents_included ? '' : ' Correlated incidents are not counted (off in Risk settings).'}
+            {d.incidents_truncated && ' Only the newest 300 groups of open incidents were used.'}
           </p>
           <p className="text-xs text-slate-500">
             {!d.history.available ? 'Score history is not available (migration 0069 not applied).'

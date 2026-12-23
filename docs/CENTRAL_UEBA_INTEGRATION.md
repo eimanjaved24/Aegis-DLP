@@ -3,7 +3,9 @@
 Code: migration `0081_canonical_ueba_context.sql` and `manager/server/src/lib/central/uebaLink.js`.
 Switch: `CENTRAL_UEBA_LINK_ENABLED=true`. Needs the UEBA migrations and the UEBA event sync on, and migrations 0075 to 0080.
 
-**The central engine gives UEBA context. It gives UEBA no risk.** UEBA's code, tables and scores are unchanged.
+**The central engine gives UEBA context, and with one optional setting it gives risk: open correlated incidents.**
+The behaviour score, its tables and the anomaly code are unchanged and never use central data. The combined user and device
+risk (`risk/`) can count open incidents when an administrator turns on `incidents.enabled` in the risk settings. It is off by default.
 
 ## Who does what
 | | Central engine | UEBA |
@@ -13,22 +15,28 @@ Switch: `CENTRAL_UEBA_LINK_ENABLED=true`. Needs the UEBA migrations and the UEBA
 | Linking events across sources, incidents | yes (Phases 5 and 6) | no |
 | Behavioural baselines, deviations | no | yes |
 | Persistent anomalies | no | yes |
-| User risk score and level | no | yes |
+| Behaviour risk score and level | no | yes |
+| Combined user risk | gives open incidents, if turned on | yes |
 | Behavioural alerts | no | yes |
-| Device criticality | stored and shown (Phase 3) | not used |
-| Device risk | not computed | not computed |
+| Device criticality | stored and shown (Phase 3); raises event severity | raises single events in device risk, not incidents |
+| Device risk | gives open incidents, if turned on | yes |
 
 ## Why risk cannot be counted twice
 Checked in the code:
-* UEBA scores risk from `ueba_anomaly_results` through `ueba_risk_inputs`. It does not read `incidents`, `alerts`, correlation groups
-  or canonical events. Correlated incidents therefore cannot reach any UEBA score.
+* The behaviour score: UEBA scores it from `ueba_anomaly_results` through `ueba_risk_inputs`. It does not read `incidents`, `alerts`, correlation groups
+  or canonical events. Correlated incidents therefore cannot reach the behaviour score.
+* The combined risk: the events behind an incident, and the rest of the same activity, count only through the incident. The result
+  is the higher of the scores with and without incidents, never a sum. Only open and investigating incidents count.
+* Device criticality: the central engine already raised the incident severity, so the risk multiplier is not used on the incident.
 * UEBA only writes one non-identifying alert row for its own behavioural alerts; the central engine does not read those.
 
 Guards added:
-1. **No number crosses.** The central engine writes nothing to any `ueba_` table. `risk_contribution` and severity stay on the central side.
+1. **The central engine pushes nothing.** It writes nothing to any `ueba_` table, and `risk_contribution` stays on the central side. The
+   incident severity and correlation strength are read by one UEBA file, `risk/incidentInput.js`, only when the setting is on.
 2. **One-to-one link.** `canonical_ueba_links` joins a UEBA event and a canonical event built from the same source row, unique on both sides.
    An event can never be attached to two counterparts. The context shows `risk_counted_by = 'ueba'` for linked events.
-3. **Tests that fail on coupling:** UEBA code must not mention `canonical_`; central code must not call a `ueba_` table or function; migrations
+3. **Tests that fail on coupling:** UEBA code must not mention `canonical_`, except the exact file `risk/incidentInput.js`, which must not
+   write and may only be used by `compositeService.js`, `deviceService.js` and `rankingService.js`; central code must not call a `ueba_` table or function; migrations
    0075 to 0081 must not write a `ueba_` table; and every `ueba_` table is byte-identical before and after linking, status and context runs.
 
 ## What is provided
@@ -46,7 +54,6 @@ Both systems use the same user id format (the Windows account name) and the same
 ## Limits
 * UEBA ingests file, print, browser upload, PII, phishing URL, clipboard, screen text, user activity and USB events. Network, Bluetooth,
   screenshot and file classification events have no UEBA counterpart, so they are not linked (the status shows `ueba_ingests = false`).
-* Identity confidence and severity are shown to people; UEBA does not use them. Using them would be a change to UEBA's risk model and would need
+* The severity of single central events and their identity confidence are shown to people; UEBA does not use them. Using them would be a change to UEBA's risk model and would need
   its own versioned proposal, built on the link table so no event is counted twice.
-* No device risk exists anywhere; only the administrator-entered criticality is shown.
 * Tested with synthetic events and an in-memory database. Not run against a Supabase project.

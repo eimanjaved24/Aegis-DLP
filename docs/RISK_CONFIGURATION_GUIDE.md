@@ -39,6 +39,9 @@ Two more settings groups:
   to the variable, save settings without the `behaviour` group (API).
 - `deviceCriticality`: the multipliers for high and critical devices, from 1 to 1.5.
 
+- `incidents`: `{ enabled }`, false by default. Counts open correlated incidents in user and
+  device risk (`COMPOSITE_USER_RISK.md`). The settings version shows which scores used it.
+
 The behaviour risk job reads the thresholds at the start of every cycle. If they cannot be
 read it skips the cycle and retries, instead of scoring with other thresholds. After a
 change it recalculates users under the new configuration; earlier snapshots are kept.

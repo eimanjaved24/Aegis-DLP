@@ -104,6 +104,7 @@ function Ranking({ onUser, onDevice, onExplain, endpoints }) {
       </div>
       <Status state={state} />
       {!state.loading && !state.error && !items.length && <p className="text-sm text-slate-500">No scored activity for these filters.</p>}
+      {state.data?.incidents_truncated && <p className="text-xs text-amber-700">Many open incidents: only the newest 300 groups were used.</p>}
       {state.data?.truncated && <p className="text-xs text-amber-700">Very busy period: only the most recent events were ranked.</p>}
       {items.length > 0 && (
         <table className="w-full text-left text-sm">
