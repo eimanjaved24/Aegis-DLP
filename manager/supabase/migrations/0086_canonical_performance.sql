@@ -363,4 +363,3 @@ analyze public.canonical_security_events;
 analyze public.canonical_event_enrichments;
 analyze public.canonical_event_classifications;
 analyze public.canonical_ueba_links;
-analyze public.ueba_events;
