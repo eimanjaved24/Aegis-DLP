@@ -10,7 +10,7 @@
 // notifier delivers any alert written here.
 //
 // Opt-in, separately:
-//   CENTRAL_INCIDENTS_ENABLED=true  create and update incidents (migration 0079)
+//   CENTRAL_INCIDENTS_ENABLED=true  create and update incidents (migration 0080)
 //   CENTRAL_INCIDENT_ALERTS=true    also write an alert (and so notify) on
 //                                   creation, escalation and reopening
 //   CENTRAL_INCIDENT_CONFIG         JSON: {"minStrength":"moderate","notifyMinSeverity":"medium",

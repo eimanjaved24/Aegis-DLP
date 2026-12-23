@@ -45,7 +45,7 @@ with `select *`, normalised and stored. It is **not** the same as posting to the
    not as a USB event; linking the two is by device + time (Phase 5).
 4. **Network events carry no file identity**, only addresses/ports/process/domain: correlation with an upload can
    only be by destination host/IP, process and time.
-5. `phishing_url_events` receipt time exists from migration 0075; older rows were backfilled from `occurred_at`.
+5. `phishing_url_events` receipt time exists from migration 0076; older rows were backfilled from `occurred_at`.
 6. The confidence values per attribution basis are an initial, untuned model.
 7. Validation-stage rejections inside `ingestSourceRows` (an event the normalizer produced but the validator
    refused) are covered at validator level and by the DB CHECKs, not by a service-level test: no input can make the
@@ -54,7 +54,7 @@ with `select *`, normalised and stored. It is **not** the same as posting to the
 
 ## Hosted drift to resolve before any deployment
 Earlier project notes (carried over from the previous snapshot review, not re-verified in this phase) record that the hosted project lacks migrations 0054, 0055, 0057 and 0058 and
-carries separate UEBA risk/alert/escalation tables. 0074 must not be applied there until that is reconciled.
+carries separate UEBA risk/alert/escalation tables. 0075 must not be applied there until that is reconciled.
 
 ## Remaining work by phase
 | Phase | Status |
@@ -70,7 +70,7 @@ carries separate UEBA risk/alert/escalation tables. 0074 must not be applied the
 | 9 Hardening, performance, retention | Not started |
 
 ## Phase 2 limitations
-* The sync is opt-in (`CENTRAL_SYNC_ENABLED`) and 0074/0075 are not applied to hosted Supabase.
+* The sync is opt-in (`CENTRAL_SYNC_ENABLED`) and 0075/0076 are not applied to hosted Supabase.
 * Events arrive up to one interval (default 30 s) after ingestion, not instantly.
 * A source row updated after it was stored (enforcement status, a create later turned into a move) keeps its first-seen values in the canonical event.
 * A row committed more than 24 hours behind the cursor would be missed; `canonical_sync_status()` shows it as missing.
@@ -81,7 +81,7 @@ carries separate UEBA risk/alert/escalation tables. 0074 must not be applied the
 * Implemented and tested locally (synthetic data); not deployed.
 * No screen or API to edit asset context (Phase 8). Fill it with SQL.
 * No IP reputation or threat intelligence source exists.
-* A snapshot is not redone when context arrives or changes later. Events stored before 0076 get the context current at enrichment time.
+* A snapshot is not redone when context arrives or changes later. Events stored before 0077 get the context current at enrichment time.
 * Events older than 30 days are not enriched.
 
 ## Phase 4 limitations
@@ -99,7 +99,7 @@ carries separate UEBA risk/alert/escalation tables. 0074 must not be applied the
 * File events record writes, not reads. Rules compare events of one device only.
 * Strong needs a confirmed identity, so file-only groups stop at moderate.
 * No screen for groups yet (Phase 8). Use the SQL in `CROSS_SOURCE_CORRELATION_DESIGN.md`.
-* `canonical_events_prune` (0074) is replaced by 0078 so it keeps events that support a group.
+* `canonical_events_prune` (0075) is replaced by 0079 so it keeps events that support a group.
 
 ## Phase 6 limitations
 * Implemented and tested locally (synthetic data); not deployed. Delivery through the real notifier and Alert Center is untested.

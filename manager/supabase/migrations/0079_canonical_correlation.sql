@@ -1,5 +1,5 @@
 -- Central Security Event Processing Engine, Phase 5: cross-source correlation.
--- Additive, with one exception: canonical_events_prune (0074) is replaced so it
+-- Additive, with one exception: canonical_events_prune (0075) is replaced so it
 -- never deletes an event that supports a correlation group.
 -- Correlation creates groups and evidence only. It creates no incident, alert
 -- or notification (Phase 6) and does not change any event.
@@ -16,7 +16,7 @@
 --   drop table if exists public.canonical_correlation_evidence;
 --   drop table if exists public.canonical_correlation_groups;
 --   drop table if exists public.canonical_correlation_state;
---   then re-run the canonical_events_prune definition from 0074.
+--   then re-run the canonical_events_prune definition from 0075.
 
 create table if not exists public.canonical_correlation_groups (
   group_id         uuid primary key default gen_random_uuid(),
@@ -262,7 +262,7 @@ begin
   return v_count;
 end $$;
 
--- 0074's prune, now keeping every event that supports a correlation group.
+-- 0075's prune, now keeping every event that supports a correlation group.
 create or replace function public.canonical_events_prune(p_before timestamptz, p_batch integer default 10000)
 returns jsonb
 language plpgsql

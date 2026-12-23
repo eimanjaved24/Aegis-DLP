@@ -1,7 +1,7 @@
 # Central engine and UEBA (Phase 7)
 
-Code: migration `0080_canonical_ueba_context.sql` and `manager/server/src/lib/central/uebaLink.js`.
-Switch: `CENTRAL_UEBA_LINK_ENABLED=true`. Needs the UEBA migrations and the UEBA event sync on, and migrations 0074 to 0079.
+Code: migration `0081_canonical_ueba_context.sql` and `manager/server/src/lib/central/uebaLink.js`.
+Switch: `CENTRAL_UEBA_LINK_ENABLED=true`. Needs the UEBA migrations and the UEBA event sync on, and migrations 0075 to 0080.
 
 **The central engine gives UEBA context. It gives UEBA no risk.** UEBA's code, tables and scores are unchanged.
 
@@ -29,7 +29,7 @@ Guards added:
 2. **One-to-one link.** `canonical_ueba_links` joins a UEBA event and a canonical event built from the same source row, unique on both sides.
    An event can never be attached to two counterparts. The context shows `risk_counted_by = 'ueba'` for linked events.
 3. **Tests that fail on coupling:** UEBA code must not mention `canonical_`; central code must not call a `ueba_` table or function; migrations
-   0074 to 0080 must not write a `ueba_` table; and every `ueba_` table is byte-identical before and after linking, status and context runs.
+   0075 to 0081 must not write a `ueba_` table; and every `ueba_` table is byte-identical before and after linking, status and context runs.
 
 ## What is provided
 * `canonical_ueba_links`: the references between the two systems (readable by admin, auditor and super_admin).

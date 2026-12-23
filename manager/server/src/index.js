@@ -131,7 +131,7 @@ app.listen(PORT, () => {
   // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
   // (see .env.example): event sync -> baseline refresh -> persistence sweep.
   startUebaSync();
-  // Central engine (opt-in, CENTRAL_SYNC_ENABLED, migrations 0074-0075):
+  // Central engine (opt-in, CENTRAL_SYNC_ENABLED, migrations 0075-0076):
   // every source table -> canonical security events.
   startCentralSync();
   // Daily detection (opt-in, UEBA_DETECTION_JOB_ENABLED). When enabled it runs

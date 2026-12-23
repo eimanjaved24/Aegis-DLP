@@ -9,7 +9,7 @@
 //     meant to be summed per user (that stays with UEBA);
 //   * it does not use who the user is to raise severity.
 //
-// Opt-in: CENTRAL_CLASSIFICATION_ENABLED=true (migration 0077).
+// Opt-in: CENTRAL_CLASSIFICATION_ENABLED=true (migration 0078).
 
 const RULES_VERSION = 1;
 const ORDER = ['informational', 'low', 'medium', 'high', 'critical'];

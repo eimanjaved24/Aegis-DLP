@@ -9,7 +9,7 @@
 //
 // Auth: Supabase bearer token (requireAuth) + admin / auditor / super_admin (requireRole, which also
 // enforces the MFA mandate for admin roles). read_only gets 403: these rows name people.
-// The data comes from the canonical_soc_* functions (migration 0081), which only the service role can run.
+// The data comes from the canonical_soc_* functions (migration 0082), which only the service role can run.
 
 const express = require('express');
 const { requireAuth, requireRole } = require('../middleware/auth');

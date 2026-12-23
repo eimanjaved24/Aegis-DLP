@@ -1,5 +1,5 @@
 -- Central Security Event Processing Engine, Phase 2: cursor sync from the
--- existing source tables into canonical_security_events (migration 0074).
+-- existing source tables into canonical_security_events (migration 0075).
 -- Additive only. No trigger is added and no ingest route changes: a source
 -- row is the durable queue, so a failed run is simply read again.
 --

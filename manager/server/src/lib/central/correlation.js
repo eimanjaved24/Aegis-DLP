@@ -7,7 +7,7 @@
 // idempotent: the same evidence leaves a group unchanged. Late events join the
 // existing group of the same rule and device that shares an event with them.
 //
-// Opt-in: CENTRAL_CORRELATION_ENABLED=true (migration 0078; needs
+// Opt-in: CENTRAL_CORRELATION_ENABLED=true (migration 0079; needs
 // classification switched on, because rules read severity and policy results).
 
 const { RULES, buildIndex, buildGroup } = require('./correlationRules');

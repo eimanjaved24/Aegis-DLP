@@ -58,7 +58,7 @@ See `CENTRAL_ENGINE_GAP_ANALYSIS.md` for the honest status and `CENTRAL_ENGINE_M
 ## Components (Phase 1)
 | File | Role |
 |---|---|
-| `lib/central/constants.js` | vocabularies; mirrored by CHECKs in 0074 (a test fails on drift) |
+| `lib/central/constants.js` | vocabularies; mirrored by CHECKs in 0075 (a test fails on drift) |
 | `lib/central/util.js` | pure helpers: path hash, UUIDv5, host/IP/hash cleaners, metadata scrubber |
 | `lib/central/normalizers.js` | 13 mappers + shared assembler (`normalizeSourceRow`, `normalizeBatch`) |
 | `lib/central/validation.js` | `validateCanonicalEvent` (never throws), `rejectionReason` |
@@ -77,7 +77,7 @@ retries and per-stage latency need the Phase 2 pipeline and are not implemented.
 `canonical_sync_replay(source)` re-reads after a normalizer fix.
 
 ## Phase 3: enrichment
-`canonical_enrich_batch()` (migration 0076) writes one snapshot per event to `canonical_event_enrichments`; the event is
+`canonical_enrich_batch()` (migration 0077) writes one snapshot per event to `canonical_event_enrichments`; the event is
 not changed. Runs after each sync when `CENTRAL_ENRICHMENT_ENABLED=true`, on events at least 60 s old.
 
 | Context | Source | Note |
@@ -96,7 +96,7 @@ canonical event; `canonical_event_classifications` stores them and severity is c
 
 ## Phase 5: correlation
 `correlation.js` runs seven rules (`correlationRules.js`) over newly classified events, per device, and stores groups and evidence
-(migration 0078). No incidents or alerts yet. See `CROSS_SOURCE_CORRELATION_DESIGN.md`. Order of the background steps after each sync:
+(migration 0079). No incidents or alerts yet. See `CROSS_SOURCE_CORRELATION_DESIGN.md`. Order of the background steps after each sync:
 enrich, classify, correlate.
 
 ## Phase 6: incidents
@@ -109,5 +109,5 @@ Context only: references, identity confidence, severity, correlation and inciden
 No risk number crosses, and no UEBA code or table changes. See `CENTRAL_UEBA_INTEGRATION.md`.
 
 ## Phase 8: Security Intelligence screens
-Read-only API (`routes/central.js`) over `canonical_soc_*` functions (migration 0081), and a console tab with Overview, Event timeline, Correlated
+Read-only API (`routes/central.js`) over `canonical_soc_*` functions (migration 0082), and a console tab with Overview, Event timeline, Correlated
 incidents and Processing failures. See `CENTRAL_SOC_DASHBOARD.md`.

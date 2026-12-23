@@ -26,7 +26,7 @@
 alter table public.incidents drop constraint if exists incidents_source_check;
 alter table public.incidents add constraint incidents_source_check check (source in (
   'usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'phishing_url', 'pii_discovery',
-  'screen_text', 'phishing_email', 'bluetooth', 'network', 'screenshot', 'webcam', 'correlation'));
+  'screen_text', 'phishing_email', 'bluetooth', 'network', 'screenshot', 'webcam', 'email_dlp', 'correlation'));
 
 update public.canonical_correlation_groups
    set strength = 'moderate', rule_version = 2,

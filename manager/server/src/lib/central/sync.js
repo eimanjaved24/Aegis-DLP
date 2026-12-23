@@ -10,7 +10,7 @@
 //     run re-reads 24 hours. Stored rows are filtered out in SQL.
 //   * Poison rows: if the database refuses a batch for its data, the rows are
 //     retried one by one and only the bad ones go to the rejection ledger.
-//   * Opt-in: CENTRAL_SYNC_ENABLED=true, after migrations 0074 and 0075.
+//   * Opt-in: CENTRAL_SYNC_ENABLED=true, after migrations 0075 and 0076.
 
 const { SOURCE_TABLES, MAX_BATCH } = require('./constants');
 const { ingestSourceRows, CanonicalPersistError } = require('./canonicalEventService');
@@ -122,7 +122,7 @@ async function syncAll(options = {}) {
 
 function startCentralSync() {
   if (process.env.CENTRAL_SYNC_ENABLED !== 'true') {
-    console.log('[central-sync] disabled (set CENTRAL_SYNC_ENABLED=true after applying migrations 0074 and 0075)');
+    console.log('[central-sync] disabled (set CENTRAL_SYNC_ENABLED=true after applying migrations 0075 and 0076)');
     return null;
   }
   const intervalMs = Math.max(10, Number(process.env.CENTRAL_SYNC_INTERVAL_SECONDS) || 30) * 1000;
