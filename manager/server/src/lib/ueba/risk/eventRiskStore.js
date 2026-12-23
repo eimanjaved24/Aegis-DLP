@@ -1,4 +1,5 @@
 'use strict';
+const { sha256 } = require('./riskConfig');
 const { scoreEvents } = require('./eventRisk');
 const { getActiveSettings } = require('./riskSettings');
 const { toRiskEvent } = require('./eventRiskAdapters');
@@ -11,10 +12,20 @@ const TABLES = { file: 'file_events', print: 'print_events', usb: 'usb_device_ev
 function attribution(source, row, id) {
   const result = TABLES[source] ? normalizeSourceRow(TABLES[source], { ...row, id }) : null;
   const userId = result?.ok ? result.event.user_id : null;
-  const group = (source === 'print' && row.job_key) || (source === 'usb' && row.connection_id) || null;
+  const group = (source === 'print' && row.job_key) || (source === 'usb' && row.connection_id)
+    || (source === 'file' && fileGroup(row)) || null;
   const session = row.windows_session_id ?? row.attributed_session_id ?? (source === 'screenshot' ? row.session_id : undefined);
   return { windows_session_id: Number.isInteger(session) ? session : null, user_id: userId, identity_source: userId ? result.event.identity_source || null : null,
     group_key: group ? `${source}:${row.endpoint_id}:${group}` : null };
+}
+
+// Writing one file raises several watcher events (a copy to USB is a create and
+// a modify), often in different batches. One file on one device and UTC day is
+// one activity. Windows paths ignore case; the path itself is not stored.
+function fileGroup(row) {
+  const at = new Date(row.occurred_at);
+  if (!row.file_path || Number.isNaN(at.getTime())) return null;
+  return `${at.toISOString().slice(0, 10)}:${sha256(String(row.file_path).toLowerCase()).slice(0, 32)}`;
 }
 
 // Counters since the server started; they reset on restart.
