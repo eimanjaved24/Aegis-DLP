@@ -390,6 +390,11 @@ public sealed class BluetoothMonitorTests : IDisposable
         Assert.Equal((BluetoothActions.Block, "remediated_confirmed", "remove_pairing"), (e.Decision, e.EnforcementStatus, e.RemediationAction));
         Assert.Equal(new[] { phone.Address }, _source.Removed);
         Assert.Empty(_source.Snapshot().Devices);
+        // the nodes disabled before the refusal were re-enabled first: Windows
+        // does not take a disabled node away with the pairing
+        var disabledFirst = phone.AllInstanceIds.Where(id => id != hid).ToList();
+        Assert.Equal(disabledFirst.OrderBy(x => x), _source.Disabled.Where(id => id != hid).OrderBy(x => x));
+        Assert.Equal(disabledFirst.OrderBy(x => x), _source.Enabled.OrderBy(x => x));
     }
 
     [Fact]

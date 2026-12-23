@@ -398,6 +398,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         {
             if (d.Record.Address is null)
                 return (BluetoothEnforcementStatuses.RemediationUnsupported, "no Bluetooth address to remove the pairing by", mode);
+            ReenableBeforeUnpair(st);
             var r = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
             result = new BluetoothControlResult(Done(r), r.Explanation);
             verified = result.Success && r.Verified;
@@ -430,6 +431,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
                     // device nodes go with the pairing, so nothing is left to restore.
                     _logger.LogWarning("[BT] {Device}: a node cannot be disabled (input device in use); removing the pairing instead.", d.DeviceKey);
                     mode = BluetoothRemediations.RemovePairing;
+                    ReenableBeforeUnpair(st);
                     var rp = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
                     result = new BluetoothControlResult(Done(rp), Done(rp) ? "removed the pairing: Windows does not allow its input node to be disabled" : rp.Explanation);
                     verified = result.Success && rp.Verified;
@@ -502,6 +504,23 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             if (_runThread) Thread.Sleep(500);
         }
         return false;
+    }
+
+    // Windows does not tear down a DISABLED device node when the pairing is
+    // removed (seen on real hardware: a phone's disabled BTHLE\DEV_ node stayed
+    // after BluetoothRemoveDevice, so the removal could not be verified and the
+    // leftover showed up as a new device). Re-enable what the agent disabled
+    // first; the pairing removal right after takes the nodes away.
+    private void ReenableBeforeUnpair(BluetoothDeviceState st)
+    {
+        if (st.AgentDisabledNode is null) return;
+        foreach (var node in st.AgentDisabledCompanions.Prepend(st.AgentDisabledNode).ToList())
+        {
+            if (_source.NodeStatus(node) is not { Present: true, Disabled: true }) continue;
+            _enforcement.Execute(Request(EnforcementActions.EnableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, null, null, "reenable_before_unpair"));
+        }
+        st.AgentDisabledNode = null;
+        st.AgentDisabledCompanions.Clear();
     }
 
     // Which node the agent disabled: the primary one is AgentDisabledNode, the
