@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import IncidentExplanation from '../IncidentExplanation';
 import { fetchCentralIncident, fetchCentralIncidents } from '../../lib/centralApi';
 import {
   ATTRIBUTION_HINT, ATTRIBUTION_LABEL, ATTRIBUTION_STYLE, HISTORY_LABEL, IDENTITY_LABEL, MODULE_LABEL, SEVERITIES, SEVERITY_LABEL, SEVERITY_STYLE,
@@ -79,6 +80,8 @@ function IncidentDetail({ id, onBack }) {
             </p>
             {d.incident.resolution_note && <p className="mt-1 text-sm text-slate-600">Analyst note: {d.incident.resolution_note}</p>}
           </Card>
+
+          <IncidentExplanation incidentId={id} />
 
           <div className="grid gap-3 md:grid-cols-2">
             <Card title="How the severity was decided">

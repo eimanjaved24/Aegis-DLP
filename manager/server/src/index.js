@@ -33,6 +33,7 @@ const uebaRiskRouter = require('./routes/uebaRisk');
 const userSessionsRouter = require('./routes/userSessions');
 const uebaAlertsRouter = require('./routes/uebaAlerts');
 const centralRouter = require('./routes/central');
+const explanationsRouter = require('./routes/explanations');
 const enforcementRouter = require('./routes/enforcement');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
@@ -109,6 +110,7 @@ app.use('/api', uebaRiskRouter);
 app.use('/api', userSessionsRouter);
 app.use('/api', uebaAlertsRouter);
 app.use('/api', centralRouter);
+app.use('/api', explanationsRouter);
 app.use('/api', enforcementRouter);
 
 app.use((req, res) => {

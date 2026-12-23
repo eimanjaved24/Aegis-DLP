@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Modal from './Modal';
+import IncidentExplanation from './IncidentExplanation';
 import { updateIncident } from '../lib/api';
 import { SOURCE_LABELS, STATUS_LABELS, ACTION_LABELS } from './incidentLabels';
 
@@ -51,6 +52,8 @@ export default function IncidentDetailModal({ incident, onClose, onSaved }) {
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Summary</p>
           <p className="mt-1 text-sm text-slate-700">{incident.summary}</p>
         </div>
+
+        <IncidentExplanation incidentId={incident.id} />
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
