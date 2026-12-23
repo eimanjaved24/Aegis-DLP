@@ -119,6 +119,8 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         return (true, (status & DnHasProblem) != 0 && problem == CmProbDisabled, (int)problem);
     }
 
+    private static readonly TimeSpan VetoRetryWindow = TimeSpan.FromSeconds(8);
+
     private static UsbControlResult Control(string instanceId, bool enable)
     {
         var cr = CM_Locate_DevNode(out var devInst, instanceId, CmLocateDevnodeNormal);
@@ -127,30 +129,38 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         var dismounted = "";
         if (!enable && cr == CrRemoveVetoed)
         {
-            // A drive is usually mounted, with Explorer, the indexer or the
-            // antivirus holding it open, before the agent decides. Windows then
-            // vetoes the disable. Flush and dismount the device's own volumes,
-            // keep them locked so they cannot remount, and try again.
-            var held = DismountVolumesOf(devInst, out var letters);
+            // The decision is made as the USB device arrives; Windows then
+            // mounts its volume, and Explorer, the indexer or the antivirus
+            // open it, so the disable is vetoed. For up to VetoRetryWindow,
+            // once a second: flush and dismount the device's own volumes (they
+            // may only now have appeared), keep them locked so they cannot
+            // remount, and try again.
+            var held = new List<SafeFileHandle>();
+            var letters = new List<string>();
+            var deadline = DateTime.UtcNow + VetoRetryWindow;
             try
             {
-                for (var attempt = 0; attempt < 3 && cr == CrRemoveVetoed; attempt++)
+                while (cr == CrRemoveVetoed && DateTime.UtcNow < deadline)
                 {
-                    if (attempt > 0) Thread.Sleep(500);
+                    held.AddRange(DismountVolumesOf(devInst, out var now));
+                    letters.AddRange(now.Except(letters, StringComparer.OrdinalIgnoreCase));
                     cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+                    if (cr == CrRemoveVetoed) Thread.Sleep(1000);
                 }
             }
             finally
             {
                 foreach (var h in held) h.Dispose();
             }
-            if (letters.Count > 0) dismounted = $" (after dismounting {string.Join(", ", letters)})";
+            dismounted = letters.Count > 0
+                ? $" (after dismounting {string.Join(", ", letters)})"
+                : " (no volume of the device found to dismount)";
         }
         return cr switch
         {
             CrSuccess => new(true, cr, enable ? "enabled" : "disabled" + dismounted),
             CrAccessDenied => new(false, cr, "access denied: the agent service must run as LocalSystem / administrator"),
-            CrRemoveVetoed => new(false, cr, "Windows refused: the device is in use (open files or a running transfer)"),
+            CrRemoveVetoed => new(false, cr, "Windows refused: the device is in use (open files or a running transfer)" + dismounted),
             CrNotDisableable => new(false, cr, "Windows reports the device cannot be disabled"),
             _ => new(false, cr, $"CONFIGRET {cr}"),
         };
