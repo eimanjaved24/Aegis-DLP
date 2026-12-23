@@ -53,7 +53,9 @@
     return /^send\b/i.test(label) ? el : null;
   }
 
-  const BODY_SELECTOR = 'div[aria-label="Message Body"], div[g_editable="true"], div[contenteditable="true"][role="textbox"]';
+  // Gmail's own message editor only. A generic contenteditable textbox is
+  // NOT a body: Gemini's "Help me write" box sits next to Send and is one.
+  const BODY_SELECTOR = 'div[g_editable="true"], div[aria-label="Message Body"]';
 
   // The message bodies under a node: outermost editors only, so one body
   // matched by several selectors (or with nested editors) counts once.
@@ -138,6 +140,25 @@
     };
   }
 
+  // Counts and element kinds only (no text, no addresses), for when a
+  // compose window is not read as expected.
+  function structure(root) {
+    const count = (sel) => root.querySelectorAll(sel).length;
+    return JSON.stringify({
+      root: `${root.tagName.toLowerCase()}${root.getAttribute('role') ? `[role=${root.getAttribute('role')}]` : ''}.${[...root.classList].slice(0, 4).join('.')}`,
+      rootIsDialog: root.getAttribute('role') === 'dialog',
+      g_editable: count('div[g_editable="true"]'),
+      messageBodyLabel: count('div[aria-label="Message Body"]'),
+      otherEditables: count('[contenteditable="true"]:not([g_editable])'),
+      subjectbox: count('input[name="subjectbox"]'),
+      hovercards: count('[data-hovercard-id]'),
+      emailAttrs: count('[email]'),
+      inputs: count('input'),
+      dialogsInPage: document.querySelectorAll('[role="dialog"]').length,
+      gEditablesInPage: document.querySelectorAll('div[g_editable="true"]').length,
+    });
+  }
+
   // --- talking to the worker -----------------------------------------------
 
   function ask(mail) {
@@ -206,6 +227,7 @@
       const mail = readMail(root);
       // No recipient read: the agent judges it as an unknown, untrusted one.
       log(`checking: ${mail.recipients.length} recipient(s), subject ${mail.subject.length} chars, body ${mail.body.length} chars`);
+      if (mail.recipients.length === 0 || mail.body.length === 0) log('compose structure:', structure(root));
       verdict = await ask(mail);
       log(verdict ? `verdict: ${verdict.action} (${verdict.source})` : 'no answer from the extension worker: sending');
     } catch (e) {
