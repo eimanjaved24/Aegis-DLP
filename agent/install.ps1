@@ -78,6 +78,19 @@ if ($existing) {
     Stop-AgentAuthorized -ServiceName $ServiceName
 }
 
+# Copies of the agent that the service does not own still hold its files
+# open: the browser's native-messaging host (started by Chrome / Edge for the
+# Aegis extension; the extension reconnects on its own) and session helpers
+# left behind. Only processes running from this install directory.
+$installPrefix = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
+$leftovers = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installPrefix, [System.StringComparison]::OrdinalIgnoreCase) })
+foreach ($p in $leftovers) {
+    $role = if ($p.CommandLine -match 'chrome-extension://') { 'browser native-messaging host' } else { 'agent helper' }
+    Write-Host "Closing $role (PID $($p.ProcessId)) so its files can be replaced..."
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($leftovers.Count) { Start-Sleep -Milliseconds 500 }
+
 try {
     Write-Host "Installing to $InstallDir ..."
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
