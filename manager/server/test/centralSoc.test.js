@@ -221,6 +221,44 @@ describe('the API', () => {
     for (const m of ['phishing_url', 'phishing_email', 'user_activity']) assert.equal((await get(`/api/central/timeline?${win}&source_module=${m}`)).status, 200, m);
   });
 
+  test('the user filter ignores case, as stored ids are canonical', async () => {
+    const id = await put('file_events', 'file.create', -86400 * 5, { user: 'corp\\zed' });
+    try {
+      const win = `from=${encodeURIComponent(sec(-86400 * 6))}&to=${encodeURIComponent(sec(-86400 * 4))}`;
+      const r = await get(`/api/central/timeline?${win}&user_id=${encodeURIComponent('CORP\\Zed')}`);
+      assert.deepEqual(r.body.data.map((x) => x.event_id), [id]);
+      assert.equal((await get(`/api/central/timeline?${win}&user_id=a&user_id=b`)).status, 400);
+    } finally {
+      await db.query('delete from public.canonical_security_events where event_id = $1', [id]);
+    }
+  });
+
+  test('paging keeps rows that differ only by microseconds', async () => {
+    const stamp = (us) => `2026-11-02 10:00:00.123${us}+00`;
+    const mine = [];
+    for (const us of ['100', '200', '300', '400', '500']) {
+      const id = (await db.query(`insert into public.incidents (endpoint_id, source, summary, action_taken, status, created_at)
+        values ($1, 'correlation', 'paging', 'logged', 'investigating', $2) returning id`, [ep, stamp(us)])).rows[0].id;
+      await db.query("insert into public.canonical_incident_links (incident_id, severity, strength, explanation) values ($1, 'low', 'weak', '{}')", [id]);
+      mine.push(id);
+    }
+    try {
+      const seen = [];
+      let cursor = '';
+      do {
+        const r = await get(`/api/central/incidents?status=investigating&limit=2${cursor ? `&cursor=${cursor}` : ''}`);
+        assert.equal(r.status, 200);
+        seen.push(...r.body.data.map((x) => x.incident_id));
+        cursor = r.body.next_cursor;
+      } while (cursor);
+      assert.deepEqual(seen, [...mine].reverse());
+    } finally {
+      await db.query('delete from public.incidents where id = any($1::uuid[])', [mine]);
+    }
+    const odd = Buffer.from(JSON.stringify({ t: 'Dec 1 2026', i: mine[0] })).toString('base64url');
+    assert.equal((await get(`/api/central/incidents?cursor=${odd}`)).status, 400);
+  });
+
   test('incident list and detail', async () => {
     const list = await get('/api/central/incidents');
     assert.equal(list.body.data.length, 1);

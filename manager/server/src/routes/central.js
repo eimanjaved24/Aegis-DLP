@@ -15,6 +15,7 @@ const express = require('express');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { supabase } = require('../lib/supabaseClient');
 const { SOURCE_MODULES, SEVERITIES } = require('../lib/central/constants');
+const { canonicalUserIdForQuery } = require('../lib/ueba/identity');
 
 const router = express.Router();
 const guard = [requireAuth, requireRole(['admin', 'auditor', 'super_admin'])];
@@ -23,6 +24,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MODULES = new Set(SOURCE_MODULES);
 const ATTRIBUTIONS = new Set(['confirmed', 'inferred', 'device_level', 'unresolved']);
 const STATUSES = new Set(['open', 'investigating', 'resolved', 'false_positive']);
+// What to_jsonb() writes for a timestamptz (and ISO-8601 with Z).
+const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
 const MAX_WINDOW_MS = 30 * 86400000;
 
 class InputError extends Error {}
@@ -36,6 +39,13 @@ function uuid(value, name) {
   if (value === undefined || value === '') return null;
   if (typeof value !== 'string' || !UUID_RE.test(value)) throw new InputError(`${name} must be a UUID`);
   return value;
+}
+// User ids are stored in canonical form (lower case), so "CORP\Alice" must find "corp\alice".
+function userId(value) {
+  if (value === undefined || value === '') return null;
+  const id = typeof value === 'string' ? canonicalUserIdForQuery(value) : null;
+  if (!id) throw new InputError('user_id is not valid');
+  return id;
 }
 function instant(value, name) {
   const t = Date.parse(value);
@@ -52,8 +62,10 @@ function decodeCursor(value) {
   if (value === undefined || value === '') return { ts: null, id: null };
   try {
     const o = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (typeof o.t !== 'string' || Number.isNaN(Date.parse(o.t)) || !UUID_RE.test(o.i)) throw new Error('bad');
-    return { ts: new Date(Date.parse(o.t)).toISOString(), id: o.i };
+    if (typeof o.t !== 'string' || !TIMESTAMP_RE.test(o.t) || Number.isNaN(Date.parse(o.t)) || !UUID_RE.test(o.i)) throw new Error('bad');
+    // As the database wrote it: a JavaScript Date keeps milliseconds only, and cutting the
+    // microseconds off skips the other rows of that millisecond on the next page.
+    return { ts: o.t, id: o.i };
   } catch (_) {
     throw new InputError('cursor is not valid');
   }
@@ -91,7 +103,7 @@ router.get('/central/timeline', ...guard, async (req, res) => {
     const cursor = decodeCursor(q.cursor);
     const args = {
       p_from: from.toISOString(), p_to: to.toISOString(), p_endpoint: uuid(q.endpoint_id, 'endpoint_id'),
-      p_user_id: typeof q.user_id === 'string' && q.user_id ? q.user_id.slice(0, 256) : null,
+      p_user_id: userId(q.user_id),
       p_source_module: oneOf(q.source_module, MODULES, 'source_module'), p_min_severity: oneOf(q.min_severity, new Set(SEVERITIES), 'min_severity'),
       p_attribution: oneOf(q.attribution, ATTRIBUTIONS, 'attribution'), p_after_ts: cursor.ts, p_after_id: cursor.id, p_limit: limit + 1,
     };

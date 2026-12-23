@@ -40,6 +40,8 @@ function checkLimit(limit) {
   return Math.min(n, MAX_PAGE_SIZE);
 }
 
+const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/;
+
 // Opaque keyset cursor: where the previous page ended (occurred_at, event_id).
 function encodeCursor(row) {
   return Buffer.from(JSON.stringify({ t: row.occurred_at, i: row.event_id })).toString('base64url');
@@ -47,8 +49,10 @@ function encodeCursor(row) {
 function decodeCursor(cursor) {
   try {
     const { t, i } = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
-    if (Number.isNaN(Date.parse(t)) || !UUID_RE.test(i)) throw new Error('bad');
-    return { ts: new Date(t).toISOString(), id: i };
+    // Kept verbatim: cutting the microseconds off would skip rows on the next page
+    // (same rule as decodeTimeCursor in api/readModel.js).
+    if (typeof t !== 'string' || !TIMESTAMP_RE.test(t) || Number.isNaN(Date.parse(t)) || !UUID_RE.test(i)) throw new Error('bad');
+    return { ts: t, id: i };
   } catch (_) {
     throw new UebaInputError('cursor is not valid');
   }

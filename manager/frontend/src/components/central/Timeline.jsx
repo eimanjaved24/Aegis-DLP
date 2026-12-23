@@ -40,7 +40,7 @@ export default function Timeline({ onOpenIncident }) {
             {Object.entries(ATTRIBUTION_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         ))}
-        {field('user', 'User', <input value={form.user_id} onChange={(e) => setForm({ ...form, user_id: e.target.value })} placeholder="DOMAIN\\name" className={`${input} w-40`} />)}
+        {field('user', 'User', <input value={form.user_id} onChange={(e) => setForm({ ...form, user_id: e.target.value })} placeholder={'DOMAIN\\name'} className={`${input} w-40`} />)}
         <button type="submit" className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800">Apply</button>
         <button type="button" onClick={() => { setForm(EMPTY_TIMELINE_FILTERS); setApplied(EMPTY_TIMELINE_FILTERS); }} className="text-sm text-slate-500 underline">Reset</button>
       </form>
