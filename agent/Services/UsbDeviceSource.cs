@@ -150,10 +150,23 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
                 cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
                 if (cr == CrRemoveVetoed) Thread.Sleep(1000);
             }
-            dismounted = cr == CrInvalidDevnode ? " (the device node kept changing)"
+            if (cr == CrRemoveVetoed)
+            {
+                // Last resort: Windows' "safely remove" of the device. It is
+                // vetoed by the same open handles, but it says who holds them,
+                // and if it succeeds the drive is gone until it is replugged.
+                var vetoName = new char[400];
+                var removed = CM_Query_And_Remove_SubTree(devInst, out var vetoType, vetoName, vetoName.Length, CmRemoveUiNotOk | CmRemoveNoRestart);
+                if (removed == CrSuccess)
+                    return new(true, removed, "removed from Windows (safe removal) after the disable was refused; it stays off until it is replugged"
+                        + (letters.Count > 0 ? $"; dismounted {string.Join(", ", letters)}" : ""));
+                var who = Z(vetoName);
+                dismounted += $"; safe removal vetoed too: {VetoTypeName(vetoType)}{(who.Length > 0 ? " by " + who : "")}";
+            }
+            dismounted = (cr == CrInvalidDevnode ? " (the device node kept changing)"
                 : letters.Count > 0
                 ? $" (after dismounting {string.Join(", ", letters)})"
-                : " (no volume of the device found to dismount)";
+                : " (no volume of the device found to dismount)") + dismounted;
         }
         return cr switch
         {
@@ -164,6 +177,13 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
             _ => new(false, cr, $"CONFIGRET {cr}"),
         };
     }
+
+    private static string VetoTypeName(uint t) => t switch
+    {
+        1 => "legacy device", 2 => "pending close", 3 => "application", 4 => "service", 5 => "open handle",
+        6 => "device", 7 => "driver", 8 => "illegal request", 9 => "insufficient power", 10 => "not disableable",
+        11 => "legacy driver", 12 => "insufficient rights", 13 => "already removed", _ => $"veto type {t}",
+    };
 
     private static string? ParentId(uint devInst)
     {
@@ -375,7 +395,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         SpdrpClass = 0x7, SpdrpMfg = 0xB, SpdrpFriendlyName = 0xC;
     private const uint CrSuccess = 0, CrInvalidDevnode = 0x5, CrAccessDenied = 0x33, CrRemoveVetoed = 0x17, CrNotDisableable = 0x31;
     private const uint DnHasProblem = 0x400, CmProbDisabled = 22;
-    private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4;
+    private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4, CmRemoveUiNotOk = 0x1, CmRemoveNoRestart = 0x2;
     private const uint CmNotifyFilterTypeDeviceInterface = 0;
     private const uint FileShareReadWrite = 0x3, OpenExisting = 3, IoctlStorageGetDeviceNumber = 0x2D1080;
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
@@ -424,6 +444,8 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     private static extern uint CM_Disable_DevNode(uint devInst, uint flags);
     [DllImport("cfgmgr32.dll")]
     private static extern uint CM_Enable_DevNode(uint devInst, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Query_And_Remove_SubTreeW")]
+    private static extern uint CM_Query_And_Remove_SubTree(uint devInst, out uint vetoType, char[] vetoName, int nameLength, uint flags);
     [DllImport("cfgmgr32.dll")]
     private static extern uint CM_Register_Notification(ref CM_NOTIFY_FILTER filter, IntPtr context, CmNotifyCallback callback, out IntPtr handle);
     [DllImport("cfgmgr32.dll")]
