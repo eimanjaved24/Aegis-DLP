@@ -43,6 +43,7 @@ const COMMAND_ITEMS = [
   { type: 'refresh_policy', label: 'Refresh Policy' },
   { type: 'restart_agent', label: 'Restart Agent' },
   { type: 'lock_workstation', label: 'Lock Workstation' },
+  { type: 'disable_clipboard', label: 'Disable Clipboard (30 min)' },
   {
     type: 'restart_endpoint',
     label: 'Restart Endpoint',

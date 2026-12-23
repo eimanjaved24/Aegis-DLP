@@ -7,7 +7,7 @@ const { getActiveSettings } = require('./riskSettings');
 
 const MAX_ROWS = 1000;
 
-async function getCompositeRisk(client, rawUserId, now = new Date()) {
+async function getCompositeRisk(client, rawUserId, now = new Date(), { behaviourAsOf } = {}) {
   const risk = await readModel.getRiskUser(client, rawUserId); // validates the id
   const userId = risk ? risk.user_id : canonicalUserIdForQuery(rawUserId);
   const active = await getActiveSettings(client);
@@ -22,7 +22,14 @@ async function getCompositeRisk(client, rawUserId, now = new Date()) {
     key: `${r.source}:${r.source_event_id}`, score: r.score, source: r.source, groupKey: r.group_key,
     formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString(),
   }));
-  const result = computeCompositeRisk({ behaviour: risk?.snapshot || null, events }, config, { asOf: now.toISOString() });
+  let behaviour = risk?.snapshot || null;
+  if (behaviourAsOf) {
+    const then = await client.from('ueba_user_risk_scores').select('status,score')
+      .eq('user_id', userId).lte('as_of', behaviourAsOf.toISOString()).order('as_of', { ascending: false }).limit(1);
+    if (then.error) throw new Error(`ueba_user_risk_scores: ${then.error.message}`);
+    behaviour = then.data?.[0] || null;
+  }
+  const result = computeCompositeRisk({ behaviour, events }, config, { asOf: now.toISOString() });
   return { user_id: userId, ...result, events_read: events.length, truncated: (data || []).length === MAX_ROWS,
     incidents_included: false, settings_version: active.version };
 }

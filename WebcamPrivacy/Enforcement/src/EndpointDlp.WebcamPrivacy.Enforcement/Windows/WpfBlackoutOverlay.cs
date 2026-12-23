@@ -47,6 +47,34 @@ public sealed class WpfBlackoutOverlay : IBlackoutOverlay
 
     public bool IsShown => _shown;
 
+    // Optional: start WPF (assemblies, JIT, render thread) before the first
+    // real blackout, so that one is not slowed down by it. Shows a 1x1
+    // window far off screen, never activated and not in the taskbar, and
+    // closes it at once. Errors are ignored: a blackout still works without it.
+    public void WarmUp()
+    {
+        if (_disposed != 0) return;
+        _dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                var w = new System.Windows.Window
+                {
+                    Width = 1, Height = 1, Left = -32000, Top = -32000,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    ResizeMode = System.Windows.ResizeMode.NoResize,
+                    ShowInTaskbar = false, ShowActivated = false, Focusable = false,
+                    Background = System.Windows.Media.Brushes.Black,
+                };
+                w.Show();
+                w.Close();
+            }
+            catch (Exception)
+            {
+            }
+        }, DispatcherPriority.Background);
+    }
+
     public event EventHandler<OverlayUserActionEventArgs>? UserAction;
 
     public Task ShowAsync(OverlayRequest request, CancellationToken cancellationToken)

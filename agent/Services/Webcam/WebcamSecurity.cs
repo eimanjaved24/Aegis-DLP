@@ -4,14 +4,18 @@ using EndpointDlp.Agent.Services.Policy;
 namespace EndpointDlp.Agent.Services;
 
 // Webcam security: detects a phone (or a camera, when the installed model
-// supports it) in front of the webcam and reports it. LOG ONLY: nothing here
-// blocks, covers or locks anything, and the blackout overlay in
-// WebcamPrivacy/Enforcement is deliberately not referenced by this project.
+// supports it) in front of the webcam and reports it. Two modes:
+//   * log_only (default): report only.
+//   * blackout: the session helper also covers the screen with the overlay
+//     from WebcamPrivacy/Enforcement while the object is in view (see
+//     WebcamBlackout.cs). The overlay always fails open and can always be
+//     closed by the user (Ctrl+Shift+R).
 // Architecture: docs/WEBCAM_INTEGRATION_ARCHITECTURE.md.
 public static class WebcamPolicyTypes
 {
     public const string MonitorWebcam = "monitor_webcam";
     public const string LogOnly = "log_only";
+    public const string Blackout = "blackout";
 }
 
 public static class WebcamEventTypes
@@ -59,8 +63,11 @@ public static class WebcamReasons
 
 public sealed record WebcamSecuritySettings(
     int CameraId, int CaptureFps, int DetectionIntervalSeconds, double? ConfidenceThreshold, int ThrottleSeconds,
-    IReadOnlySet<string> MonitoredUsers, IReadOnlySet<string> ExcludedUsers)
+    IReadOnlySet<string> MonitoredUsers, IReadOnlySet<string> ExcludedUsers,
+    bool Blackout = false, int BlackoutSeconds = WebcamSecuritySettings.DefaultBlackoutSeconds)
 {
+    public const int DefaultBlackoutSeconds = 30;
+
     private static readonly IReadOnlySet<string> NoUsers = new HashSet<string>();
 
     public static readonly WebcamSecuritySettings Defaults = new(0, 2, 1, null, 60, NoUsers, NoUsers);
@@ -72,7 +79,9 @@ public sealed record WebcamSecuritySettings(
         // null: the installed model's own recommended threshold.
         c.ConfidenceThreshold is >= 0.1 and <= 0.95 ? c.ConfidenceThreshold : null,
         Math.Clamp(c.ThrottleSeconds ?? Defaults.ThrottleSeconds, 10, 3600),
-        Users(c.MonitoredUsers), Users(c.ExcludedUsers));
+        Users(c.MonitoredUsers), Users(c.ExcludedUsers),
+        c.Mode == WebcamPolicyTypes.Blackout,
+        Math.Clamp(c.BlackoutSeconds ?? DefaultBlackoutSeconds, 5, 600));
 
     // Same user matching as the other modules: "DOMAIN\alice" == "alice".
     private static IReadOnlySet<string> Users(List<string>? names) =>
@@ -98,12 +107,15 @@ public sealed record WebcamPolicySnapshot(bool Active, WebcamSecuritySettings Se
         if (item is null) return Off;
         // A mode this build does not know (a newer manager) must not fall
         // back to capturing: the module stays off.
-        if (item.WebcamConfig?.Mode is { } mode && mode != WebcamPolicyTypes.LogOnly) return Off;
+        if (item.WebcamConfig?.Mode is { } mode && mode is not (WebcamPolicyTypes.LogOnly or WebcamPolicyTypes.Blackout)) return Off;
         return new(true, WebcamSecuritySettings.From(item.WebcamConfig), PolicyProvenance.Of(item, resolvedHash));
     }
 
     public HelperWebcamPolicy ToHelperPolicy() =>
-        new(Settings.CameraId, Settings.CaptureFps, Settings.DetectionIntervalSeconds, Settings.ConfidenceThreshold);
+        new(Settings.CameraId, Settings.CaptureFps, Settings.DetectionIntervalSeconds, Settings.ConfidenceThreshold,
+            Settings.Blackout, Settings.BlackoutSeconds);
+
+    public string Mode => Settings.Blackout ? WebcamPolicyTypes.Blackout : WebcamPolicyTypes.LogOnly;
 }
 
 public sealed class WebcamPolicyState
@@ -175,7 +187,8 @@ public sealed class WebcamPolicyRuleSet : IPolicyRuleSet<WebcamPolicySnapshot, W
     public string Module => "webcam";
     public PolicyProvenance ProvenanceOf(WebcamPolicySnapshot s, WebcamDecision? d) => s.Provenance;
     public bool Applies(WebcamPolicySnapshot s) => s.Active;
-    public string EnforcementModeOf(WebcamPolicySnapshot s) => PolicyEnforcementModes.Observational;
+    public string EnforcementModeOf(WebcamPolicySnapshot s) =>
+        s.Settings.Blackout ? PolicyEnforcementModes.Enforced : PolicyEnforcementModes.Observational;
 
     public WebcamDecision Evaluate(WebcamPolicySnapshot s, WebcamSubject d) =>
         d.DetectionClass is null ? new(true, "status")

@@ -1,7 +1,7 @@
 // Aegis-DLP upload protection: service worker. Owns the native-messaging
 // port and the decisions; content scripts only intercept and display.
 import { Broker, attemptFromContent } from './lib/broker.js';
-import { validateContentMessage } from './lib/protocol.js';
+import { GMAIL_ORIGIN, normalizeOrigin, validateContentMessage } from './lib/protocol.js';
 
 const brands = (navigator.userAgentData && navigator.userAgentData.brands) || [];
 const isEdge = brands.some((b) => /Edge/i.test(b.brand));
@@ -25,6 +25,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.kind === 'status') {
     sendResponse(broker.gate());
     return false;
+  }
+  if (message.kind === 'email_check') {
+    // Only Gmail's own top frame, as the browser reports it.
+    const origin = normalizeOrigin(sender.origin || (sender.url ? new URL(sender.url).origin : null));
+    if (origin !== GMAIL_ORIGIN || sender.frameId !== 0) return false;
+    ready.then(() => broker.checkEmail(message.mail, origin))
+      .catch(() => ({ action: 'send', source: 'agent_unavailable', message: '', types: [] }))
+      .then(sendResponse);
+    return true;
   }
   if (message.kind === 'outcome') {
     ready.then(() => broker.reportOutcome(message.id, message.outcome, message.detail)).then(sendResponse);

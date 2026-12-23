@@ -28,9 +28,9 @@ const CONTENT_FIELDS = [
   'bluetooth_config', 'browser_upload_config', 'network_config', 'screenshot_config', 'user_activity_config',
 ];
 
-// Added after the first hashes were recorded (0067): in the content only when
+// Added after the first hashes were recorded (0067, 0074): in the content only when
 // set, so the hash of a policy without it never changes.
-const OPTIONAL_CONTENT_FIELDS = ['webcam_config'];
+const OPTIONAL_CONTENT_FIELDS = ['webcam_config', 'email_dlp_config'];
 
 function policyContent(policy) {
   const out = {};

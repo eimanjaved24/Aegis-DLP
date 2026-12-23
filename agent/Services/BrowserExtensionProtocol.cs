@@ -149,6 +149,7 @@ public static class BrowserExtensionProtocol
         ["outcome"] = typeof(BxOutcome),
         ["fallback_report"] = typeof(BxFallbackReport),
         ["ping"] = typeof(BxPing),
+        ["email_check"] = typeof(BxEmailCheck),
     };
 
     private static readonly Dictionary<string, Type> FromHost = new(FromExtension, StringComparer.Ordinal)
@@ -164,6 +165,7 @@ public static class BrowserExtensionProtocol
         ["ack"] = typeof(BxAck),
         ["error"] = typeof(BxError),
         ["pong"] = typeof(BxPong),
+        ["email_verdict"] = typeof(BxEmailVerdict),
     };
 
     // Parses and validates one message from `sender`. Throws
@@ -414,6 +416,46 @@ public sealed record BxError(string? Id, string Code, string Message) : BxMessag
         : Id is not null && !BrowserExtensionProtocol.IsUuid(Id) ? "id"
         : !BrowserExtensionProtocol.ErrorCodes.Contains(Code) ? "code"
         : !BrowserExtensionProtocol.IsShortText(Message, 200) ? "message"
+        : null;
+}
+
+// Webmail pre-send check (Gmail in the browser): the extension holds the
+// Send click and asks the agent whether this message may go. Only what the
+// email DLP policy judges is sent: recipient addresses, subject and body
+// text (truncated by the extension to MaxEmailBodyChars), and the number of
+// attachments (attachments themselves are checked as uploads when attached).
+public sealed record BxEmailCheck(string Id, string Origin, List<string> Recipients, string Subject, string Body, int AttachmentCount, string ObservedAt) : BxMessage
+{
+    public const int MaxRecipients = 100;
+    public const int MaxAddressChars = 320;
+    public const int MaxSubjectChars = 998;
+    public const int MaxEmailBodyChars = 40000;
+
+    public override string Type { get; init; } = "email_check";
+    public override string? Validate() =>
+        Type != "email_check" ? "type"
+        : !BrowserExtensionProtocol.IsUuid(Id) ? "id"
+        : !BrowserExtensionProtocol.IsOrigin(Origin) ? "origin"
+        : Recipients is null || Recipients.Count > MaxRecipients
+          || Recipients.Any(a => a is null || a.Length is 0 or > MaxAddressChars || a.Any(char.IsControl)) ? "recipients"
+        : Subject is null || Subject.Length > MaxSubjectChars || Subject.Any(char.IsControl) ? "subject"
+        // body text: line breaks and tabs are fine, other control characters are not
+        : Body is null || Body.Length > MaxEmailBodyChars || Body.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')) ? "body"
+        : AttachmentCount is < 0 or > 1000 ? "attachment_count"
+        : !BrowserExtensionProtocol.IsTimestamp(ObservedAt) ? "observed_at"
+        : null;
+}
+
+// allow: send it. block: hold it; Message says why, Types names what was found.
+public sealed record BxEmailVerdict(string Id, string Decision, string Message, List<string> Types) : BxMessage
+{
+    public override string Type { get; init; } = "email_verdict";
+    public override string? Validate() =>
+        Type != "email_verdict" ? "type"
+        : !BrowserExtensionProtocol.IsUuid(Id) ? "id"
+        : Decision is not ("allow" or "block") ? "decision"
+        : !BrowserExtensionProtocol.IsShortText(Message, 300) ? "message"
+        : Types is null || Types.Count > 8 || Types.Any(t => t is null || t.Length is 0 or > 40 || t.Any(char.IsControl)) ? "types"
         : null;
 }
 

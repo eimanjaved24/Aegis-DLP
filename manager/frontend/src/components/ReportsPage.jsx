@@ -25,6 +25,10 @@ const REPORT_GROUPS = [
       { value: 'browser-upload', label: 'Browser Upload' },
     ],
   },
+  {
+    label: 'Compliance',
+    types: [{ value: 'compliance', label: 'GDPR Art. 88 / PCI-DSS 12.10' }],
+  },
 ];
 
 const EXPORT_FORMATS = ['csv', 'pdf', 'xlsx'];
@@ -249,7 +253,10 @@ export default function ReportsPage() {
                   {report.rows.map((row, i) => (
                     <tr key={i} className="hover:bg-slate-50">
                       {report.columns.map((col) => (
-                        <td key={col.key} className="whitespace-nowrap px-4 py-3 text-slate-600">
+                        <td
+                          key={col.key}
+                          className={`px-4 py-3 text-slate-600 ${report.type === 'compliance' ? 'align-top' : 'whitespace-nowrap'}`}
+                        >
                           {row[col.key]}
                         </td>
                       ))}

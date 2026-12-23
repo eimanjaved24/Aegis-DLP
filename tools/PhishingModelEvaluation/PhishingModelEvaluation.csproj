@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Offline evaluation of the shipped phishing URL model on freshly
+    downloaded data (proposal section 6.3: precision >= 88%, recall >= 85%
+    on a PhishTank test set). Not shipped and not part of the agent build:
+    references the agent project so the agent's own parser, features, model
+    loader and analyzer are measured. See Program.cs.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\agent\EndpointDlp.Agent.csproj" />
+  </ItemGroup>
+
+</Project>

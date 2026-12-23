@@ -415,6 +415,12 @@ export function fetchAuditLogs(filters = {}) {
   return request(`/api/audit-logs?${params.toString()}`);
 }
 
+// Audit log hash-chain check (migration 0073): { ok, checked, total,
+// firstBadSeq, firstBadId, reason, checkedAt }.
+export function fetchAuditLogIntegrity() {
+  return request('/api/audit-logs/integrity');
+}
+
 function usbQuery(path, filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -487,6 +493,11 @@ export function fetchWebcamStatus() {
   return usbQuery('/api/webcam-security/status');
 }
 
+// Outbound email DLP (migration 0074; admin / auditor / super_admin).
+export function fetchEmailDlpEvents(filters = {}) {
+  return usbQuery('/api/email-dlp-events', filters);
+}
+
 // UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
 // paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
 function uebaGet(path, query = {}) {
@@ -504,8 +515,13 @@ export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encod
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
 export const fetchUebaRanking = (params) => uebaGet(`/api/ueba/risk/ranking?${new URLSearchParams(params)}`);
 export const fetchUebaRiskSettings = () => uebaGet('/api/ueba/risk/settings');
+export const fetchUebaAutoEnforcements = (limit = 20) => uebaGet('/api/ueba/risk/auto-enforcements', { limit });
 export const saveUebaRiskSettings = (settings, note) => request('/api/ueba/risk/settings', { method: 'PUT', body: JSON.stringify({ settings, note }) });
-export const fetchUebaEscalations = (status) => uebaGet('/api/ueba/risk/escalations', { status });
+export const fetchUebaEscalations = (status, filters = {}) => uebaGet('/api/ueba/risk/escalations', { status, ...filters });
+export const fetchUebaExplain = (kind, id) => uebaGet(`/api/ueba/risk/explain/${kind}/${String(id).split('/').map(encodeURIComponent).join('/')}`);
+export const fetchUebaEventRisk = (source, id) => uebaGet(`/api/ueba/risk/events/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
+export const fetchUebaRiskMetrics = () => uebaGet('/api/ueba/risk/metrics');
+export const previewUebaRiskSettings = (settings) => request('/api/ueba/risk/settings/preview', { method: 'POST', body: JSON.stringify({ settings }) });
 export const evaluateUebaEscalations = () => request('/api/ueba/risk/escalations/evaluate', { method: 'POST' });
 export const actUebaEscalation = (id, action, note) => request(`/api/ueba/risk/escalations/${id}/${action}`, { method: 'POST', body: JSON.stringify({ note }) });
 export const fetchUebaCompositeRisk = (userId) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/composite`);

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Offline evaluation of the agent's PII detector (proposal section 6.3:
+    precision >= 90%, recall >= 85% on a held-out test set). Not shipped and
+    not part of the agent build: references the agent project only so the
+    agent's own PiiDiscoveryDetector is measured.
+    Run with dotnet run, see Program.cs.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\agent\EndpointDlp.Agent.csproj" />
+  </ItemGroup>
+
+</Project>

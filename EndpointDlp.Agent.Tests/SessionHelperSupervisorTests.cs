@@ -555,6 +555,34 @@ public class SessionHelperSupervisorTests
         Assert.Equal(TimeSpan.FromSeconds(seconds), SessionHelperSupervisor.BackoffFor(failures));
 
     [Fact]
+    public async Task ClipboardLockdown_StartsHelpers_WithPasteLockdown_AndClearsItWhenItEnds()
+    {
+        var h = new Harness();
+        var lockdown = new ClipboardLockdownState();
+        var s = new SessionHelperSupervisor(h.Clipboard, h.Screen, h.Sessions, h.Factory,
+            new StaticOptions(new AgentOptions()), NullLogger<SessionHelperSupervisor>.Instance, lockdown: lockdown)
+        {
+            UtcNow = () => h.Now,
+        };
+        h.Sessions.Active.Add(Alice);
+
+        await s.TickAsync(default);
+        Assert.Empty(h.Factory.Started); // no policy, no lockdown: no helper
+
+        lockdown.Activate(TimeSpan.FromMinutes(30), new DateTimeOffset(h.Now));
+        await s.TickAsync(default);
+        var helper = Assert.Single(h.Factory.Started);
+        Assert.True(helper.Policy.PasteLockdown);
+        Assert.False(helper.Policy.WatchClipboard); // the lockdown reads nothing
+        Assert.Null(helper.Policy.Validate());
+
+        h.Now = h.Now.AddMinutes(31);
+        await s.TickAsync(default);
+        Assert.False(s.CurrentHelperPolicy().PasteLockdown);
+        Assert.True(helper.Completion.IsCompleted || !helper.Policy.PasteLockdown); // stopped (nothing else needs it) or updated
+    }
+
+    [Fact]
     public void ScreenInterval_IsClamped()
     {
         var h = new Harness();

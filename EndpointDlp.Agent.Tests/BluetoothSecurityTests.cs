@@ -342,6 +342,77 @@ public sealed class BluetoothMonitorTests : IDisposable
         Assert.Single(_source.Enabled);
     }
 
+    // A phone paired as a Bluetooth mouse (found on real hardware): Windows has a
+    // Classic node (BTHENUM\DEV_) and an LE node (BTHLE\DEV_) for the same
+    // address, and the HID service node beside them (not under them). Disabling
+    // the device nodes alone left the mouse working.
+    private static BluetoothDeviceRecord DualModePhoneMouse(string address = "C4710F2FF8E9") =>
+        Rec(address, name: "Phone", cod: 0x5a020c, services: new[] { "1105", "1115", "111f", "1124" }) with
+        {
+            CompanionInstanceIds = new[] { $@"BTHLE\DEV_{address}\7&111822dc&0&{address}",
+                $@"BTHENUM\{{00001124-0000-1000-8000-00805f9b34fb}}_VID&0001038f_PID&0000\7&35e9ef48&0&{address}_C00000000" },
+        };
+
+    [Fact]
+    public void Blocking_a_dual_mode_device_disables_every_node_and_restores_every_node()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        Assert.NotNull(Dev(phone).Spoof); // declares input, offers file transfer and networking
+        _source.Pair(phone);
+        Tick(m);
+        var e = Assert.Single(_sink.Take());
+        Assert.Equal((BluetoothActions.Block, "remediated_confirmed"), (e.Decision, e.EnforcementStatus));
+        Assert.Equal(phone.AllInstanceIds.OrderBy(x => x), _source.Disabled.OrderBy(x => x)); // both nodes, not just one
+        Tick(m);
+        Assert.Empty(_sink.Take());
+
+        m.Apply(Policy(monitor: true));
+        Tick(m);
+        Assert.Equal("restored", Assert.Single(_sink.Take()).EnforcementStatus);
+        Assert.Equal(phone.AllInstanceIds.OrderBy(x => x), _source.Enabled.OrderBy(x => x));
+    }
+
+    [Fact]
+    public void An_input_node_windows_will_not_disable_falls_back_to_removing_the_pairing()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        var hid = phone.CompanionInstanceIds!.Single(id => id.Contains("00001124"));
+        _source.NotDisableable.Add(hid); // CR_NOT_DISABLEABLE, as on real hardware
+        _source.Pair(phone);
+        Tick(m);
+        var e = Assert.Single(_sink.Take());
+        Assert.Equal((BluetoothActions.Block, "remediated_confirmed", "remove_pairing"), (e.Decision, e.EnforcementStatus, e.RemediationAction));
+        Assert.Equal(new[] { phone.Address }, _source.Removed);
+        Assert.Empty(_source.Snapshot().Devices);
+        // the nodes disabled before the refusal were re-enabled first: Windows
+        // does not take a disabled node away with the pairing
+        var disabledFirst = phone.AllInstanceIds.Where(id => id != hid).ToList();
+        Assert.Equal(disabledFirst.OrderBy(x => x), _source.Disabled.Where(id => id != hid).OrderBy(x => x));
+        Assert.Equal(disabledFirst.OrderBy(x => x), _source.Enabled.OrderBy(x => x));
+    }
+
+    [Fact]
+    public void A_node_left_enabled_after_remediation_is_disabled_again()
+    {
+        var m = Monitor();
+        m.Apply(Policy(monitor: true, block: true));
+        Tick(m);
+        var phone = DualModePhoneMouse();
+        _source.Pair(phone);
+        Tick(m);
+        _sink.Take();
+        _source.EnableNode(phone.InstanceId!); // the Classic node comes back (by hand, or an older agent only disabled LE)
+        Tick(m);
+        Assert.Equal(2, _source.Disabled.Count(x => x == phone.InstanceId));
+        Assert.True(_source.Snapshot().Devices.Single().IsDisabled);
+    }
+
     [Fact]
     public void RemovePairing_IsVerified_AndTheRemovalIsReportedAsRemediation()
     {
@@ -386,6 +457,65 @@ public sealed class BluetoothMonitorTests : IDisposable
         _source.Pair(other);
         m2.RescanOnce();
         Assert.Contains(_sink.Take(), x => x.Device.Name == "Speaker" && x.EnforcementStatus == "remediation_unverified");
+    }
+
+    // FYP-1 Module 5: a "keyboard" that also offers OBEX / Serial / PAN.
+    private static BluetoothDeviceRecord SpoofedKeyboard(string address = "B1B2C3D4E5F6") =>
+        Rec(address, name: "Keyboard", cod: 0x002540, services: new[] { "1124", "1101", "1105" });
+
+    [Fact]
+    public void SpoofCheck_FlagsAnInputClassOfferingADataChannel_AndNothingElse()
+    {
+        var spoofed = Dev(SpoofedKeyboard());
+        Assert.NotNull(spoofed.Spoof);
+        Assert.Contains("declares keyboard", spoofed.Spoof);
+        Assert.Contains("file_transfer (service:1105)", spoofed.Spoof);
+        Assert.Contains("serial (service:1101)", spoofed.Spoof);
+        Assert.False(spoofed.Protected); // loses the input protection
+
+        // genuine devices are not flagged
+        foreach (var r in new[] { Keyboard(), Mouse(), BleMouse(), Headphones(), Phone(), Band(), Serial() })
+            Assert.Null(Dev(r).Spoof);
+        // the Class of Device object-transfer bit on a keyboard counts too; so does HID-over-GATT with a serial GATT service
+        Assert.NotNull(Dev(Rec("B1B2C3D4E5F7", name: "Kbd", cod: 0x102540, services: new[] { "1124" })).Spoof);
+        Assert.NotNull(Dev(Rec("B1B2C3D4E5F8", BluetoothTransports.LowEnergy, "BLE kbd", services: new[] { "1812", "1101" })).Spoof);
+    }
+
+    [Fact]
+    public void SpoofedDevice_IsBlockedByDefault_BeatsAnAllowedCategory_ButNotAnAllowRuleForThatDevice()
+    {
+        var d = Dev(SpoofedKeyboard());
+        var decision = BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(AllowedCategories: new() { "keyboard" })), d);
+        Assert.Equal((BluetoothActions.Block, BluetoothDecisionReasons.SpoofedDevice), (decision.Action, decision.Reason));
+        Assert.Equal(BluetoothActions.Alert,
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(SpoofedDeviceAction: "alert")), d).Action);
+        Assert.Equal(BluetoothActions.Block, // "allow" is not a valid spoofed action: falls back to block
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(SpoofedDeviceAction: "allow")), d).Action);
+        Assert.Equal(BluetoothDecisionReasons.AllowedDeviceRule,
+            BluetoothPolicyEvaluator.Evaluate(Policy(monitor: true, config: new(AllowedDevices: new() { d.DeviceKey })), d).Reason);
+
+        var risk = BluetoothRiskScorer.Score(d, decision, Policy(monitor: true), BluetoothEnforcementStatuses.NotRequested, 0);
+        var f = Assert.Single(risk.Factors, x => x.Code == "identity:class_mismatch");
+        Assert.Equal(50, f.Points);
+        Assert.True(f.Description.Length <= 160);
+        Assert.Equal(risk.Score, risk.Factors.Sum(x => x.Points));
+    }
+
+    [Fact]
+    public void SpoofedKeyboard_IsRemediated_UnderTheBlockPolicy_WhileARealKeyboardStaysProtected()
+    {
+        _source.Pair(SpoofedKeyboard());
+        _source.Pair(Keyboard());
+        var m = Monitor();
+        m.Apply(Policy(block: true));
+        Tick(m);
+        var events = _sink.Take();
+        var spoof = Assert.Single(events, e => e.DecisionReason == BluetoothDecisionReasons.SpoofedDevice);
+        Assert.Equal(BluetoothActions.Block, spoof.Decision);
+        Assert.False(spoof.Device.Protected);
+        Assert.NotEqual("protected_input", spoof.EnforcementStatus);
+        Assert.Single(_source.Disabled);
+        Assert.DoesNotContain(events, e => e.Device.Name == "Keyboard" && e.Decision == BluetoothActions.Block && e.DecisionReason != BluetoothDecisionReasons.SpoofedDevice);
     }
 
     [Fact]

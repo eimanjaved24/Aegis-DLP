@@ -17,7 +17,7 @@ import LiveMap from './LiveMap';
 // not listed here still appear, under "MORE", so nothing silently disappears.
 const GROUPS = [
   ['OVERVIEW', ['dashboard', 'charts', 'live-map', 'incidents', 'ueba', 'central-security']],
-  ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'webcam-security', 'network', 'enforcement']],
+  ['PROTECTION', ['endpoints', 'policies', 'file-activity', 'browser-activity', 'print-activity', 'usb-devices', 'bluetooth-devices', 'screenshot-activity', 'webcam-security', 'email-dlp', 'network', 'enforcement']],
   ['ADMIN', ['reports', 'notifications', 'login-history', 'audit-log', 'users', 'security']],
 ];
 const CONSOLE_TABS = new Set(['dashboard', 'charts', 'live-map']);

@@ -38,9 +38,9 @@ public class WebcamCaptureOptionsTests
     [InlineData(-4, 2)]
     [InlineData(0, 2)]
     [InlineData(1, 2)]
-    [InlineData(6, 5)]
-    [InlineData(30, 5)]
-    [InlineData(int.MaxValue, 5)]
+    [InlineData(11, 10)]
+    [InlineData(30, 10)]
+    [InlineData(int.MaxValue, 10)]
     [InlineData(int.MinValue, 2)]
     public void Fps_OutsideRange_IsReportedAndClamped(int fps, int expected)
     {
@@ -56,6 +56,7 @@ public class WebcamCaptureOptionsTests
     [InlineData(3, 333)]
     [InlineData(4, 250)]
     [InlineData(5, 200)]
+    [InlineData(10, 100)]
     public void FrameInterval_MatchesFps(int fps, int expectedMs)
     {
         var o = new WebcamCaptureOptions { CaptureFps = fps };
@@ -66,7 +67,7 @@ public class WebcamCaptureOptionsTests
     [Fact]
     public void FrameInterval_NeverUsesAnOutOfRangeFps()
     {
-        Assert.Equal(200, new WebcamCaptureOptions { CaptureFps = 1000 }.FrameInterval.TotalMilliseconds, 1.0);
+        Assert.Equal(100, new WebcamCaptureOptions { CaptureFps = 1000 }.FrameInterval.TotalMilliseconds, 1.0);
         Assert.Equal(500, new WebcamCaptureOptions { CaptureFps = 0 }.FrameInterval.TotalMilliseconds, 1.0);
     }
 
@@ -110,7 +111,7 @@ public class WebcamCaptureOptionsTests
         Assert.True(o.Enabled);
         Assert.False(o.ReconnectEnabled);
         Assert.Equal(WebcamCaptureOptions.MaxCameraId, o.PreferredCameraId);
-        Assert.Equal(5, o.CaptureFps);
+        Assert.Equal(WebcamCaptureOptions.MaxFps, o.CaptureFps);
         Assert.Equal(WebcamCaptureOptions.MinFrameWidth, o.FrameWidth);
         Assert.Equal(WebcamCaptureOptions.MaxFrameHeight, o.FrameHeight);
         Assert.Equal(WebcamCaptureOptions.MaxReconnectIntervalSeconds, o.ReconnectIntervalSeconds);

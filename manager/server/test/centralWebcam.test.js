@@ -91,7 +91,7 @@ describe('webcam source on an engine that is already running', () => {
 
   test('the screen blackout column, once it exists, is carried', async () => {
     await db.exec('alter table public.webcam_events add column if not exists screen_blackout boolean');
-    const id = await add(detection({ occurred_at: ago(30) }));
+    const id = await add(detection({ occurred_at: ago(30), mode: 'blackout' }));
     await db.query('update public.webcam_events set screen_blackout = true where id = $1', [id]);
     await syncSource('webcam_events', { client, logger: quiet });
     const [e] = await q('select risk_indicators, metadata from public.canonical_security_events where source_row_id = $1', [id]);

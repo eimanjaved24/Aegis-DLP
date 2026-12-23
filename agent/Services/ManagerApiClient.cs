@@ -336,6 +336,9 @@ public async Task<RemoteCommandsResponse> GetPendingCommandsAsync(string apiToke
     public Task<WebcamEventBatchResponse> UploadWebcamEventsAsync(string apiToken, WebcamEventBatchRequest request, CancellationToken ct) =>
         PostEventBatchAsync<WebcamEventBatchRequest, WebcamEventBatchResponse>(apiToken, "webcam-events", request, ct);
 
+    public Task<EmailDlpEventBatchResponse> UploadEmailDlpEventsAsync(string apiToken, EmailDlpEventBatchRequest request, CancellationToken ct) =>
+        PostEventBatchAsync<EmailDlpEventBatchRequest, EmailDlpEventBatchResponse>(apiToken, "email-dlp-events", request, ct);
+
     private async Task<TResponse> PostEventBatchAsync<TRequest, TResponse>(string apiToken, string route, TRequest request, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/agents/{route}")

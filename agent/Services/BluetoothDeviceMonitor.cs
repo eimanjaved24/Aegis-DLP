@@ -41,6 +41,8 @@ public sealed class BluetoothDeviceState
     public int FailedAttempts { get; set; }
     public string? LastAttemptAt { get; set; }
     public string? AgentDisabledNode { get; set; }
+    // The other node(s) of a dual-mode device the agent disabled with it.
+    public List<string> AgentDisabledCompanions { get; set; } = new();
     public bool RemovedByAgent { get; set; }
     // The last decision, so a removal event reports what applied to the device.
     public string LastAction { get; set; } = BluetoothActions.Allow;
@@ -311,7 +313,11 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
             var agentDisabled = st.AgentDisabledNode is not null;
             var shouldRemediate = snapshot.EnforcementActive && decision.Action == BluetoothActions.Block;
             var reconcile = (policyChanged || reconciling) && (shouldRemediate != agentDisabled || decisionKey != st.DecisionKey)
-                || st.Enforcement is BluetoothEnforcementStatuses.RemediationFailed or BluetoothEnforcementStatuses.Backoff && RetryDue(st);
+                || st.Enforcement is BluetoothEnforcementStatuses.RemediationFailed or BluetoothEnforcementStatuses.Backoff && RetryDue(st)
+                // disabled by the agent, yet a node of it is enabled (re-enabled by
+                // hand, or the other node of a dual-mode device): disable again
+                || shouldRemediate && agentDisabled && !d.Record.IsDisabled && d.Record.InstanceId is not null
+                   && snapshot.Settings.Remediation == BluetoothRemediations.DisableDevice;
             if (decisionKey != st.DecisionKey || reconcile)
             {
                 var decisionChanged = decisionKey != st.DecisionKey;
@@ -392,6 +398,7 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         {
             if (d.Record.Address is null)
                 return (BluetoothEnforcementStatuses.RemediationUnsupported, "no Bluetooth address to remove the pairing by", mode);
+            ReenableBeforeUnpair(st);
             var r = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
             result = new BluetoothControlResult(Done(r), r.Explanation);
             verified = result.Success && r.Verified;
@@ -401,12 +408,50 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         {
             if (d.Record.InstanceId is null)
                 return (BluetoothEnforcementStatuses.RemediationUnsupported, "Windows exposes no device node for this device", mode);
-            if (d.Record.IsDisabled)
+            if (d.Record.IsDisabled && st.AgentDisabledNode is null)
                 return (BluetoothEnforcementStatuses.AlreadyRemediated, "device node already disabled (not by the agent); left as is", mode);
-            var r = _enforcement.Execute(Request(EnforcementActions.DisableDevice, EnforcementTargetTypes.BluetoothDeviceNode, d.Record.InstanceId, d.DeviceKey, verdict, decision.Reason));
-            result = new BluetoothControlResult(Done(r), r.Explanation);
-            verified = result.Success && r.Verified;
-            if (result.Success) st.AgentDisabledNode = d.Record.InstanceId;
+            // Every node of the device: a dual-mode device keeps working over
+            // the node that is left enabled (a phone's HID runs over Classic).
+            result = new BluetoothControlResult(true, "disabled");
+            verified = true;
+            foreach (var node in d.Record.AllInstanceIds)
+            {
+                var now0 = _source.NodeStatus(node);
+                if (!now0.Present && node != d.Record.InstanceId) continue; // a service node gone with its device
+                if (now0 is { Present: true, Disabled: true })
+                {
+                    Remember(st, d.Record, node);
+                    continue;
+                }
+                var r = _enforcement.Execute(Request(EnforcementActions.DisableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, d.DeviceKey, verdict, decision.Reason));
+                if (!Done(r) && r.Explanation == BluetoothControlDetails.NotDisableable && d.Record.Address is not null)
+                {
+                    // An input link (a spoofed "keyboard"'s HID) cannot be
+                    // disabled while in use; removing the pairing ends it. The
+                    // device nodes go with the pairing, so nothing is left to restore.
+                    _logger.LogWarning("[BT] {Device}: a node cannot be disabled (input device in use); removing the pairing instead.", d.DeviceKey);
+                    mode = BluetoothRemediations.RemovePairing;
+                    ReenableBeforeUnpair(st);
+                    var rp = _enforcement.Execute(Request(EnforcementActions.RemovePairing, EnforcementTargetTypes.BluetoothDevice, d.Record.Address, d.DeviceKey, verdict, decision.Reason));
+                    result = new BluetoothControlResult(Done(rp), Done(rp) ? "removed the pairing: Windows does not allow its input node to be disabled" : rp.Explanation);
+                    verified = result.Success && rp.Verified;
+                    if (verified)
+                    {
+                        st.RemovedByAgent = true;
+                        st.AgentDisabledNode = null;
+                        st.AgentDisabledCompanions.Clear();
+                    }
+                    break;
+                }
+                if (!Done(r))
+                {
+                    result = new BluetoothControlResult(false, r.Explanation);
+                    break;
+                }
+                Remember(st, d.Record, node);
+                verified &= r.Verified;
+            }
+            verified &= result.Success;
         }
 
         if (!result.Success)
@@ -461,16 +506,43 @@ public sealed class BluetoothDeviceMonitor : IBluetoothDeviceMonitor, IDisposabl
         return false;
     }
 
+    // Windows does not tear down a DISABLED device node when the pairing is
+    // removed (seen on real hardware: a phone's disabled BTHLE\DEV_ node stayed
+    // after BluetoothRemoveDevice, so the removal could not be verified and the
+    // leftover showed up as a new device). Re-enable what the agent disabled
+    // first; the pairing removal right after takes the nodes away.
+    private void ReenableBeforeUnpair(BluetoothDeviceState st)
+    {
+        if (st.AgentDisabledNode is null) return;
+        foreach (var node in st.AgentDisabledCompanions.Prepend(st.AgentDisabledNode).ToList())
+        {
+            if (_source.NodeStatus(node) is not { Present: true, Disabled: true }) continue;
+            _enforcement.Execute(Request(EnforcementActions.EnableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, null, null, "reenable_before_unpair"));
+        }
+        st.AgentDisabledNode = null;
+        st.AgentDisabledCompanions.Clear();
+    }
+
+    // Which node the agent disabled: the primary one is AgentDisabledNode, the
+    // others of a dual-mode device go into AgentDisabledCompanions.
+    private static void Remember(BluetoothDeviceState st, BluetoothDeviceRecord record, string node)
+    {
+        if (node == record.InstanceId || st.AgentDisabledNode is null) st.AgentDisabledNode ??= node;
+        if (node != st.AgentDisabledNode && !st.AgentDisabledCompanions.Contains(node)) st.AgentDisabledCompanions.Add(node);
+    }
+
     private (string Status, string? Detail, string Action) Restore(BluetoothDeviceState st)
     {
         var node = st.AgentDisabledNode!;
         var status = _source.NodeStatus(node);
         if (!status.Present) return (BluetoothEnforcementStatuses.NotRequested, null, BluetoothRemediations.None); // restored when it comes back
-        if (status.Disabled)
+        foreach (var other in st.AgentDisabledCompanions.Prepend(node))
         {
-            var r = _enforcement.Execute(Request(EnforcementActions.EnableDevice, EnforcementTargetTypes.BluetoothDeviceNode, node, null, null, "restore_agent_disabled"));
+            if (_source.NodeStatus(other) is not { Present: true, Disabled: true }) continue;
+            var r = _enforcement.Execute(Request(EnforcementActions.EnableDevice, EnforcementTargetTypes.BluetoothDeviceNode, other, null, null, "restore_agent_disabled"));
             if (!Done(r)) return (BluetoothEnforcementStatuses.RestoreFailed, Truncate(r.Explanation, 300), BluetoothRemediations.DisableDevice);
         }
+        st.AgentDisabledCompanions.Clear();
         st.AgentDisabledNode = null;
         st.FailedAttempts = 0;
         return (BluetoothEnforcementStatuses.Restored, "re-enabled (previously disabled by the agent)", BluetoothRemediations.DisableDevice);

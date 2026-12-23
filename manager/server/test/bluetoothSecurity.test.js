@@ -289,6 +289,32 @@ describe('migration 0040 in PostgreSQL', () => {
     }
   });
 
+  test('a spoofed keyboard (0072) is stored as blocked and remediated, not as a protected input device', async () => {
+    const spoof = btEvent({
+      decision_reason: 'spoofed_device', matched_rule: null, risk_score: 65, risk_band: 'high',
+      risk_factors: [
+        { code: 'identity:class_mismatch', points: 50, description: 'declares keyboard but offers file_transfer (service:1105), serial (service:1101)' },
+        { code: 'capability:file_transfer', points: 10, description: 'can send or receive files (OBEX)' },
+        { code: 'capability:network_or_serial', points: 5, description: 'offers a network or serial connection' },
+      ],
+    }, {
+      name: 'Keyboard', class_of_device: '002540', categories: ['file_transfer', 'keyboard', 'serial'], protected: false,
+      capabilities: [{ category: 'keyboard', evidence: 'class_of_device' }, { category: 'serial', evidence: 'service:1101' }, { category: 'file_transfer', evidence: 'service:1105' }],
+      service_uuids: ['00001101-0000-1000-8000-00805f9b34fb', '00001105-0000-1000-8000-00805f9b34fb', '00001124-0000-1000-8000-00805f9b34fb'],
+    });
+    assert.equal(validateBluetoothEventItem(spoof, 0), null);
+    const r = await post([spoof]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.query('select decision, decision_reason, protected, enforcement_status from public.bluetooth_device_events where endpoint_id = $1', [endpointId])).rows[0];
+    assert.deepEqual(row, { decision: 'block', decision_reason: 'spoofed_device', protected: false, enforcement_status: 'remediated_confirmed' });
+    assert.ok(BT_DECISION_REASONS.includes('spoofed_device'));
+    assert.equal(await tryQuery("update public.policies set bluetooth_config = '{}' where false"), true);
+    assert.equal(await tryQuery(`insert into public.policies (name, type, enabled, target_type, bluetooth_config)
+      values ('s', 'monitor_bluetooth_devices', false, 'all', '{"spoofed_device_action":"alert"}')`), true);
+    assert.equal(await tryQuery(`insert into public.policies (name, type, enabled, target_type, bluetooth_config)
+      values ('s', 'monitor_bluetooth_devices', false, 'all', '{"spoofed_device_action":"allow"}')`), false);
+  });
+
   test('decision provenance (0060): stored when sent, optional, and validated', async () => {
     const h = 'd'.repeat(64);
     const decision = '7a1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';

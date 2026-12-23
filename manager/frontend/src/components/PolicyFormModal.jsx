@@ -20,6 +20,8 @@ import UserActivitySettings from './UserActivitySettings';
 import { buildUserActivityConfig, userActivityFormState } from '../lib/uebaView';
 import WebcamSecuritySettings from './WebcamSecuritySettings';
 import { buildWebcamConfig, webcamFormState } from '../lib/webcamConfig';
+import EmailDlpSettings from './EmailDlpSettings';
+import { buildEmailDlpConfig, emailDlpFormState } from '../lib/emailDlpConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 import PolicyTypeSelect from './PolicyTypeSelect';
 import { DEFAULT_POLICY_TYPE } from '../lib/policyTypes';
@@ -166,6 +168,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Webcam security settings (migration 0067).
   const [wcState, setWcState] = useState(() => webcamFormState(policy?.webcam_config));
   const isWebcamType = type === 'monitor_webcam';
+  // Outbound email DLP settings (migration 0074).
+  const [edState, setEdState] = useState(() => emailDlpFormState(policy?.email_dlp_config));
+  const isEmailDlpType = type === 'email_dlp';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -475,6 +480,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       webcamConfig = built.config;
     }
 
+    let emailDlpConfig = null;
+    if (isEmailDlpType) {
+      const built = buildEmailDlpConfig(edState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      emailDlpConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -497,6 +512,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       screenshot_config: screenshotConfig,
       user_activity_config: userActivityConfig,
       webcam_config: webcamConfig,
+      email_dlp_config: emailDlpConfig,
     };
     if (changeNote.trim()) payload.change_note = changeNote.trim();
 
@@ -594,6 +610,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
         {isUserActivityType && <UserActivitySettings state={uaState} onChange={setUaState} />}
         {isWebcamType && <WebcamSecuritySettings state={wcState} onChange={setWcState} />}
+        {isEmailDlpType && <EmailDlpSettings state={edState} onChange={setEdState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />

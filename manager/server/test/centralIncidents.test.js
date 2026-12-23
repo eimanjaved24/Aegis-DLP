@@ -219,7 +219,7 @@ describe('decideIncidents (migrated database)', () => {
 
   test('existing incident sources, per-source triggers and statuses are untouched', async () => {
     const t = await n("select count(*) n from pg_trigger where not tgisinternal and tgname ~ 'incidentize'");
-    assert.equal(t, 11);
+    assert.equal(t, 12); // including email_dlp_events (0074)
     for (const source of ['usb', 'network', 'screenshot', 'correlation']) {
       await db.query("insert into public.incidents (endpoint_id, source, summary, action_taken, status) values ($1, $2, 'x', 'logged', 'open')", [ep, source]);
     }

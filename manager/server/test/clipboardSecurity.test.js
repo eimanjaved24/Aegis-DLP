@@ -350,6 +350,16 @@ describe('migration 0037 in PostgreSQL', () => {
     assert.deepEqual(severities, ['info', 'warning']);
   });
 
+  test('an event under a deleted policy is stored without the policy; the batch is not refused', async () => {
+    const { rows: [pol] } = await db.query(
+      `insert into public.policies (name, type, enabled, target_type) values ('clip', 'block_sensitive_clipboard', true, 'all') returning id`);
+    const deleted = crypto.randomUUID();
+    const r = await post([clipboardEvent({ policy_id: deleted }), blockedPaste({ policy_id: pol.id })]);
+    assert.deepEqual([r.status, r.body], [200, { ok: true, inserted: 2 }]);
+    const stored = await rows();
+    assert.deepEqual(stored.map((x) => x.policy_id), [null, pol.id]);
+  });
+
   test('a re-sent batch creates no duplicate row, incident or alert', async () => {
     const batch = [clipboardEvent(), blockedPaste()];
     assert.equal((await post(batch)).status, 200);

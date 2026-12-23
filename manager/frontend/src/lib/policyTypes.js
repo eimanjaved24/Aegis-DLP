@@ -53,7 +53,14 @@ export const POLICY_TYPE_GROUPS = [
     label: 'Webcam',
     items: [
       { value: 'monitor_webcam', label: 'Detect phone at screen', mode: 'monitor',
-        desc: 'Log only. No images leave the endpoint.' },
+        desc: 'Log only, or black out the screen. No images leave the endpoint.' },
+    ],
+  },
+  {
+    label: 'Email',
+    items: [
+      { value: 'email_dlp', label: 'Email DLP', mode: 'enforce',
+        desc: 'Quarantines or blocks outgoing mail with sensitive data to untrusted domains.' },
     ],
   },
   {

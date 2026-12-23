@@ -1,16 +1,23 @@
-import { WC_NUMBER_FIELDS, WC_PRIVACY_NOTE } from '../lib/webcamConfig';
+import { WC_BLACKOUT_NOTE, WC_MODE_LABELS, WC_NUMBER_FIELDS, WC_PRIVACY_NOTE } from '../lib/webcamConfig';
 
 const INPUT = 'mt-1 block rounded-md border border-slate-300 px-2 py-1.5 text-sm';
 
-// monitor_webcam settings (migration 0067). State from webcamFormState; saved
-// through buildWebcamConfig. There is no enforcing mode to choose.
+// monitor_webcam settings (migrations 0067, 0071). State from webcamFormState;
+// saved through buildWebcamConfig. Mode: log only, or blackout.
 export default function WebcamSecuritySettings({ state, onChange }) {
   const set = (key, value) => onChange({ ...state, [key]: value });
   return (
     <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50 p-3">
       <p className="text-xs text-slate-500">{WC_PRIVACY_NOTE}</p>
+      <label className="block text-xs font-medium text-slate-700">
+        Mode
+        <select value={state.mode} onChange={(e) => set('mode', e.target.value)} className={`${INPUT} w-full max-w-md`}>
+          {Object.entries(WC_MODE_LABELS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </select>
+      </label>
+      {state.mode === 'blackout' && <p className="text-xs text-amber-700">{WC_BLACKOUT_NOTE}</p>}
       <div className="flex flex-wrap gap-4">
-        {WC_NUMBER_FIELDS.map((f) => (
+        {WC_NUMBER_FIELDS.filter((f) => f.key !== 'blackout_seconds' || state.mode === 'blackout').map((f) => (
           <label key={f.key} className="text-xs font-medium text-slate-700">
             {f.label} ({f.min}-{f.max})
             <input type="number" min={f.min} max={f.max} value={state[f.key]} onChange={(e) => set(f.key, e.target.value)} className={`${INPUT} w-32`} />

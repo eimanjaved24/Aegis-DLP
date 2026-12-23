@@ -125,6 +125,18 @@ public class AgentOptions
     public int EmailDropPollIntervalSeconds { get; set; } = 30;
     public bool EmailDropDeleteAfterScan { get; set; } = true;
 
+    // Outbound email DLP (EmailDlpWorker, email_dlp policy): the pickup
+    // folder a relay writes outgoing .eml messages to, the folder it delivers
+    // from, and where held messages go (empty = %ProgramData%\EndpointDLP\
+    // email-outbox / email-release / email-quarantine). EmailDlpNoticeFrom is
+    // the sender of the notice a held message's author receives (empty =
+    // postmaster@ the author's domain).
+    public string EmailDlpOutboundFolder { get; set; } = "";
+    public string EmailDlpReleaseFolder { get; set; } = "";
+    public string EmailDlpQuarantineFolder { get; set; } = "";
+    public string EmailDlpNoticeFrom { get; set; } = "";
+    public int EmailDlpPollIntervalSeconds { get; set; } = 5;
+
     // --- Clipboard / screen text (session helper) ------------------------
     //
     // How often SessionHelperSupervisor re-checks the active interactive

@@ -246,6 +246,22 @@ public sealed class UsbDeviceMonitor : IUsbDeviceMonitor, IDisposable
         var present = devices.ToDictionary(d => d.InstanceId, StringComparer.OrdinalIgnoreCase);
         var keyOf = devices.ToDictionary(d => d.InstanceId, d => d.DeviceKey, StringComparer.OrdinalIgnoreCase);
 
+        // A node the agent disabled that Windows now shows enabled was
+        // unplugged and plugged in again between scans: a disabled device sends
+        // no removal notice, and a replugged one can come back enabled. Treat
+        // it as a new connection so the block is applied again.
+        foreach (var d in devices)
+        {
+            if (!_tracked.ContainsKey(d.InstanceId)) continue;
+            var escaped = (_disabledByAgent.Contains(d.InstanceId) && !d.IsDisabled)
+                || d.Interfaces.Any(i => _disabledByAgent.Contains(i.InstanceId) && !i.IsDisabled);
+            if (!escaped) continue;
+            var t = _tracked[d.InstanceId];
+            _tracked.Remove(d.InstanceId);
+            Emit(UsbEventTypes.Removed, t, t.Snapshot ?? snapshot, t.Decision ?? Evaluate(snapshot, t.Device), t.Enforcement, null, t.Scope, keyOf, atArrival: false);
+            foreach (var id in new[] { d.InstanceId }.Concat(d.Interfaces.Select(i => i.InstanceId))) _disabledByAgent.Remove(id);
+        }
+
         foreach (var gone in _tracked.Keys.Where(k => !present.ContainsKey(k)).ToList())
         {
             var t = _tracked[gone];

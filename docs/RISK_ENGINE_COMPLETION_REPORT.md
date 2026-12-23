@@ -16,7 +16,7 @@ and its `insufficient_data` status are unchanged and still shown separately.
 | Area | What exists |
 |---|---|
 | Event risk (formula v2) | 0 to 100 score with factors, config hash and formula version; stored immutably per event and config; idempotent; missing severity gives `insufficient_data` |
-| Sources fed | Bluetooth, print, file, USB, browser upload, PII, clipboard, phishing, screenshot, network (10 of 12). Application and session activity are not scored (no security signal) |
+| Sources fed | Bluetooth, print, file, USB, browser upload, PII, clipboard, phishing, screenshot, network, webcam (11 of 13). Application and session activity are not scored (no security signal) |
 | Composite user risk (v1) | Behaviour score plus event part, damped; decay, caps, duplicate and activity-group protection; incident input supported but nothing feeds it |
 | Device and session risk (v1) | On-request scores from stored event scores; session link needs migration 0065 |
 | Settings | Versioned, validated overrides for event, user, device and session; separate thresholds; admin-only writes; history screen |
@@ -80,7 +80,7 @@ their tests; and the documents in `docs/`.
 | Component | Implemented | Tested | Evidence | Remaining work |
 |---|---|---|---|---|
 | Behaviour score | Existing | Existing tests | Unchanged | Show beside composite live |
-| Event risk | Yes, 10 of 12 sources | Unit and database tests | Live: file events only | Calibration; live check of other sources |
+| Event risk | Yes, 11 of 13 sources | Unit and database tests | Live: file events only | Calibration; live check of other sources |
 | Composite user risk | Yes (calculation, API) | Unit, route, end-to-end (synthetic) | Live: event part only | Incidents, history, behaviour overlap |
 | Session risk | Yes (API) | Database test, end-to-end | None live | Link sources without session ids; history |
 | Device risk | Yes (API) | Database test, end-to-end | Live | Criticality, ownership, history |
@@ -90,3 +90,9 @@ their tests; and the documents in `docs/`.
 | SOC dashboard | Ranking, settings, escalations | Ranking tests | Live | Sessions ranking, more filters |
 | Central engine | Adapter and contract | Unit | None | Real engine |
 | Performance | Bounded reads, retention | Synthetic benchmark script | `RISK_ENGINE_PERFORMANCE.md` (synthetic, developer machine) | Measure on the real stack |
+
+## Update, 22 December 2026
+
+- Shown live: behaviour score (78) beside the composite score (79) for one user.
+- Added, tested on synthetic data only (1672 server tests pass, console builds): explanation view, event risk details API, score history (migration 0069, not yet applied), session ranking, ranking and escalation filters, scoring counters, remaining settings controls and impact preview. This replaces the items listed above as missing for these.
+- Still open: live checks, team review of weights and source rules, related incidents and the central engine adapter, device criticality and ownership, migration of environment thresholds.

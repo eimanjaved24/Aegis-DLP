@@ -4,6 +4,8 @@
 const readModel = require('../api/readModel');
 const { getRanking } = require('./rankingService');
 const { getActiveSettings } = require('./riskSettings');
+const { recordHistory } = require('./history');
+const { applyAutoEnforcement } = require('./autoEnforcement');
 
 const KINDS = { users: 'user', devices: 'device' };
 
@@ -16,8 +18,10 @@ async function evaluateEscalations(client, now = new Date()) {
     if (error) throw new Error(`risk_escalation_apply: ${error.message}`);
     if (data in counts) counts[data] += 1;
   };
+  const ranked = {};
   for (const [rankKind, kind] of Object.entries(KINDS)) {
-    const ranking = await getRanking(client, { kind: rankKind, limit: 100 }, now);
+    const ranking = await getRanking(client, { kind: rankKind, limit: 100 }, now, { includeBehaviour: false });
+    ranked[rankKind] = ranking.items;
     const seen = new Set();
     for (const item of ranking.items) {
       seen.add(item.id);
@@ -29,13 +33,20 @@ async function evaluateEscalations(client, now = new Date()) {
     if (open.error) throw new Error(`risk_entity_escalations: ${open.error.message}`);
     for (const row of open.data) if (!seen.has(row.entity_id)) await apply(kind, row.entity_id, null, 0, `settings:${active.version}`, {});
   }
-  return { evaluated_at: now.toISOString(), settings_version: active.version, ...counts };
+  // automatic lock / clipboard lockdown for scores at the enforcement threshold
+  const enforced = await applyAutoEnforcement(client, ranked, active.resolved.enforcement, active.version, now);
+  return { evaluated_at: now.toISOString(), settings_version: active.version, ...counts, ...enforced, ...await recordHistory(client, now) };
 }
 
 async function listEscalations(client, query = {}) {
   const status = query.status;
   if (status !== undefined && !['open', 'acknowledged', 'resolved', 'unresolved'].includes(status)) throw new readModel.UebaInputError('invalid status');
+  const { kind, level } = query;
+  if (kind && !['user', 'device'].includes(kind)) throw new readModel.UebaInputError('invalid kind');
+  if (level && !['high', 'critical'].includes(level)) throw new readModel.UebaInputError('invalid level');
   let q = client.from('risk_entity_escalations').select('*');
+  if (kind) q = q.eq('entity_kind', kind);
+  if (level) q = q.eq('level', level);
   if (status === 'unresolved') q = q.in('status', ['open', 'acknowledged']); else if (status) q = q.eq('status', status);
   const { data, error } = await q.order('opened_at', { ascending: false }).limit(100);
   if (error) throw new Error(`risk_entity_escalations: ${error.message}`);

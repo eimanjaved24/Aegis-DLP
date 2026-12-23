@@ -56,7 +56,10 @@ public record PolicyItem(
     // hash (sha256 of its behaviour fields). Null from an older manager.
     // Carried into decisions as provenance (Services/Policy/PolicyEvaluation.cs).
     [property: JsonPropertyName("version")] int? Version = null,
-    [property: JsonPropertyName("content_hash")] string? ContentHash = null);
+    [property: JsonPropertyName("content_hash")] string? ContentHash = null,
+    // Only for type="email_dlp" (migration 0074); null = every setting at
+    // its default. See EmailDlpSettings.From.
+    [property: JsonPropertyName("email_dlp_config")] EmailDlpConfig? EmailDlpConfig = null);
 
 // Network monitoring settings (all optional; see NetworkSettings.From).
 // Monitoring and alerting only -- nothing here blocks traffic.
@@ -159,7 +162,11 @@ public record BluetoothConfig(
     // 0-100: risk at/above which an event raises an alert (default 50).
     [property: JsonPropertyName("alert_min_risk")] int? AlertMinRisk = null,
     // Apply a policy change to devices already paired (default true).
-    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null);
+    [property: JsonPropertyName("apply_to_paired_devices")] bool? ApplyToPairedDevices = null,
+    // alert | block (default block) for a device whose declared class is an
+    // input device but whose services include file transfer, serial or
+    // networking (a spoofed keyboard / mouse). Such a device is not protected.
+    [property: JsonPropertyName("spoofed_device_action")] string? SpoofedDeviceAction = null);
 
 // USB device security settings (all optional; see UsbSecuritySettings.From).
 public record UsbConfig(

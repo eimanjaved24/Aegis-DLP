@@ -16,7 +16,7 @@ another mode, it turns the module off instead of guessing.
 |---|---|---|---|
 | `mode` | `log_only` | `log_only` | Records and alerts only |
 | `camera_id` | 0-15 | 0 | Which camera, by number |
-| `capture_fps` | 2-5 | 2 | Frames read per second |
+| `capture_fps` | 2-5 | 2 | Frames read per second (log only; blackout mode always reads 10 per second) |
 | `detection_interval_seconds` | 1-10 | 1 | Time between checks. Higher uses less CPU and reacts later |
 | `confidence_threshold` | 0.1-0.95 | the model's own (pretrained 0.30, fine-tuned 0.25) | Higher means fewer false alarms and more missed phones |
 | `throttle_seconds` | 10-3600 | 60 | Repeats are summarised once per period |

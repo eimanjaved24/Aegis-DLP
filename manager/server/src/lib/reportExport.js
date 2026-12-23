@@ -53,7 +53,8 @@ function toCsv(report) {
 
 async function toXlsx(report) {
   const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet(report.label.slice(0, 31)); // Excel sheet name cap
+  // Excel caps sheet names at 31 characters and forbids * ? : \ / [ ]
+  const sheet = workbook.addWorksheet(report.label.replace(/[*?:\\/[\]]/g, '-').slice(0, 31));
 
   sheet.addRow([report.label]).font = { bold: true, size: 14 };
   sheet.addRow([`Period: ${report.range.from} to ${report.range.to}`]);
@@ -226,10 +227,17 @@ function drawDetailTable(doc, report, startY) {
 
   const usableWidth = doc.page.width - PAGE_MARGIN * 2;
   const lastColNumeric = report.rows.every((r) => typeof r[report.columns[report.columns.length - 1].key] === 'number');
-  const lastColWidth = report.columns.length > 1 && lastColNumeric ? 80 : usableWidth / report.columns.length;
-  const otherColWidth =
-    report.columns.length > 1 ? (usableWidth - lastColWidth) / (report.columns.length - 1) : usableWidth;
-  const colWidths = report.columns.map((_, i) => (i === report.columns.length - 1 ? lastColWidth : otherColWidth));
+  let colWidths;
+  if (report.columns.some((c) => c.weight)) {
+    // Columns may carry a relative width (the compliance report's text columns).
+    const totalWeight = report.columns.reduce((sum, c) => sum + (c.weight || 1), 0);
+    colWidths = report.columns.map((c) => (usableWidth * (c.weight || 1)) / totalWeight);
+  } else {
+    const lastColWidth = report.columns.length > 1 && lastColNumeric ? 80 : usableWidth / report.columns.length;
+    const otherColWidth =
+      report.columns.length > 1 ? (usableWidth - lastColWidth) / (report.columns.length - 1) : usableWidth;
+    colWidths = report.columns.map((_, i) => (i === report.columns.length - 1 ? lastColWidth : otherColWidth));
+  }
   const colOffsets = [];
   colWidths.reduce((acc, w) => {
     colOffsets.push(acc);
@@ -237,7 +245,8 @@ function drawDetailTable(doc, report, startY) {
   }, PAGE_MARGIN);
 
   const rowHeight = 20;
-  const headerHeight = 22;
+  const headerHeight = Math.max(22, ...report.columns.map((col, i) =>
+    doc.font('Helvetica-Bold').fontSize(8.5).heightOfString(col.label, { width: colWidths[i] - 16 }) + 12));
   const bottomLimit = doc.page.height - PAGE_MARGIN - 24; // leave room for the footer
 
   let y = startY;
@@ -266,10 +275,22 @@ function drawDetailTable(doc, report, startY) {
     y += headerHeight;
   }
 
+  // Rows grow to fit wrapped text (the compliance report has sentences in
+  // its cells); short reports keep the fixed 20pt row.
+  const cellHeight = (row) => Math.max(rowHeight, ...report.columns.map((col, i) =>
+    doc.font('Helvetica').fontSize(8.5).heightOfString(String(row[col.key] ?? ''), { width: colWidths[i] - 16 }) + 10));
+
+  // Never leave a header alone at the foot of a page.
+  if (report.rows.length > 0 && y + headerHeight + cellHeight(report.rows[0]) > bottomLimit) {
+    doc.addPage();
+    y = PAGE_MARGIN;
+    tableTop = y;
+  }
   drawHeaderRow();
 
   report.rows.forEach((row, rowIndex) => {
-    if (y + rowHeight > bottomLimit) {
+    const thisHeight = cellHeight(row);
+    if (y + thisHeight > bottomLimit) {
       drawVerticalLines(tableTop, y);
       doc.addPage();
       y = PAGE_MARGIN;
@@ -278,7 +299,7 @@ function drawDetailTable(doc, report, startY) {
     }
 
     if (rowIndex % 2 === 1) {
-      doc.rect(PAGE_MARGIN, y, usableWidth, rowHeight).fill(COLORS.zebra);
+      doc.rect(PAGE_MARGIN, y, usableWidth, thisHeight).fill(COLORS.zebra);
     }
 
     report.columns.forEach((col, i) => {
@@ -293,8 +314,8 @@ function drawDetailTable(doc, report, startY) {
         });
     });
 
-    doc.moveTo(PAGE_MARGIN, y + rowHeight).lineTo(PAGE_MARGIN + usableWidth, y + rowHeight).lineWidth(0.5).stroke(COLORS.border);
-    y += rowHeight;
+    doc.moveTo(PAGE_MARGIN, y + thisHeight).lineTo(PAGE_MARGIN + usableWidth, y + thisHeight).lineWidth(0.5).stroke(COLORS.border);
+    y += thisHeight;
   });
 
   drawVerticalLines(tableTop, y);
@@ -313,6 +334,9 @@ function drawFooters(doc, report) {
 
   for (let i = 0; i < total; i++) {
     doc.switchToPage(range.start + i);
+    // The footer sits inside the bottom margin; without this pdfkit treats
+    // each footer line as overflow and appends a blank page for it.
+    doc.page.margins.bottom = 0;
     const footerY = doc.page.height - PAGE_MARGIN + 14;
     const width = doc.page.width - PAGE_MARGIN * 2;
 
@@ -326,7 +350,9 @@ function drawFooters(doc, report) {
 
 function toPdf(report) {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ margin: PAGE_MARGIN, size: 'A4', bufferPages: true });
+    // Wide reports (the compliance mapping has six text columns) print landscape.
+    const layout = report.columns.length > 4 ? 'landscape' : 'portrait';
+    const doc = new PDFDocument({ margin: PAGE_MARGIN, size: 'A4', layout, bufferPages: true });
     const chunks = [];
     doc.on('data', (chunk) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));

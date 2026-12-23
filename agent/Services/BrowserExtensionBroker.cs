@@ -50,6 +50,7 @@ public sealed class BrowserExtensionBroker : BackgroundService
     private readonly IOptionsMonitor<AgentOptions> _options;
     private readonly BrowserUploadDecisionEngine _engine;
     private readonly BrowserUploadAttemptTracker _tracker;
+    private readonly EmailDlp.EmailDlpWebmailChecker? _emailChecker;
     private readonly SemaphoreSlim _analysisSlots = new(2, 2);
     private readonly ConcurrentDictionary<Guid, ConnectionInfo> _connections = new();
     private readonly ConcurrentDictionary<string, BrowserExtensionStatusItem> _seen = new();
@@ -62,8 +63,10 @@ public sealed class BrowserExtensionBroker : BackgroundService
 
     public BrowserExtensionBroker(
         ILogger<BrowserExtensionBroker> logger, PolicyStore policyStore, ConfigStore configStore, ManagerApiClient api,
-        BrowserUploadEventQueue queue, IOptionsMonitor<AgentOptions> options, Enforcement.IEnforcementEngine? enforcement = null)
+        BrowserUploadEventQueue queue, IOptionsMonitor<AgentOptions> options, Enforcement.IEnforcementEngine? enforcement = null,
+        EmailDlp.EmailDlpWebmailChecker? emailChecker = null)
     {
+        _emailChecker = emailChecker;
         _logger = logger;
         _policyStore = policyStore;
         _configStore = configStore;
@@ -226,6 +229,8 @@ public sealed class BrowserExtensionBroker : BackgroundService
                 }
                 catch (BrowserExtensionProtocolException ex)
                 {
+                    // The reason is a fixed description, never message content.
+                    _logger.LogWarning("[BROWSER] Rejected a message from the extension: {Reason}.", ex.Message);
                     await Send(new BxError(null, ex.Message == "unsupported_version" ? "unsupported_version" : "invalid_message", "message rejected"));
                     continue;
                 }
@@ -266,6 +271,30 @@ public sealed class BrowserExtensionBroker : BackgroundService
                     case BxFallbackReport r:
                         _tracker.RecordFallback(r, hello, Snapshot());
                         await Send(new BxAck(r.Id, "recorded"));
+                        break;
+                    case BxEmailCheck mail:
+                        // Shares the upload checks' rate limit: a page cannot flood the scanner.
+                        var mailNow = DateTime.UtcNow;
+                        while (recent.Count > 0 && mailNow - recent.Peek() > TimeSpan.FromMinutes(1)) recent.Dequeue();
+                        if (recent.Count >= MaxEvaluatesPerMinute)
+                        {
+                            await Send(new BxError(mail.Id, "rate_limited", "too many checks; try again shortly"));
+                            break;
+                        }
+                        recent.Enqueue(mailNow);
+                        if (_emailChecker is null)
+                        {
+                            await Send(new BxError(mail.Id, "agent_unavailable", "email checks are not available"));
+                            break;
+                        }
+                        BxMessage mailReply;
+                        try { mailReply = _emailChecker.Check(mail); }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError("[BROWSER] Could not check a webmail message ({Type}: {Message}).", ex.GetType().Name, ex.Message);
+                            mailReply = new BxError(mail.Id, "internal_error", "the email check failed");
+                        }
+                        await Send(mailReply);
                         break;
                     case BxPing:
                         await Send(new BxPong("connected"));

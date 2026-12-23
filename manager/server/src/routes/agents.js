@@ -22,6 +22,7 @@ const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetooth
 const { recordBluetoothRisk, recordRisk } = require('../lib/ueba/risk/eventRiskStore');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateWebcamEventItem, toWebcamRow, MAX_EVENTS_PER_BATCH: MAX_WEBCAM_EVENTS_PER_BATCH } = require('../lib/webcamSecurity');
+const { validateEmailDlpEventItem, toEmailDlpRow, MAX_EVENTS_PER_BATCH: MAX_EMAIL_DLP_EVENTS_PER_BATCH } = require('../lib/emailDlp');
 const { validateNetworkEventItem, toNetworkRow, validateNetworkHealth, toNetworkHealthRow } = require('../lib/networkMonitoring');
 const {
   isPhase1Event, validateBrowserUploadEventItem: validatePhase1BrowserUploadEvent, toBrowserUploadRow, toLegacyBrowserUploadRow,
@@ -100,6 +101,21 @@ const MAX_PHISHING_URL_EVENTS_PER_BATCH = 1000;
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
 // callers can `if (!endpoint) return;`.
+// An agent can report events under a policy that was deleted after its last
+// policy sync (its queue holds them). The policy_id column references
+// policies, so one such row made the whole batch fail; the agent then re-sent
+// the same batch forever and no later event of that kind arrived. Unknown
+// policy ids are stored as null, as "on delete set null" does for rows
+// already stored.
+async function withKnownPolicies(rows) {
+  const ids = [...new Set(rows.map((r) => r.policy_id).filter(Boolean))];
+  if (ids.length === 0) return rows;
+  const { data, error } = await supabase.from('policies').select('id').in('id', ids);
+  if (error || !Array.isArray(data)) return rows; // the insert reports the real failure
+  const known = new Set(data.map((p) => p.id));
+  return rows.map((r) => (r.policy_id && !known.has(r.policy_id) ? { ...r, policy_id: null } : r));
+}
+
 async function authenticateAgent(req, res) {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -355,6 +371,9 @@ router.get('/policy', async (req, res) => {
       // Only meaningful for monitor_webcam (migration 0067); null = every
       // webcam setting at its default (log-only).
       webcam_config: p.webcam_config ?? null,
+      // Only meaningful for email_dlp (migration 0074); null = every email
+      // DLP setting at its default.
+      email_dlp_config: p.email_dlp_config ?? null,
     })),
     resolved_hash: resolvedHash,
     // Format of resolved_hash (lib/policyHash.js). Agents treat the hash as
@@ -827,7 +846,7 @@ router.post('/file-classifications', async (req, res) => {
     content_source: item.content_source ?? null,
     classified_at: item.classified_at,
   }));
-  const { error } = await supabase.from('file_classifications').insert(rows);
+  const { error } = await supabase.from('file_classifications').insert(await withKnownPolicies(rows));
   if (error) {
     console.error('[file-classifications] batch insert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
@@ -1093,6 +1112,41 @@ router.post('/webcam-events', async (req, res) => {
   return res.status(200).json({ ok: true, inserted: rows.length });
 });
 
+// POST /api/agents/email-dlp-events -- email_dlp (migration 0074): one
+// event per outbound message with findings, ingested once per event_id;
+// quarantines and alerts raise incidents by trigger. Metadata only: unknown
+// fields (subjects, addresses, content) are refused.
+router.post('/email-dlp-events', async (req, res) => {
+  const endpoint = await authenticateAgent(req, res);
+  if (!endpoint) return;
+
+  const { events } = req.body || {};
+  if (!Array.isArray(events)) {
+    return res.status(400).json({ error: 'events must be an array' });
+  }
+  if (events.length === 0) {
+    return res.status(200).json({ ok: true, inserted: 0 });
+  }
+  if (events.length > MAX_EMAIL_DLP_EVENTS_PER_BATCH) {
+    return res.status(400).json({ error: `events must not exceed ${MAX_EMAIL_DLP_EVENTS_PER_BATCH} per batch` });
+  }
+  const now = Date.now();
+  for (let i = 0; i < events.length; i++) {
+    const validationError = validateEmailDlpEventItem(events[i], i, now);
+    if (validationError) {
+      return res.status(400).json({ error: validationError });
+    }
+  }
+  const rows = events.map((item) => toEmailDlpRow(endpoint.id, item))
+    .sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+  const { error } = await supabase.from('email_dlp_events').upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+  if (error) {
+    console.error('[email-dlp-events] batch upsert failed:', error.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+  return res.status(200).json({ ok: true, inserted: rows.length });
+});
+
 // POST /api/agents/network-events -- network monitoring events (migration
 // 0043): connection / DNS metadata, ingested once per event_id; the
 // network_connections latest-state table and incidents are kept by
@@ -1305,7 +1359,7 @@ router.post('/pii-scan-events', async (req, res) => {
   // and are inserted as before (NULLs never conflict).
   const { error } = await supabase
     .from('pii_scan_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[pii-scan-events] batch insert failed:', error.message);
@@ -1577,7 +1631,7 @@ router.post('/phishing-url-events', async (req, res) => {
   // older agents have no event_id and insert as before.
   const { error } = await supabase
     .from('phishing_url_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[phishing-url-events] batch insert failed:', error.message);
@@ -1613,7 +1667,7 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempo
     }
   }
 
-  const rows = events.map((item) => toRow(endpoint.id, item));
+  const rows = await withKnownPolicies(events.map((item) => toRow(endpoint.id, item)));
   // idempotent: rows carry an agent event_id (clipboard security, 0037); a
   // re-sent batch is ignored row by row. Rows without one (older agents)
   // never conflict and insert as before.
