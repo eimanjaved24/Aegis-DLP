@@ -228,6 +228,7 @@ builder.Services.AddHostedService<EmailPhishingWorker>();
 builder.Services.AddSingleton<EmailDlpPolicyState>();
 builder.Services.AddSingleton(_ => new RecipientTrustStore(RecipientTrustStore.DefaultPath));
 builder.Services.AddSingleton<EmailDlpEventQueue>();
+builder.Services.AddSingleton<EmailDlpWebmailChecker>();
 builder.Services.AddHostedService<EmailDlpWorker>();
 builder.Services.AddHostedService<EmailDlpEventUploader>();
 builder.Services.AddSingleton(sp => new PhishingUrlEventQueue(

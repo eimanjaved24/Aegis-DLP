@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 import { fetchEmailDlpEvents } from '../lib/api';
-import { ED_DECISION_LABELS, ED_DETECTION_LABELS, ED_EMPTY_FILTERS, ED_HOW_IT_WORKS } from '../lib/emailDlpConfig';
+import { ED_CHANNEL_LABELS, ED_DECISION_LABELS, ED_DETECTION_LABELS, ED_EMPTY_FILTERS, ED_HOW_IT_WORKS } from '../lib/emailDlpConfig';
 
 const PAGE_SIZE = 50;
 const DECISION_STYLE = {
   quarantined: 'bg-red-50 text-red-700',
+  blocked: 'bg-red-50 text-red-700',
   alerted: 'bg-amber-50 text-amber-800',
   released: 'bg-slate-100 text-slate-600',
 };
 const INPUT = 'mt-1 block rounded-md border border-slate-300 px-2 py-1.5 text-sm';
 
-// Outbound email DLP (migration 0074): one row per scanned outgoing message
+// Outbound email DLP (migrations 0074, 0075): one row per scanned outgoing message
 // that held sensitive data. Metadata only: domains, finding types, masked
 // samples and the decision.
 export default function EmailDlpPage() {
@@ -50,6 +51,13 @@ export default function EmailDlpPage() {
           </select>
         </label>
         <label className="text-xs font-medium text-slate-700">
+          Channel
+          <select value={filters.channel} onChange={(e) => set('channel', e.target.value)} className={INPUT}>
+            <option value="">Any</option>
+            {Object.entries(ED_CHANNEL_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-700">
           Sensitive data
           <select value={filters.detection_type} onChange={(e) => set('detection_type', e.target.value)} className={INPUT}>
             <option value="">Any</option>
@@ -83,7 +91,7 @@ export default function EmailDlpPage() {
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
-                <th className="px-3 py-2">When</th><th className="px-3 py-2">Endpoint</th><th className="px-3 py-2">Decision</th>
+                <th className="px-3 py-2">When</th><th className="px-3 py-2">Endpoint</th><th className="px-3 py-2">Channel</th><th className="px-3 py-2">Decision</th>
                 <th className="px-3 py-2">Sensitive data</th><th className="px-3 py-2">Untrusted recipients</th>
                 <th className="px-3 py-2">Sender notified</th>
               </tr>
@@ -93,6 +101,7 @@ export default function EmailDlpPage() {
                 <tr key={r.id} className="align-top">
                   <td className="whitespace-nowrap px-3 py-2 text-slate-600">{new Date(r.occurred_at).toLocaleString()}</td>
                   <td className="px-3 py-2 text-slate-600">{r.endpoints?.display_name || r.endpoints?.hostname || r.endpoint_id.slice(0, 8)}</td>
+                  <td className="whitespace-nowrap px-3 py-2 text-slate-600">{ED_CHANNEL_LABELS[r.channel] || ED_CHANNEL_LABELS.pickup_folder}</td>
                   <td className="px-3 py-2">
                     <span className={`rounded px-2 py-0.5 text-xs font-medium ${DECISION_STYLE[r.decision] || ''}`}>{ED_DECISION_LABELS[r.decision] || r.decision}</span>
                   </td>
@@ -104,7 +113,7 @@ export default function EmailDlpPage() {
                   <td className="px-3 py-2 text-slate-600">
                     {r.untrusted_domains.length ? r.untrusted_domains.join(', ') : <span className="text-slate-400">none ({r.recipient_domains.join(', ')})</span>}
                   </td>
-                  <td className="px-3 py-2 text-slate-600">{r.sender_notified ? 'Yes' : 'No'}</td>
+                  <td className="px-3 py-2 text-slate-600">{r.channel === 'gmail_web' ? <span className="text-slate-400">shown in Gmail</span> : r.sender_notified ? 'Yes' : 'No'}</td>
                 </tr>
               ))}
             </tbody>

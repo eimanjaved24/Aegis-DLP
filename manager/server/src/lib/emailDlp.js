@@ -1,4 +1,4 @@
-// Outbound email DLP (migration 0074): policy config, agent event
+// Outbound email DLP (migrations 0074, 0075): policy config, agent event
 // validation and the console query. Mirrors the database checks so a bad
 // request gets a clear 400 instead of a constraint error.
 //
@@ -17,7 +17,9 @@ const DETECTION_TYPES = Object.freeze(['card_number', 'iban', 'bank_account', 'n
   'passport_number', 'date_of_birth']);
 const ACTIONS = Object.freeze(['quarantine', 'alert']);
 const SEVERITIES = Object.freeze(['info', 'warning', 'critical']);
-const DECISIONS = Object.freeze(['quarantined', 'released', 'alerted']);
+// blocked: held in the browser before sending (Gmail web, 0075).
+const DECISIONS = Object.freeze(['quarantined', 'released', 'alerted', 'blocked']);
+const CHANNELS = Object.freeze(['pickup_folder', 'gmail_web']);
 const MAX_EVENTS_PER_BATCH = 200;
 const MAX_FUTURE_SKEW_MS = 10 * 60 * 1000;
 
@@ -89,7 +91,7 @@ function validateEmailDlpConfig(cfg) {
 
 const EVENT_KEYS = Object.freeze(['event_id', 'occurred_at', 'decision', 'decision_reason', 'sender_domain',
   'recipient_count', 'recipient_domains', 'untrusted_domains', 'findings', 'attachment_count', 'message_hash',
-  'quarantine_id', 'sender_notified', 'policy_id']);
+  'quarantine_id', 'sender_notified', 'policy_id', 'channel']);
 
 function validateEmailDlpEventItem(e, index, now = Date.now()) {
   const at = `events[${index}]`;
@@ -110,7 +112,7 @@ function validateEmailDlpEventItem(e, index, now = Date.now()) {
   if (!Array.isArray(untrusted) || untrusted.length > 50 || !untrusted.every(isDomain)) return `${at}.untrusted_domains must list at most 50 domain names`;
   if (!untrusted.every((d) => e.recipient_domains.includes(d))) return `${at}.untrusted_domains must be recipient domains`;
   if ((e.decision === 'released') !== (untrusted.length === 0)) {
-    return `${at}: a release names no untrusted domain; a quarantine or alert names at least one`;
+    return `${at}: a release names no untrusted domain; a quarantine, block or alert names at least one`;
   }
   if (!Array.isArray(e.findings) || e.findings.length < 1 || e.findings.length > 20) return `${at}.findings must list 1..20 finding types`;
   const seen = new Set();
@@ -133,6 +135,8 @@ function validateEmailDlpEventItem(e, index, now = Date.now()) {
   if (!isNull(e.quarantine_id) && !QUARANTINE_RE.test(e.quarantine_id)) return `${at}.quarantine_id must be a file name`;
   if (!isNull(e.sender_notified) && typeof e.sender_notified !== 'boolean') return `${at}.sender_notified must be true or false`;
   if (!isNull(e.policy_id) && (typeof e.policy_id !== 'string' || !UUID_RE.test(e.policy_id))) return `${at}.policy_id must be a UUID`;
+  if (!isNull(e.channel) && !CHANNELS.includes(e.channel)) return `${at}.channel must be one of: ${CHANNELS.join(', ')}`;
+  if (e.decision === 'blocked' && e.channel !== 'gmail_web') return `${at}: only a webmail check can block before sending`;
   return null;
 }
 
@@ -155,6 +159,7 @@ function toEmailDlpRow(endpointId, e) {
     quarantine_id: e.quarantine_id ?? null,
     sender_notified: e.sender_notified === true,
     policy_id: e.policy_id ?? null,
+    channel: e.channel ?? 'pickup_folder',
   };
 }
 
@@ -167,6 +172,7 @@ function parseEmailDlpQuery(query = {}) {
     pageSize: Math.min(200, Math.max(1, Number.parseInt(pick('pageSize') || '50', 10) || 50)),
     endpointId: pick('endpoint_id'),
     decision: pick('decision'),
+    channel: pick('channel'),
     detectionType: pick('detection_type'),
     domain: pick('domain'),
     from: pick('from'),
@@ -174,6 +180,7 @@ function parseEmailDlpQuery(query = {}) {
   };
   if (out.endpointId && !UUID_RE.test(out.endpointId)) return { error: 'endpoint_id must be a valid id' };
   if (out.decision && !DECISIONS.includes(out.decision)) return { error: `decision must be one of: ${DECISIONS.join(', ')}` };
+  if (out.channel && !CHANNELS.includes(out.channel)) return { error: `channel must be one of: ${CHANNELS.join(', ')}` };
   if (out.detectionType && !DETECTION_TYPES.includes(out.detectionType)) return { error: `detection_type must be one of: ${DETECTION_TYPES.join(', ')}` };
   if (out.domain) {
     out.domain = out.domain.trim().toLowerCase();
@@ -187,6 +194,6 @@ function parseEmailDlpQuery(query = {}) {
 }
 
 module.exports = {
-  CONFIG_DEFAULTS, DETECTION_TYPES, DECISIONS, MAX_EVENTS_PER_BATCH,
+  CONFIG_DEFAULTS, DETECTION_TYPES, DECISIONS, CHANNELS, MAX_EVENTS_PER_BATCH,
   validateEmailDlpConfig, validateEmailDlpEventItem, toEmailDlpRow, parseEmailDlpQuery,
 };

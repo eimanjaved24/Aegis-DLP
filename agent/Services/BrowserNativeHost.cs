@@ -338,6 +338,7 @@ internal sealed class NativeHostSession
         BxEvaluate e => e.Id,
         BxOutcome o => o.Id,
         BxFallbackReport r => r.Id,
+        BxEmailCheck c => c.Id,
         _ => null,
     };
 

@@ -1,4 +1,4 @@
-// Outbound email DLP (migration 0074): config and event contracts, the
+// Outbound email DLP (migrations 0074, 0075): config and event contracts, the
 // schema, incidents, the agent ingest route, the policy route and the console
 // list. PGlite with every real migration applied. Synthetic data only.
 process.env.SUPABASE_URL ||= 'https://example.supabase.co';
@@ -19,6 +19,7 @@ const { policyContentHash } = require('../src/lib/policyHash');
 const { validateEmailDlpConfig, validateEmailDlpEventItem, toEmailDlpRow, parseEmailDlpQuery } = require('../src/lib/emailDlp');
 
 const SQL = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0074_email_dlp.sql'), 'utf8');
+const SQL_WEBMAIL = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0075_email_dlp_webmail.sql'), 'utf8');
 const uuid = () => crypto.randomUUID();
 const HASH = 'a'.repeat(64);
 const at = (secondsAgo = 60) => new Date(Date.now() - secondsAgo * 1000).toISOString();
@@ -34,6 +35,8 @@ function quarantined(over = {}) {
 }
 const released = (over = {}) => quarantined({ decision: 'released', decision_reason: 'trusted_recipients', untrusted_domains: [],
   quarantine_id: null, sender_notified: false, ...over });
+const blocked = (over = {}) => quarantined({ decision: 'blocked', quarantine_id: null, sender_notified: false, sender_domain: null,
+  channel: 'gmail_web', ...over });
 
 describe('config contract', () => {
   test('accepts and normalises a full config', () => {
@@ -63,6 +66,18 @@ describe('event contract', () => {
     ok(quarantined());
     ok(released());
     ok(quarantined({ decision: 'alerted', quarantine_id: null }));
+    ok(blocked());
+    ok(released({ channel: 'gmail_web' }));
+  });
+
+  test('a block comes only from a webmail check and names an untrusted domain', () => {
+    bad(blocked({ channel: undefined }), /only a webmail check can block/);
+    bad(blocked({ channel: 'pickup_folder' }), /only a webmail check can block/);
+    bad(blocked({ channel: 'outlook' }), /channel must be one of/);
+    bad(blocked({ quarantine_id: 'x.eml' }), /quarantine_id is required for, and only for/);
+    bad(blocked({ untrusted_domains: [] }), /at least one/);
+    assert.equal(toEmailDlpRow('ep', blocked()).channel, 'gmail_web');
+    assert.equal(toEmailDlpRow('ep', quarantined()).channel, 'pickup_folder');
   });
 
   test('refuses content-bearing fields and inconsistent decisions', () => {
@@ -88,6 +103,8 @@ describe('event contract', () => {
 
   test('console query', () => {
     assert.equal(parseEmailDlpQuery({ decision: 'x' }).error.includes('decision'), true);
+    assert.equal(parseEmailDlpQuery({ channel: 'x' }).error.includes('channel'), true);
+    assert.equal(parseEmailDlpQuery({ decision: 'blocked', channel: 'gmail_web' }).value.channel, 'gmail_web');
     assert.equal(parseEmailDlpQuery({ domain: 'Mail.Test' }).value.domain, 'mail.test');
   });
 });
@@ -139,8 +156,34 @@ describe('manager', () => {
     await q("delete from public.incidents where source = 'email_dlp'");
   });
 
-  test('the migration can be applied again', async () => {
+  test('the migrations can be applied again', async () => {
     await db.exec(SQL);
+    await db.exec(SQL_WEBMAIL);
+  });
+
+  test('a Gmail block raises a blocked incident and a critical alert', async () => {
+    const r = await send([blocked()]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const [row] = await q("select i.action_taken, i.summary, a.severity from public.incidents i join public.alerts a on a.incident_id = i.id where i.source = 'email_dlp'");
+    assert.equal(row.action_taken, 'blocked');
+    assert.equal(row.severity, 'critical');
+    assert.equal(row.summary, 'Gmail message with card number (2 findings) to untrusted domain mail.test blocked before sending');
+    const [ev] = await q('select decision, channel, incident_id from public.email_dlp_events');
+    assert.deepEqual([ev.decision, ev.channel, ev.incident_id !== null], ['blocked', 'gmail_web', true]);
+  });
+
+  test('older agents (no channel) are stored as the pickup folder; the database refuses an inconsistent block', async () => {
+    await send([quarantined()]);
+    assert.equal((await q('select channel from public.email_dlp_events'))[0].channel, 'pickup_folder');
+    const row = toEmailDlpRow(endpointId, blocked());
+    const insert = (over) => q(`insert into public.email_dlp_events (event_id, endpoint_id, occurred_at, decision, decision_reason, recipient_count,
+      recipient_domains, untrusted_domains, detection_types, finding_count, findings, message_hash, quarantine_id, channel)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, Object.values({ ...{ a: row.event_id, b: row.endpoint_id, c: row.occurred_at,
+      d: row.decision, e: row.decision_reason, f: row.recipient_count, g: row.recipient_domains, h: row.untrusted_domains, i: row.detection_types,
+      j: row.finding_count, k: JSON.stringify(row.findings), l: row.message_hash, m: row.quarantine_id, n: row.channel }, ...over }));
+    await assert.rejects(() => insert({ a: uuid(), m: 'x.eml' }));
+    await assert.rejects(() => insert({ a: uuid(), h: [] }));
+    await assert.rejects(() => insert({ a: uuid(), n: 'outlook' }));
   });
 
   test('a quarantine raises a blocked incident and a critical alert; a trusted release raises nothing', async () => {
@@ -224,6 +267,9 @@ describe('manager', () => {
     assert.deepEqual((await list('detection_type=iban')).map((e) => e.decision), ['released']);
     assert.deepEqual((await list('domain=mail.test')).map((e) => e.decision), ['quarantined']);
     assert.equal((await call('GET', '/api/email-dlp-events?decision=x', undefined, adminJwt)).status, 400);
+    await send([blocked()]);
+    assert.deepEqual((await list('channel=gmail_web')).map((e) => e.decision), ['blocked']);
+    assert.deepEqual((await list('channel=pickup_folder')).map((e) => e.decision).sort(), ['quarantined', 'released']);
     assert.equal((await call('GET', '/api/email-dlp-events', undefined, readOnlyJwt)).status, 403);
   });
 

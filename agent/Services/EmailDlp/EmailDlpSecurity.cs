@@ -15,6 +15,14 @@ public static class EmailDlpDecisions
     public const string Quarantined = "quarantined";
     public const string Released = "released";
     public const string Alerted = "alerted";
+    // Held in the browser before it was sent (webmail pre-send check).
+    public const string Blocked = "blocked";
+}
+
+public static class EmailDlpChannels
+{
+    public const string PickupFolder = "pickup_folder";
+    public const string GmailWeb = "gmail_web";
 }
 
 // An email_dlp policy's settings with every default applied. Mirrors the

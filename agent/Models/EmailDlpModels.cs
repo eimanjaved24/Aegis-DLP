@@ -32,6 +32,9 @@ public sealed record EmailDlpEventItem
     [JsonPropertyName("quarantine_id")] public string? QuarantineId { get; init; }
     [JsonPropertyName("sender_notified")] public bool SenderNotified { get; init; }
     [JsonPropertyName("policy_id")] public string? PolicyId { get; init; }
+    // EmailDlpChannels; omitted for the pickup folder so older managers accept it.
+    [JsonPropertyName("channel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Channel { get; init; }
 }
 
 public record EmailDlpEventBatchRequest([property: JsonPropertyName("events")] List<EmailDlpEventItem> Events);

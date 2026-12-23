@@ -19,13 +19,21 @@ export const ED_DECISION_LABELS = {
   quarantined: 'Quarantined',
   alerted: 'Sent, alert raised',
   released: 'Sent (trusted recipients)',
+  blocked: 'Blocked before sending',
+};
+
+export const ED_CHANNEL_LABELS = {
+  pickup_folder: 'Outbox folder',
+  gmail_web: 'Gmail (browser)',
 };
 
 export const ED_HOW_IT_WORKS =
   'The agent scans outgoing .eml messages that a mail relay or client drops into its outbound folder. ' +
   'Clean messages, and messages whose recipients are all internal or trusted, go to the release folder. ' +
   'A message with sensitive data for any other domain is quarantined (never deleted) or, with alert only, ' +
-  'released and reported. Only domains, finding types and masked samples reach the console.';
+  'released and reported. In Gmail on the web, the browser extension checks each message at Send with the same ' +
+  'rules and blocks one with sensitive data for an untrusted domain before it leaves (with alert only, it is sent ' +
+  'and reported). Only domains, finding types and masked samples reach the console.';
 
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
@@ -77,7 +85,7 @@ export function buildEmailDlpConfig(state) {
   return { config: Object.keys(config).length ? config : null };
 }
 
-export const ED_EMPTY_FILTERS = { decision: '', detection_type: '', domain: '', from: '', to: '' };
+export const ED_EMPTY_FILTERS = { decision: '', channel: '', detection_type: '', domain: '', from: '', to: '' };
 
 export function emailDlpQuery(filters, page, pageSize) {
   const params = new URLSearchParams();

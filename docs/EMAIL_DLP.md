@@ -1,8 +1,13 @@
 # Outbound email DLP
 
-Policy type `email_dlp` (migration 0074). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
+Policy type `email_dlp` (migrations 0074 and 0075). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
 
-There is no Gmail API or Microsoft Graph integration. Outgoing mail reaches the agent through a **pickup folder**, the way many relays already hand off messages.
+Outgoing mail reaches the agent in two ways:
+
+- a **pickup folder**, the way many relays already hand off messages (below);
+- **Gmail on the web**, checked by the browser extension before the message is sent (see [Gmail pre-send blocking](#gmail-pre-send-blocking)).
+
+There is no Gmail API or Microsoft Graph integration: neither API can stop a message before it is sent.
 
 ## How mail flows
 
@@ -86,10 +91,33 @@ The manager refuses any other field, so a subject, an address or content cannot 
 - **The agent must be running for mail to flow.** This is inherent to a pickup-folder filter: messages wait in the outbound folder until it is.
 - **Not yet verified against a live relay.** Everything above is covered by unit tests (agent) and database/route tests (manager).
 
+## Gmail pre-send blocking
+
+The browser extension (version 1.1.0 and later) holds Gmail's **Send** press (the button, or Ctrl/Cmd+Enter) in a compose or reply window. It reads the recipients, subject and body of that window and asks the agent. The agent applies the same `email_dlp` policy as the pickup folder: the same detection types, confidence, and internal, trusted and learned domains.
+
+| The message | What happens | Event |
+|---|---|---|
+| No sensitive data | Sent. Each recipient domain counts toward learned trust. | none |
+| Sensitive data, every recipient trusted | Sent. | `released` |
+| Sensitive data, an untrusted recipient, action `alert` | Sent. | `alerted`, incident |
+| Sensitive data, an untrusted recipient, action `quarantine` | **Not sent.** A notice in the compose window names the kinds of data and the untrusted domains. | `blocked`, incident (critical) |
+
+Only sensitive data is stopped. If the agent or the native host cannot be reached, or does not answer within 10 seconds, the message is sent. Editing a blocked message and pressing Send again checks it again.
+
+Events carry `channel: gmail_web`. As for the pickup folder, no address, subject or body text reaches the manager. The Email DLP page has a Channel column and filter.
+
+Limits:
+
+- Gmail on the web only, in Chrome or Edge with the extension installed (managed PCs). The Gmail mobile apps and other mail clients are not covered.
+- Body text past 40,000 characters is not checked.
+- Attachments are not read here. They are checked by the upload protection when they are attached.
+- Gmail's page markup is not a stable API. The extension finds the Send button, recipients and body with the selectors Gmail uses today, and a Gmail redesign may need an extension update.
+- The sender's own address is left out of the recipients (taken from the page title and the From field).
+
 ## Deploy order
 
-1. Apply migration 0074.
+1. Apply migrations 0074 and 0075. Older agents keep working after 0075: they never send `blocked` or `channel`.
 2. Deploy the manager.
 3. Deploy the agents.
 4. Create an `email_dlp` policy.
-5. Point the relay at the folders.
+5. Point the relay at the folders, and/or update the browser extension to 1.1.0 for Gmail.

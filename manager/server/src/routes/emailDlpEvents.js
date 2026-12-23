@@ -1,6 +1,6 @@
-// Outbound email DLP (migration 0074), console read side.
+// Outbound email DLP (migrations 0074, 0075), console read side.
 //
-//   GET /api/email-dlp-events   list; filters endpoint_id, decision,
+//   GET /api/email-dlp-events   list; filters endpoint_id, decision, channel,
 //                               detection_type, domain (any recipient domain),
 //                               from, to; page, pageSize. Newest first.
 //
@@ -28,6 +28,7 @@ router.get('/email-dlp-events', guard, async (req, res) => {
     .range(first, first + q.pageSize - 1);
   if (q.endpointId) query = query.eq('endpoint_id', q.endpointId);
   if (q.decision) query = query.eq('decision', q.decision);
+  if (q.channel) query = query.eq('channel', q.channel);
   if (q.detectionType) query = query.contains('detection_types', [q.detectionType]);
   if (q.domain) query = query.contains('recipient_domains', [q.domain]);
   if (q.from) query = query.gte('occurred_at', q.from);
