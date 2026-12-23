@@ -426,4 +426,60 @@ public class PiiDiscoveryDetectorTests
         Assert.Contains(matches, m => m.DetectionType == "phone");
         Assert.DoesNotContain(matches, m => m.DetectionType is "iban" or "national_id" or "passport_number");
     }
+    // --- IBAN print format and card look-alikes (section 6.3 evaluation) --
+
+    [Theory]
+    [InlineData("IBAN: GB82 WEST 1234 5698 7654 32")]
+    [InlineData("Transfer to PK44 SCBL 1318 6091 3909 9603 before Friday.")]
+    [InlineData("Transfer to PK44SCBL1318609139099603 before Friday.")]
+    [InlineData("Pay pk44 scbl 1318 6091 3909 9603 now")]
+    public void Iban_GroupedOrCompact_IsDetected(string text)
+    {
+        var match = Assert.Single(PiiDiscoveryDetector.Scan(text, AllOff with { Iban = true }));
+        Assert.Equal("iban", match.DetectionType);
+        Assert.StartsWith(text.Contains("GB82") ? "GB82" : "PK44", match.MaskedValue);
+    }
+
+    [Fact]
+    public void Iban_Grouped_FollowedByAFourLetterWord_KeepsOnlyTheIban()
+    {
+        const string text = "Send it to GB82 WEST 1234 5698 7654 32 from your account.";
+        var match = Assert.Single(PiiDiscoveryDetector.Scan(text, AllOff with { Iban = true }));
+        Assert.Equal("GB82 WEST 1234 5698 7654 32", text[match.StartIndex..match.EndIndex]);
+    }
+
+    [Fact]
+    public void CardNumber_InsideAGroupedIban_IsNotReported_EvenWithIbanDetectionOff()
+    {
+        // The IBAN's last 16 digits pass Luhn.
+        const string text = "Beneficiary PK44 SCBL 1318 6091 3909 9603, SWIFT SCBLPKKX.";
+        Assert.Empty(PiiDiscoveryDetector.Scan(text, AllOff with { CardNumber = true }));
+        var both = PiiDiscoveryDetector.Scan(text, AllOff with { CardNumber = true, Iban = true });
+        Assert.Equal("iban", Assert.Single(both).DetectionType);
+    }
+
+    [Fact]
+    public void CardNumber_InCnicLayout_IsNotReported()
+    {
+        // 13 digits that pass Luhn, written as a CNIC (5-7-1).
+        Assert.Empty(PiiDiscoveryDetector.Scan("Record 97528-8200182-6 verified.", AllOff with { CardNumber = true }));
+        var cnic = PiiDiscoveryDetector.Scan("CNIC 97528-8200182-6 verified.", AllOff with { CardNumber = true, NationalId = true });
+        Assert.Equal("national_id", Assert.Single(cnic).DetectionType);
+    }
+    [Theory]
+    [InlineData("Account number: 4111111111111111", "bank_account")]
+    [InlineData("CNIC: 9752882001826", "national_id")]
+    [InlineData("NADRA record 9752882001826 verified", "national_id")]
+    public void LuhnValidNumber_LabelledAsSomethingElse_IsThatNotACard(string text, string expected)
+    {
+        var all = AllOff with { CardNumber = true, NationalId = true, BankAccount = true };
+        Assert.Equal(expected, Assert.Single(PiiDiscoveryDetector.Scan(text, all)).DetectionType);
+    }
+
+    [Fact]
+    public void LuhnValidNumber_LabelledAsAnAccount_ButWithCardWording_IsStillACard()
+    {
+        var all = AllOff with { CardNumber = true, BankAccount = true };
+        Assert.Contains(PiiDiscoveryDetector.Scan("Visa card account number: 4111111111111111", all), m => m.DetectionType == "card_number");
+    }
 }
