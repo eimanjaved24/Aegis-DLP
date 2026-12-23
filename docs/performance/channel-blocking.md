@@ -69,10 +69,14 @@ Two runs on the development machine:
 
 - **Target 1: met.** 97.5% of all sensitive attempts were blocked. Every
   attempt the agent detected was blocked (39 of 39).
-- **Target 2: met with `block_usb_storage`.** 5 of 5 connections were
-  blocked: no drive letter appeared. This policy stops the USB storage driver
-  before the drive mounts. It raises no incident for the blocked drive, so the
-  script's own check is the measurement here.
+- **Target 2: met with both USB policies.**
+  - `block_usb_storage` (run `20261223T100719`): 5 of 5 blocked, with no drive
+    letter. This policy stops the USB storage driver before the drive mounts.
+    It raises no incident for the blocked drive, so the script's own check is
+    the measurement here.
+  - `block_usb_devices` (run `20261223T123504`, after the fixes below): 5 of 5
+    disabled and confirmed by the agent, with no drive letter, and a "blocked"
+    incident each time.
 - **Target 5: met.** Run 093316 raised 53 alerts, and 1 was false (1.9%).
   Run 100719 raised 10 alerts, and none was false.
 
@@ -87,9 +91,16 @@ Two runs on the development machine:
 - **Email in the first run, 3 of 10 missed.** All three carried a grouped
   IBAN. The installed agent predated the IBAN fix. After the reinstall all 10
   were quarantined.
-- **USB with `block_usb_devices`, first run: 0 of 5.** The agent decided
-  "block" every time, but Windows refused to disable the drive ("in use"). By
-  then it was mounted, and Explorer, the indexer and the antivirus held it
-  open. The agent now flushes and dismounts the drive's own volumes, keeps
-  them locked, and retries the disable (`UsbDeviceSource.DismountVolumesOf`).
-  This needs a re-run on real hardware.
+- **USB with `block_usb_devices`: 0 of 5 at first, now 5 of 5.** Hardware
+  runs found two faults, fixed in commits 1759b61 to 39e3ef7:
+  - Windows refused the disable ("in use"). The block is decided as the drive
+    arrives, and Explorer, the indexer and the antivirus open its volume at
+    once. On a refusal the agent now retries for up to 8 s. Each try
+    dismounts the drive's volumes, closing its own handles, and disables
+    again. "Safe removal" is the last resort.
+  - A disabled drive sends no removal notice, so an unplug and replug fell
+    between two scans. Windows brought the drive back enabled, but the agent
+    still listed it as disabled and did nothing, so every other connection
+    got through. A node the agent disabled that Windows shows enabled is now
+    treated as a new connection and blocked again. The disable is not made
+    persistent on purpose: a persistent disable would outlive the agent.
