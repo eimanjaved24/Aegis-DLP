@@ -11,7 +11,7 @@ const DECISION_STYLE = {
 };
 const INPUT = 'mt-1 block rounded-md border border-slate-300 px-2 py-1.5 text-sm';
 
-// Outbound email DLP (migrations 0074, 0075): one row per scanned outgoing message
+// Outbound email DLP (migrations 0074, 0083): one row per scanned outgoing message
 // that held sensitive data. Metadata only: domains, finding types, masked
 // samples and the decision.
 export default function EmailDlpPage() {

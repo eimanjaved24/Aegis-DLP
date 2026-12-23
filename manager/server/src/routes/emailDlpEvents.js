@@ -1,4 +1,4 @@
-// Outbound email DLP (migrations 0074, 0075), console read side.
+// Outbound email DLP (migrations 0074, 0083), console read side.
 //
 //   GET /api/email-dlp-events   list; filters endpoint_id, decision, channel,
 //                               detection_type, domain (any recipient domain),

@@ -1,4 +1,4 @@
-// Outbound email DLP (migrations 0074, 0075): config and event contracts, the
+// Outbound email DLP (migrations 0074, 0083): config and event contracts, the
 // schema, incidents, the agent ingest route, the policy route and the console
 // list. PGlite with every real migration applied. Synthetic data only.
 process.env.SUPABASE_URL ||= 'https://example.supabase.co';
@@ -19,7 +19,7 @@ const { policyContentHash } = require('../src/lib/policyHash');
 const { validateEmailDlpConfig, validateEmailDlpEventItem, toEmailDlpRow, parseEmailDlpQuery } = require('../src/lib/emailDlp');
 
 const SQL = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0074_email_dlp.sql'), 'utf8');
-const SQL_WEBMAIL = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0075_email_dlp_webmail.sql'), 'utf8');
+const SQL_WEBMAIL = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0083_email_dlp_webmail.sql'), 'utf8');
 const uuid = () => crypto.randomUUID();
 const HASH = 'a'.repeat(64);
 const at = (secondsAgo = 60) => new Date(Date.now() - secondsAgo * 1000).toISOString();

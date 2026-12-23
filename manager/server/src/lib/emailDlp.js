@@ -1,4 +1,4 @@
-// Outbound email DLP (migrations 0074, 0075): policy config, agent event
+// Outbound email DLP (migrations 0074, 0083): policy config, agent event
 // validation and the console query. Mirrors the database checks so a bad
 // request gets a clear 400 instead of a constraint error.
 //
@@ -17,7 +17,7 @@ const DETECTION_TYPES = Object.freeze(['card_number', 'iban', 'bank_account', 'n
   'passport_number', 'date_of_birth']);
 const ACTIONS = Object.freeze(['quarantine', 'alert']);
 const SEVERITIES = Object.freeze(['info', 'warning', 'critical']);
-// blocked: held in the browser before sending (Gmail web, 0075).
+// blocked: held in the browser before sending (Gmail web, 0083).
 const DECISIONS = Object.freeze(['quarantined', 'released', 'alerted', 'blocked']);
 const CHANNELS = Object.freeze(['pickup_folder', 'gmail_web']);
 const MAX_EVENTS_PER_BATCH = 200;

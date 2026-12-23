@@ -1,6 +1,6 @@
 # Outbound email DLP
 
-Policy type `email_dlp` (migrations 0074 and 0075). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
+Policy type `email_dlp` (migrations 0074 and 0083). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
 
 Outgoing mail reaches the agent in two ways:
 
@@ -116,7 +116,7 @@ Limits:
 
 ## Deploy order
 
-1. Apply migrations 0074 and 0075. Older agents keep working after 0075: they never send `blocked` or `channel`.
+1. Apply migrations 0074 and 0083. Older agents keep working after 0083: they never send `blocked` or `channel`.
 2. Deploy the manager.
 3. Deploy the agents.
 4. Create an `email_dlp` policy.
