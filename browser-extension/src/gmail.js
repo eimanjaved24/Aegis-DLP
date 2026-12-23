@@ -53,15 +53,36 @@
     return /^send\b/i.test(label) ? el : null;
   }
 
-  const bodyIn = (root) => root.querySelector('div[aria-label="Message Body"], div[g_editable="true"], div[contenteditable="true"][role="textbox"]');
+  const BODY_SELECTOR = 'div[aria-label="Message Body"], div[g_editable="true"], div[contenteditable="true"][role="textbox"]';
 
-  // The compose or reply window around an element: the nearest ancestor
-  // that holds a message body and a Send button.
+  // The message bodies under a node: outermost editors only, so one body
+  // matched by several selectors (or with nested editors) counts once.
+  function bodiesIn(n) {
+    const all = [...n.querySelectorAll(BODY_SELECTOR)];
+    return all.filter((b) => !all.some((o) => o !== b && o.contains(b)));
+  }
+  const bodyIn = (root) => bodiesIn(root)[0] || null;
+  const hasHeader = (n) => !!n.querySelector('input[name="subjectbox"], input[name="to"], input[aria-label*="ecipient"]');
+
+  // The compose or reply window around an element (the Send button, or
+  // the focused body for Ctrl+Enter). Walking up from it: the first
+  // ancestor with one message body and a Send button is the least that
+  // belongs to this window; keep going up to the popup itself, or to the
+  // first ancestor that also holds the subject / recipient fields. Never
+  // past an ancestor holding a second body: that is another window's.
   function composeRootOf(el) {
+    let minimal = null;
     for (let n = el; n && n !== document.body; n = n.parentElement) {
-      if (bodyIn(n) && [...n.querySelectorAll('[role="button"], button')].some((b) => sendButtonFrom(b) === b)) return n;
+      const count = bodiesIn(n).length;
+      if (count > 1) break;
+      if (count === 0) continue;
+      if (!minimal) {
+        if (!sendButtonIn(n)) continue;
+        minimal = n;
+      }
+      if (n.getAttribute('role') === 'dialog' || hasHeader(n)) return n;
     }
-    return null;
+    return minimal;
   }
 
   function sendButtonIn(root) {
