@@ -337,6 +337,21 @@ describe('correlatePending (migrated database)', () => {
     assert.equal(Number((await db.query('select count(*) n from public.canonical_correlation_groups')).rows[0].n), 3);
   });
 
+  test('more events in the overlap than one run reads do not stop it from reaching new events', async () => {
+    const old = [];
+    for (let i = 0; i < 12; i += 1) old.push(await put('file_events', 'file.modify', i, { path: P1 })); // eslint-disable-line no-await-in-loop
+    // A bulk load: all classified within one second, 90 seconds ago.
+    for (const [i, id] of old.entries()) {
+      await db.query(`update public.canonical_event_classifications set classified_at = now() - interval '90 seconds' + $2 * interval '10 milliseconds' where event_id = $1`, [id, i]); // eslint-disable-line no-await-in-loop
+    }
+    const run = () => correlatePending({ client, logger: quiet, batchSize: 2, maxBatches: 2 });
+    for (let i = 0; i < 3; i += 1) assert.equal((await run()).error, undefined); // eslint-disable-line no-await-in-loop
+    await scenario();
+    let created = 0;
+    for (let i = 0; i < 6; i += 1) created += (await run()).created; // eslint-disable-line no-await-in-loop
+    assert.equal(created, 3);
+  });
+
   test('a late event joins the existing group, is marked late and bumps the revision', async () => {
     await scenario();
     await correlatePending({ client, logger: quiet });

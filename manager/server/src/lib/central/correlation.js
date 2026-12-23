@@ -91,6 +91,12 @@ async function correlatePending(options = {}) {
     const state = Array.isArray(cur) ? cur[0] : cur;
     let afterTs = state && state.cursor_ts ? new Date(new Date(state.cursor_ts).getTime() - o.overlapMs).toISOString() : null;
     let afterId = null;
+    // The overlap has its own batch budget. After a bulk load it can hold more
+    // events than one run reads; if it shared the budget, every run would end
+    // where the last one did and nothing new would ever be evaluated.
+    let inOverlap = afterTs !== null;
+    // Strictly later: a batch that ends on the cursor itself has reached nothing new.
+    const passed = (f) => Date.parse(f.ts) > Date.parse(state.cursor_ts);
 
     for (let i = 0; i < o.maxBatches; i += 1) {
       const fresh = await call(db, 'canonical_correlation_new', { p_after_ts: afterTs, p_after_id: afterId, p_limit: o.batchSize });
@@ -133,6 +139,13 @@ async function correlatePending(options = {}) {
       afterTs = last.ts;
       afterId = last.id;
       if (fresh.length < o.batchSize) break;
+      if (inOverlap && passed(last)) inOverlap = false;
+      if (inOverlap && i === o.maxBatches - 1) {
+        inOverlap = false;
+        afterTs = state.cursor_ts;
+        afterId = state.cursor_id;
+        i = -1;
+      }
     }
     await call(db, 'canonical_correlation_expire', { p_grace_seconds: o.graceSeconds });
     if (result.evaluated === 0) await call(db, 'canonical_correlation_advance', { p_cursor_ts: null, p_cursor_id: null });
