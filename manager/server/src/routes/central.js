@@ -86,11 +86,55 @@ function fail(res, err) {
   return res.status(500).json({ error: 'internal error' });
 }
 
+// The overview reads a whole day of events, so its result is kept for a minute and
+// shared by everybody who asks meanwhile. Its two heavier tables are loaded on their
+// own: when one is too slow it is named in "unavailable" and the rest is still shown.
+const OVERVIEW_TTL_MS = 60 * 1000;
+let overview = null; // { at, promise }
+
+async function loadOverview() {
+  const rpc = async (fn, args = {}) => {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error) throw Object.assign(new Error(error.message), { code: error.code });
+    return data;
+  };
+  let core;
+  try {
+    core = await rpc('canonical_soc_overview_core');
+  } catch (err) {
+    // Migration 0086 is not applied yet: the function does not exist.
+    if (err.code === 'PGRST202' || err.code === '42883') return rpc('canonical_soc_overview');
+    throw err;
+  }
+  const result = { ...core, sources: [], ueba_link: [], unavailable: [] };
+  const since = { p_since: new Date(Date.now() - 86400000).toISOString() };
+  for (const [part, fn] of [['sources', 'canonical_sync_status'], ['ueba_link', 'canonical_ueba_link_status']]) {
+    try {
+      result[part] = (await rpc(fn, since)) || []; // one after the other, to go easy on the database
+    } catch (err) {
+      console.error(`[central] overview ${part} failed:`, err.message);
+      result.unavailable.push(part);
+    }
+  }
+  return result;
+}
+
 router.get('/central/overview', ...guard, async (req, res) => {
   try {
-    return await call(res, 'overview', 'canonical_soc_overview', {}, (data) => res.json(data));
-  } catch (err) { return fail(res, err); }
+    if (!overview || Date.now() - overview.at > OVERVIEW_TTL_MS) {
+      const entry = { at: Date.now(), promise: loadOverview() };
+      overview = entry;
+      // A failure or an incomplete result is not kept, so "Try again" really tries again.
+      const forget = () => { if (overview === entry) overview = null; };
+      entry.promise.then((r) => { if (r.unavailable?.length) forget(); }, forget);
+    }
+    return res.json(await overview.promise);
+  } catch (err) {
+    console.error('[central] overview failed:', err.message);
+    return res.status(500).json({ error: 'The overview could not be loaded. The database may be busy; try again in a minute.' });
+  }
 });
+router.clearOverviewCache = () => { overview = null; }; // for tests
 
 router.get('/central/timeline', ...guard, async (req, res) => {
   try {

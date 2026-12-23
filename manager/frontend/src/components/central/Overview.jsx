@@ -11,13 +11,21 @@ export default function Overview() {
   if (error) return <ErrorBox message={error} onRetry={retry} />;
   const t = overviewTiles(o);
   const att = o.attribution_24h || {};
+  const missing = o.unavailable || [];
+  const noSources = missing.includes('sources');
   return (
     <div className="space-y-3">
+      {missing.length > 0 && (
+        <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+          Not shown, because the database took too long: {missing.map((m) => (m === 'sources' ? 'sources' : 'link to UEBA')).join(' and ')}. The rest is up to date.{' '}
+          <button type="button" onClick={retry} className="underline">Try again</button>
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Events (24 h)" value={t.events24h} hint="Events stored by the central engine in the last 24 hours" />
         <Stat label="Open correlated incidents" value={t.openIncidents} tone={t.openIncidents ? 'text-red-700' : undefined} />
-        <Stat label="Waiting to be processed" value={t.backlog} tone={t.backlog ? 'text-amber-700' : undefined} hint="Source rows not yet copied into the engine" />
-        <Stat label="Processing failures" value={t.failingSources + t.rejected24h} tone={t.failingSources + t.rejected24h ? 'text-red-700' : undefined}
+        <Stat label="Waiting to be processed" value={noSources ? '—' : t.backlog} tone={!noSources && t.backlog ? 'text-amber-700' : undefined} hint="Source rows not yet copied into the engine" />
+        <Stat label="Processing failures" value={noSources ? '—' : t.failingSources + t.rejected24h} tone={!noSources && t.failingSources + t.rejected24h ? 'text-red-700' : undefined}
           hint="Sources that are failing, plus rows rejected in the last 24 hours" />
         <Stat label="Open correlations" value={t.openGroups} hint="Groups of related events that are still open" />
         <Stat label="Stuck after 2 minutes" value={t.stuck} tone={t.stuck ? 'text-amber-700' : undefined} hint="Events not yet classified or enriched" />
@@ -26,7 +34,7 @@ export default function Overview() {
           hint="Time from a source receiving an event to the engine storing it (last hour; median and 95th percentile)" />
       </div>
 
-      <Card title="Sources (last 24 hours)">
+      {!noSources && <Card title="Sources (last 24 hours)">
         <Table head={['Source', 'Received', 'In the engine', 'Rejected', 'Waiting', 'Last success', 'Status']}>
           {(o.sources || []).map((s) => {
             const h = sourceHealth(s);
@@ -43,7 +51,7 @@ export default function Overview() {
             );
           })}
         </Table>
-      </Card>
+      </Card>}
 
       <div className="grid gap-3 md:grid-cols-2">
         <Card title="Who the events are attributed to (24 h)">

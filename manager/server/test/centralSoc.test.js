@@ -286,10 +286,13 @@ describe('the API', () => {
 
   test('a database failure is a generic 500 that leaks nothing', async () => {
     failRpc = true;
+    require('../src/routes/central').clearOverviewCache();
     try {
       const r = await get('/api/central/overview');
       assert.equal(r.status, 500);
-      assert.deepEqual(r.body, { error: 'internal error' });
+      assert.match(r.body.error, /could not be loaded/);
+      assert.doesNotMatch(JSON.stringify(r.body), /secret internal detail/);
+      assert.deepEqual((await get('/api/central/failures')).body, { error: 'internal error' });
     } finally { failRpc = false; }
   });
 });
