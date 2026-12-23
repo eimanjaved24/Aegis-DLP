@@ -106,6 +106,19 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
             }
             subscription.Handles.Add(handle);
         }
+        // A drive blocked by block_usb_storage never starts, so it never
+        // enables a device interface and the filters above stay silent: the
+        // connection would only be seen if a periodic rescan fell while it was
+        // plugged in. Every device-node arrival and removal also signals a
+        // rescan. Best effort: the interface filters still work without it.
+        var all = new CM_NOTIFY_FILTER
+        {
+            cbSize = (uint)Marshal.SizeOf<CM_NOTIFY_FILTER>(),
+            Flags = CmNotifyFilterFlagAllDeviceInstances,
+            FilterType = CmNotifyFilterTypeDeviceInstance,
+        };
+        if (CM_Register_Notification(ref all, IntPtr.Zero, subscription.Callback, out var allHandle) == CrSuccess)
+            subscription.Handles.Add(allHandle);
         return subscription;
     }
 
@@ -396,7 +409,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     private const uint CrSuccess = 0, CrInvalidDevnode = 0x5, CrAccessDenied = 0x33, CrRemoveVetoed = 0x17, CrNotDisableable = 0x31;
     private const uint DnHasProblem = 0x400, CmProbDisabled = 22;
     private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4, CmRemoveUiNotOk = 0x1, CmRemoveNoRestart = 0x2;
-    private const uint CmNotifyFilterTypeDeviceInterface = 0;
+    private const uint CmNotifyFilterTypeDeviceInterface = 0, CmNotifyFilterTypeDeviceInstance = 2, CmNotifyFilterFlagAllDeviceInstances = 0x2;
     private const uint FileShareReadWrite = 0x3, OpenExisting = 3, IoctlStorageGetDeviceNumber = 0x2D1080;
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
     private const uint IoctlVolumeGetVolumeDiskExtents = 0x560000, FsctlLockVolume = 0x90018, FsctlDismountVolume = 0x90020;
