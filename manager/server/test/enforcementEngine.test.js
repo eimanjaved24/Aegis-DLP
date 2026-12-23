@@ -33,6 +33,8 @@ after(async () => {
   await db.close();
 });
 
+// Recent, not a fixed date: the summary route only counts the last 7 days.
+const DONE_AT = Date.now() - 60000;
 function result(over = {}) {
   return {
     result_id: crypto.randomUUID(),
@@ -57,9 +59,9 @@ function result(over = {}) {
     user_sid: null,
     adapter_name: 'usb-device-node',
     adapter_version: '1',
-    requested_at: '2026-12-15T10:00:00.000Z',
-    started_at: '2026-12-15T10:00:00.000Z',
-    completed_at: '2026-12-15T10:00:00.120Z',
+    requested_at: new Date(DONE_AT).toISOString(),
+    started_at: new Date(DONE_AT).toISOString(),
+    completed_at: new Date(DONE_AT + 120).toISOString(),
     duration_ms: 120,
     metadata: { device_key: 'dev-1' },
     ...over,
