@@ -75,9 +75,54 @@ async function call(client, fn, args) {
   return data;
 }
 
+// The events the rules may look at for one device, oldest first. The database
+// returns the oldest rows of a range when it holds more than the limit, so one
+// 24-hour read on a busy device would leave out the newest events: the ones
+// being evaluated. This reads [recentFrom, to] in full, then walks back towards
+// `from` in growing steps until `cap` events are held. The pages are small
+// because the database stops a statement after a few seconds. An older range
+// that fails is skipped with a warning: the recent events are still evaluated.
+async function readPool(db, { endpoint, from, recentFrom, to, pageSize, maxPages, cap, logger }) {
+  const rows = new Map();
+  const readRange = async (lo, hi) => {
+    let start = lo;
+    for (let page = 0; page < maxPages; page += 1) {
+      const got = await call(db, 'canonical_correlation_pool', { p_endpoint: endpoint, p_from: start, p_to: hi, p_limit: pageSize });
+      if (!Array.isArray(got)) return;
+      const before = rows.size;
+      for (const e of got) rows.set(e.event_id, e);
+      if (got.length < pageSize) return;
+      const next = got[got.length - 1].event_timestamp;
+      // A whole page at one instant cannot be paged by time; step past it.
+      start = next === start || rows.size === before ? new Date(Date.parse(next) + 1).toISOString() : next;
+    }
+    logger.warn(`[central-correlation] more than ${maxPages * pageSize} events in one range on device ${endpoint}; the newest in it were not read`);
+  };
+  const floor = Date.parse(from);
+  let hi = Date.parse(to);
+  let lo = Math.max(floor, Math.min(hi, Date.parse(recentFrom)));
+  let step = 60 * 60 * 1000;
+  let recentRead = false;
+  for (;;) {
+    try {
+      await readRange(new Date(lo).toISOString(), new Date(hi).toISOString()); // eslint-disable-line no-await-in-loop
+    } catch (err) {
+      if (!recentRead) throw err;
+      logger.warn(`[central-correlation] older events not read: ${err.message}`);
+      break;
+    }
+    recentRead = true;
+    if (lo <= floor || rows.size >= cap) break;
+    hi = lo;
+    lo = Math.max(floor, lo - step);
+    step *= 2;
+  }
+  return [...rows.values()].sort((a, b) => Date.parse(a.event_timestamp) - Date.parse(b.event_timestamp) || (a.event_id < b.event_id ? -1 : 1));
+}
+
 // Never throws: { evaluated, created, updated, unchanged, insufficient, error? }.
 async function correlatePending(options = {}) {
-  const o = { batchSize: 1000, maxBatches: 5, overlapMs: 2 * 60 * 1000, chunkHours: 12, graceSeconds: 3600, logger: console, ...options };
+  const o = { batchSize: 1000, maxBatches: 5, overlapMs: 2 * 60 * 1000, chunkHours: 12, graceSeconds: 3600, poolPage: 1000, poolMaxPages: 50, poolCap: 5000, logger: console, ...options };
   const result = { evaluated: 0, created: 0, updated: 0, unchanged: 0, insufficient: 0 };
   try {
     // Loaded lazily: requiring the default client throws without Supabase env vars.
@@ -85,6 +130,7 @@ async function correlatePending(options = {}) {
     const config = o.config || loadCorrelationConfig(process.env, o.logger);
     const enabled = RULES.filter((r) => config[r.id] && config[r.id].enabled !== false);
     const maxLookback = Math.max(0, ...enabled.map((r) => (config[r.id].lookbackSeconds || 0) + (config[r.id].scanLagSeconds || 0)));
+    const maxLag = Math.max(0, ...enabled.map((r) => config[r.id].scanLagSeconds || 0));
     const maxWindow = Math.max(0, ...enabled.map((r) => config[r.id].windowSeconds || 0));
 
     const cur = await call(db, 'canonical_correlation_cursor', {});
@@ -117,9 +163,10 @@ async function correlatePending(options = {}) {
         for (const slice of slices) {
           const from = new Date(Date.parse(slice[0].event_timestamp) - maxLookback * 1000).toISOString();
           const to = new Date(Date.parse(slice[slice.length - 1].event_timestamp) + maxWindow * 1000).toISOString();
-          const pool = await call(db, 'canonical_correlation_pool', { p_endpoint: endpoint, p_from: from, p_to: to, p_limit: 5000 });
+          const recentFrom = new Date(Date.parse(slice[0].event_timestamp) - (maxWindow + maxLag) * 1000).toISOString();
+          const pool = await readPool(db, { endpoint, from, recentFrom, to, pageSize: o.poolPage, maxPages: o.poolMaxPages, cap: o.poolCap, logger: o.logger });
           const newIds = new Set(slice.map((f) => f.id));
-          const { groups, insufficient } = evaluatePool(Array.isArray(pool) ? pool : [], config);
+          const { groups, insufficient } = evaluatePool(pool, config);
           tally.insufficient += insufficient;
           for (const g of groups) {
             if (!g.evidence.some((x) => newIds.has(x.event_id))) continue;
