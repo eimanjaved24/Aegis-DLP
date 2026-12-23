@@ -4,7 +4,9 @@
 // by the agent's LoggedInUserResolver), trimmed and lower-cased so
 // "ACME\Alice" and "acme\alice " are one person. Never derived from
 // endpoints.logged_in_user -- that is who is logged in NOW, and attributing
-// past events to it would misattribute (see migration 0023).
+// past events to it would misattribute (see migration 0023). Print events are
+// the exception in form only: the spooler gives no domain, so ingestion completes
+// the event's own name with it (lib/printIdentity.js).
 
 const { QUALITY_FLAGS } = require('./constants');
 
