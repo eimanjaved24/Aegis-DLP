@@ -124,9 +124,31 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         var cr = CM_Locate_DevNode(out var devInst, instanceId, CmLocateDevnodeNormal);
         if (cr != CrSuccess) return new(false, cr, $"device not found (CONFIGRET {cr})");
         cr = enable ? CM_Enable_DevNode(devInst, 0) : CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+        var dismounted = "";
+        if (!enable && cr == CrRemoveVetoed)
+        {
+            // A drive is usually mounted, with Explorer, the indexer or the
+            // antivirus holding it open, before the agent decides. Windows then
+            // vetoes the disable. Flush and dismount the device's own volumes,
+            // keep them locked so they cannot remount, and try again.
+            var held = DismountVolumesOf(devInst, out var letters);
+            try
+            {
+                for (var attempt = 0; attempt < 3 && cr == CrRemoveVetoed; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(500);
+                    cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+                }
+            }
+            finally
+            {
+                foreach (var h in held) h.Dispose();
+            }
+            if (letters.Count > 0) dismounted = $" (after dismounting {string.Join(", ", letters)})";
+        }
         return cr switch
         {
-            CrSuccess => new(true, cr, enable ? "enabled" : "disabled"),
+            CrSuccess => new(true, cr, enable ? "enabled" : "disabled" + dismounted),
             CrAccessDenied => new(false, cr, "access denied: the agent service must run as LocalSystem / administrator"),
             CrRemoveVetoed => new(false, cr, "Windows refused: the device is in use (open files or a running transfer)"),
             CrNotDisableable => new(false, cr, "Windows reports the device cannot be disabled"),
@@ -214,6 +236,101 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         }
     }
 
+    // Flushes and force-dismounts every lettered volume that lies on a disk
+    // below devInst, never one on the system disk. Returns the open volume
+    // handles: while they stay open the volumes cannot be mounted again.
+    // Writes another program had not yet flushed to the drive are lost; that
+    // is the point of blocking it.
+    private static List<SafeFileHandle> DismountVolumesOf(uint devInst, out List<string> letters)
+    {
+        letters = new List<string>();
+        var held = new List<SafeFileHandle>();
+        try
+        {
+            var disks = DiskNumbersBelow(devInst);
+            if (disks.Count == 0) return held;
+            var systemRoot = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows))!.TrimEnd('\\');
+            var systemDisk = DiskNumber(@"\\.\" + systemRoot);
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                var letter = drive.Name.TrimEnd('\\');
+                if (letter.Equals(systemRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                var onDisks = VolumeDiskNumbers(@"\\.\" + letter);
+                if (onDisks.Count == 0 || !onDisks.Any(disks.Contains)) continue;
+                if (systemDisk is { } sd && onDisks.Contains(sd)) continue;
+                var h = CreateFile(@"\\.\" + letter, GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+                if (h.IsInvalid) { h.Dispose(); continue; }
+                FlushFileBuffers(h);
+                DeviceIoControl(h, FsctlLockVolume, IntPtr.Zero, 0, null, 0, out _, IntPtr.Zero); // best effort; dismount works without it
+                if (DeviceIoControl(h, FsctlDismountVolume, IntPtr.Zero, 0, null, 0, out _, IntPtr.Zero))
+                {
+                    held.Add(h);
+                    letters.Add(letter);
+                }
+                else h.Dispose();
+            }
+        }
+        catch
+        {
+            // Best effort: the disable is retried either way.
+        }
+        return held;
+    }
+
+    // Disk numbers of the disk interfaces whose device node is devInst or
+    // lies below it.
+    private static HashSet<uint> DiskNumbersBelow(uint devInst)
+    {
+        var numbers = new HashSet<uint>();
+        var guid = GuidDevInterfaceDisk;
+        var set = SetupDiGetClassDevs(ref guid, null, IntPtr.Zero, DigcfPresent | DigcfDeviceInterface);
+        if (set == InvalidHandle) return numbers;
+        try
+        {
+            var iface = new SP_DEVICE_INTERFACE_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+            for (uint i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref iface); i++)
+            {
+                var info = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+                var detail = Marshal.AllocHGlobal(2048);
+                try
+                {
+                    Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetail(set, ref iface, detail, 2048, out _, ref info)) continue;
+                    if (!IsSameOrBelow(info.DevInst, devInst)) continue;
+                    var path = Marshal.PtrToStringUni(detail + 4);
+                    if (path is not null && DiskNumber(path) is { } n) numbers.Add(n);
+                }
+                finally { Marshal.FreeHGlobal(detail); }
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return numbers;
+    }
+
+    private static bool IsSameOrBelow(uint node, uint ancestor)
+    {
+        for (var depth = 0; depth < 32; depth++)
+        {
+            if (node == ancestor) return true;
+            if (CM_Get_Parent(out var parent, node, 0) != CrSuccess) return false;
+            node = parent;
+        }
+        return false;
+    }
+
+    // The disks a volume spans (IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS).
+    private static List<uint> VolumeDiskNumbers(string volumePath)
+    {
+        var result = new List<uint>();
+        using var h = CreateFile(volumePath, 0, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (h.IsInvalid) return result;
+        var buf = new byte[8 + 24 * 16];
+        if (!DeviceIoControl(h, IoctlVolumeGetVolumeDiskExtents, IntPtr.Zero, 0, buf, buf.Length, out _, IntPtr.Zero)) return result;
+        var count = Math.Min(BitConverter.ToUInt32(buf, 0), 16u);
+        for (var i = 0; i < count; i++) result.Add(BitConverter.ToUInt32(buf, 8 + 24 * i));
+        return result;
+    }
+
     private static uint? DiskNumber(string path)
     {
         using var h = CreateFile(path, 0, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
@@ -257,6 +374,8 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4;
     private const uint CmNotifyFilterTypeDeviceInterface = 0;
     private const uint FileShareReadWrite = 0x3, OpenExisting = 3, IoctlStorageGetDeviceNumber = 0x2D1080;
+    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
+    private const uint IoctlVolumeGetVolumeDiskExtents = 0x560000, FsctlLockVolume = 0x90018, FsctlDismountVolume = 0x90020;
     private static readonly IntPtr InvalidHandle = new(-1);
     private static readonly Guid GuidDevInterfaceUsbDevice = new("A5DCBF10-6530-11D2-901F-00C04FB951ED");
     private static readonly Guid GuidDevInterfaceDisk = new("53F56307-B6BF-11D0-94F2-00A0C91EFB8B");
@@ -309,5 +428,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr inBuf, int inSize, byte[] outBuf, int outSize, out int returned, IntPtr overlapped);
+    private static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr inBuf, int inSize, byte[]? outBuf, int outSize, out int returned, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FlushFileBuffers(SafeFileHandle h);
 }
