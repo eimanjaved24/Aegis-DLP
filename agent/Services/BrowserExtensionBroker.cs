@@ -229,6 +229,8 @@ public sealed class BrowserExtensionBroker : BackgroundService
                 }
                 catch (BrowserExtensionProtocolException ex)
                 {
+                    // The reason is a fixed description, never message content.
+                    _logger.LogWarning("[BROWSER] Rejected a message from the extension: {Reason}.", ex.Message);
                     await Send(new BxError(null, ex.Message == "unsupported_version" ? "unsupported_version" : "invalid_message", "message rejected"));
                     continue;
                 }

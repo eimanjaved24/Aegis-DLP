@@ -12,14 +12,17 @@ namespace EndpointDlp.Agent.Services.EmailDlp;
 // with sensitive data for an untrusted recipient is stopped, and only while
 // the policy's action is quarantine; everything else is sent:
 //
-//   policy off, no recipients, no findings      allow (clean mail teaches trust)
+//   policy off, no findings                     allow (clean mail teaches trust)
 //   findings, every recipient trusted           allow, recorded (released)
 //   findings, untrusted recipient, action alert allow, reported (alerted)
 //   findings, untrusted recipient, quarantine   block, reported (blocked)
 //
 // Events are metadata only, as for the outbox: no address, subject or body
 // leaves the endpoint. The message hash covers the content, so pressing Send
-// again on the same blocked message is the same event.
+// again on the same blocked message is the same event. A message whose
+// recipients the extension could not read is judged as addressed to an
+// unknown (never trusted) domain, so unreadable markup cannot let
+// sensitive data out.
 public sealed class EmailDlpWebmailChecker
 {
     public const string Allow = "allow";
@@ -47,14 +50,18 @@ public sealed class EmailDlpWebmailChecker
         var policy = _state.Current;
         var recipients = check.Recipients.Select(a => a.Trim()).Where(a => a.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (!policy.Enabled || recipients.Count == 0) return Verdict(check.Id, Allow, "", []);
+        if (!policy.Enabled) return Verdict(check.Id, Allow, "", []);
 
         var settings = policy.Settings;
         var findings = EmailDlpDecider.Group(
             PiiDiscoveryDetector.Scan(check.Subject + "\n" + check.Body, settings.DetectorConfig()), settings);
-        var domains = recipients.Select(a => EmailDlpWorker.ReportableDomain(DomainOf(a)))
-            .Distinct(StringComparer.Ordinal).Take(EmailDlpWorker.MaxRecipientDomains).ToList();
+        var domains = recipients.Count == 0
+            ? new List<string> { EmailDlpWorker.UnknownDomain }
+            : recipients.Select(a => EmailDlpWorker.ReportableDomain(DomainOf(a)))
+                .Distinct(StringComparer.Ordinal).Take(EmailDlpWorker.MaxRecipientDomains).ToList();
         var verdict = EmailDlpDecider.Decide(findings, domains, settings, _trust);
+        _logger.LogInformation("[EMAIL-DLP] Webmail check: {Recipients} recipient(s), {Domains} domain(s), {Chars} chars, {Findings} finding type(s) -> {Decision}.",
+            recipients.Count, domains.Count, check.Subject.Length + check.Body.Length, findings.Count, verdict.Decision ?? "clean");
 
         if (verdict.Decision is null)
         {
@@ -72,7 +79,7 @@ public sealed class EmailDlpWebmailChecker
             Decision = decision,
             DecisionReason = decision == EmailDlpDecisions.Released ? "trusted_recipients" : "untrusted_recipient",
             SenderDomain = null,
-            RecipientCount = Math.Min(recipients.Count, 1000),
+            RecipientCount = Math.Clamp(recipients.Count, 1, 1000),
             RecipientDomains = verdict.RecipientDomains.ToList(),
             UntrustedDomains = verdict.UntrustedDomains.ToList(),
             Findings = verdict.Findings.ToList(),

@@ -33,6 +33,11 @@
   // eslint-disable-next-line no-control-regex
   const BODY_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
+  // Diagnostics in the Gmail tab's console: counts and decisions only,
+  // never addresses or message text.
+  const log = (...a) => { try { console.info('[Aegis-DLP]', ...a); } catch { /* no console */ } };
+  log('Gmail send check active');
+
   const ours = new WeakSet();       // events this script replays
   const checking = new WeakSet();   // compose roots with a check in flight
 
@@ -85,13 +90,20 @@
     };
     // Recipient chips, the typed-but-not-yet-chipped text, and the hidden
     // to / cc / bcc fields; never addresses quoted inside the body.
-    for (const el of root.querySelectorAll('[email], [data-hovercard-id], input[name="to"], input[name="cc"], input[name="bcc"], input[aria-label], textarea[name="to"], textarea[name="cc"], textarea[name="bcc"]')) {
+    for (const el of root.querySelectorAll('[email], [data-hovercard-id], input, textarea')) {
       if (body && body.contains(el)) continue;
-      if (el.closest('[aria-label="From"], .az2')) continue;
-      if (el.matches('input[aria-label]') && !/recipient|^to\b|^cc\b|^bcc\b/i.test(el.getAttribute('aria-label') || '') && !/^(to|cc|bcc)$/.test(el.name || '')) continue;
+      if (el.matches('input[name="subjectbox"], input[name="subject"], input[name="from"], input[type="hidden"]:not([name="to"]):not([name="cc"]):not([name="bcc"])')) continue;
       add(el.getAttribute('email'));
       add(el.getAttribute('data-hovercard-id'));
-      if ('value' in el) add(el.value);
+      if ('value' in el && typeof el.value === 'string') add(el.value);
+    }
+    // Fallback: addresses shown as text in the compose header (chips for
+    // addresses with no contact show the address itself).
+    if (found.size === 0) {
+      const header = root.cloneNode(true);
+      const clonedBody = bodyIn(header);
+      if (clonedBody) clonedBody.remove();
+      add(header.textContent);
     }
     const subjectBox = root.querySelector('input[name="subjectbox"], input[name="subject"]');
     const text = body ? (body.innerText || body.textContent || '') : '';
@@ -171,8 +183,12 @@
     let verdict = null;
     try {
       const mail = readMail(root);
-      verdict = mail.recipients.length === 0 ? null : await ask(mail);
-    } catch {
+      // No recipient read: the agent judges it as an unknown, untrusted one.
+      log(`checking: ${mail.recipients.length} recipient(s), subject ${mail.subject.length} chars, body ${mail.body.length} chars`);
+      verdict = await ask(mail);
+      log(verdict ? `verdict: ${verdict.action} (${verdict.source})` : 'no answer from the extension worker: sending');
+    } catch (e) {
+      log('check failed, sending:', e && e.name);
       verdict = null;
     } finally {
       checking.delete(root);
@@ -197,7 +213,10 @@
       const button = sendButtonFrom(ev.target);
       if (!button) return;
       const root = composeRootOf(button);
-      if (!root) return;
+      if (!root) {
+        if (type === 'click') log('Send pressed, but its compose window was not recognised');
+        return;
+      }
       hold(ev);
       if (type === 'click') check(root, button);
     }, true);

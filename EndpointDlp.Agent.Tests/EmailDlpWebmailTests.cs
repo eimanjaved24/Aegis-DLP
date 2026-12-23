@@ -104,15 +104,28 @@ public sealed class EmailDlpWebmailTests : IDisposable
     }
 
     [Fact]
-    public void Policy_off_or_no_recipients_allows_without_scanning()
+    public void Policy_off_allows_without_scanning()
     {
         var off = Make(enabled: false);
         Assert.Equal("allow", off.Checker.Check(Mail(CardBody, "bob@mail.test")).Decision);
         Assert.Empty(off.Queue.PeekBatch(10));
+    }
 
-        var none = Make();
-        Assert.Equal("allow", none.Checker.Check(Mail(CardBody)).Decision);
-        Assert.Empty(none.Queue.PeekBatch(10));
+    [Fact]
+    public void Unread_recipients_count_as_an_unknown_untrusted_domain()
+    {
+        var h = Make(new EmailDlpConfig(InternalDomains: new() { "corp.example" }));
+        var v = h.Checker.Check(Mail(CardBody));
+        Assert.Equal("block", v.Decision);
+        Assert.Null(v.Validate());
+        var e = Assert.Single(h.Queue.PeekBatch(10));
+        Assert.Equal(new[] { "unknown.invalid" }, e.RecipientDomains);
+        Assert.Equal(new[] { "unknown.invalid" }, e.UntrustedDomains);
+        Assert.Equal(1, e.RecipientCount);
+
+        // Clean mail with unread recipients is sent and teaches nothing.
+        Assert.Equal("allow", h.Checker.Check(Mail("hello")).Decision);
+        Assert.Equal(0, h.Trust.CountFor("unknown.invalid"));
     }
 
     [Fact]
