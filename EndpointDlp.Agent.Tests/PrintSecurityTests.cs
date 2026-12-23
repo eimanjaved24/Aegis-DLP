@@ -20,6 +20,26 @@ public class PrintSecurityTests
     // Snapshot / settings
     // ------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(null, false, true)]   // blocking left it at its default: monitoring can't switch the hold off
+    [InlineData(false, true, false)]  // blocking says so itself
+    [InlineData(true, false, true)]
+    public void HoldForInspection_IsDecidedByTheBlockingPolicy(bool? blocking, bool? monitoring, bool expected)
+    {
+        var s = PrintSecuritySettings.From(new PrintConfig(HoldJobsForInspection: blocking), new PrintConfig(HoldJobsForInspection: monitoring), true);
+        Assert.Equal(expected, s.HoldJobsForInspection);
+    }
+
+    [Theory]
+    [InlineData("*4111 1111 1111 1111 - Notepad", "***** 1111 - Notepad")]
+    [InlineData("Card 4532-0151-1283-0366.docx", "Card **** 0366.docx")]
+    [InlineData("4532015112830366, 378282246310005", "**** 0366, **** 0005")]
+    [InlineData("Invoice 4532015112830367.pdf", "Invoice 4532015112830367.pdf")] // not Luhn-valid
+    [InlineData("12345678901234567890123", "12345678901234567890123")]
+    [InlineData("Report 2026-12-23 v2", "Report 2026-12-23 v2")]
+    [InlineData(null, null)]
+    public void Titles_KeepOnlyTheLastFourDigitsOfACard(string? title, string? expected) => Assert.Equal(expected, PrintTitleMasker.Mask(title));
+
     [Fact]
     public void NoPrintPolicy_MeansNothingWatchedInspectedOrEnforced()
     {

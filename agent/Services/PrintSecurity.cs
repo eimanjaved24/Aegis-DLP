@@ -267,7 +267,9 @@ public sealed record PrintSecuritySettings(
             BlockedApps: new PrintRuleList(List(c => c.BlockedApps), PrintRuleList.NormalizeApp),
             AllowedDestinations: Destinations(c => c.AllowedDestinations),
             BlockedDestinations: Destinations(c => c.BlockedDestinations),
-            HoldJobsForInspection: Pick(c => c.HoldJobsForInspection, true),
+            // Holding only matters for blocking: a monitoring policy's "don't
+            // hold" must not let jobs print before the blocking policy decides.
+            HoldJobsForInspection: (blocking is null ? monitoring?.HoldJobsForInspection : blocking.HoldJobsForInspection) ?? true,
             MaxInspectBytes: Math.Clamp(Pick(c => c.MaxInspectMb, DefaultMaxInspectMb), 1, 200) * 1024L * 1024L,
             InspectTimeoutSeconds: Math.Clamp(Pick(c => c.InspectTimeoutSeconds, DefaultInspectTimeoutSeconds), 5, 120));
     }

@@ -77,7 +77,7 @@ test('a print sent to the agent route counts in the same user as other activity'
       return { ...auth, select: (cols) => (cols === 'logged_in_user' ? real.from(t).select(cols) : auth.select(cols)) };
     };
     const event = {
-      outcome: 'blocked', document_name: 'x', printer_name: 'P', user_name: 'Affaf', page_count: 1, occurred_at: now, event_id: crypto.randomUUID(),
+      outcome: 'blocked', document_name: '*4532 0151 1283 0366 - Notepad', printer_name: 'P', user_name: 'Affaf', page_count: 1, occurred_at: now, event_id: crypto.randomUUID(),
       job_key: 'p|1|1', job_id: 1, lifecycle: 'gone', decision: 'block', decision_reason: 'sensitive_content', matched_rule: null, would_block: false,
       policy_source: 'block_sensitive_printing', policy_hash: 'h', policy_id: null, enforcement_result: 'succeeded', enforcement_detail: null,
       possible_leakage: false, hold_result: 'deleted', destination_type: 'local_physical', destination_confidence: 'high', destination_evidence: null,
@@ -95,7 +95,9 @@ test('a print sent to the agent route counts in the same user as other activity'
         headers: { 'content-type': 'application/json', authorization: 'Bearer t' }, body: JSON.stringify({ events: [event] }) });
       assert.equal(res.status, 200, await res.text());
     } finally { server.close(); }
-    const stored = (await db.query('select user_name, user_context from public.print_events')).rows[0];
+    const stored = (await db.query('select user_name, user_context, document_name from public.print_events')).rows[0];
+    assert.equal(stored.document_name, '*'.concat('**** 0366 - Notepad'));
+    assert.doesNotMatch(JSON.stringify((await db.query('select summary from public.incidents')).rows), /4532/);
     assert.deepEqual([stored.user_name, stored.user_context.user_name], ['DESKTOP-1\\Affaf', 'Affaf']);
     const { items } = await getRanking(real, { kind: 'users' });
     assert.deepEqual(items.map((i) => [i.id, [...i.sources].sort()]), [['desktop-1\\affaf', ['clipboard', 'print']]]);

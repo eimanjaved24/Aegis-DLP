@@ -7,7 +7,8 @@ namespace EndpointDlp.Agent.Services;
 // IPrintSpooler over the documented Print Spooler API (winspool.drv):
 // EnumPrinters/EnumPorts for printer metadata, FindFirst/NextPrinterChange-
 // Notification for job changes, EnumJobs/GetJob for job metadata, SetJob for
-// pause/resume/delete, and the spooler's own spool file for content. No
+// pause/resume/delete, and OpenPrinter("printer,Job n") + ReadPrinter for the
+// job's content (its spool file if that is refused). No
 // driver, port monitor or system-wide hook is installed.
 //
 // Limits of what this API can tell (documented, not guessed around):
@@ -16,8 +17,8 @@ namespace EndpointDlp.Agent.Services;
 //   * the job owner is a user name without a domain; the session is found by
 //     matching that name against the machine's sessions (WTS), and only
 //     when exactly one matches;
-//   * a spool file exists only while the job is queued locally, and reading
-//     it needs LocalSystem (or admin) rights;
+//   * spool data exists only while the job is queued locally, and reading
+//     another user's job needs LocalSystem (or admin) rights;
 //   * for a connection to a print-server queue, the device behind the
 //     server is not visible.
 [SupportedOSPlatform("windows")]
@@ -225,7 +226,46 @@ public sealed class WindowsPrintSpooler : IPrintSpooler
         }
     }
 
-    public Stream OpenSpoolFile(string printerName, uint jobId)
+    // ReadPrinter cannot be cancelled; a read that hangs is abandoned.
+    private static readonly TimeSpan JobReadTimeout = TimeSpan.FromSeconds(15);
+
+    public Stream OpenSpoolFile(string printerName, uint jobId, long maxBytes)
+    {
+        // Asked for by job id first: the spool file's number is not always the
+        // job id (seen on Windows 11 with Microsoft Print to PDF), so a file
+        // found by name could be missing or belong to another job.
+        var read = Task.Factory.StartNew(() => ReadJob(printerName, jobId, maxBytes), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        if (!read.Wait(JobReadTimeout)) throw new IOException("reading the job from the spooler timed out");
+        return read.Result ?? OpenSpoolFileByName(printerName, jobId);
+    }
+
+    // The job's data through the spooler, in memory only. Null when the
+    // spooler refuses or returns nothing.
+    private static MemoryStream? ReadJob(string printerName, uint jobId, long maxBytes)
+    {
+        if (!OpenPrinter($"{printerName},Job {jobId}", out var job, IntPtr.Zero)) return null;
+        try
+        {
+            var data = new MemoryStream();
+            var buffer = new byte[64 * 1024];
+            while (data.Length <= maxBytes)
+            {
+                if (!ReadPrinter(job, buffer, (uint)buffer.Length, out var count)) return null; // never a silently cut document
+                if (count == 0) break;
+                data.Write(buffer, 0, (int)Math.Min(count, maxBytes + 1 - data.Length));
+            }
+            if (data.Length == 0) return null;
+            data.Position = 0;
+            return data;
+        }
+        finally
+        {
+            ClosePrinter(job);
+        }
+    }
+
+    private static Stream OpenSpoolFileByName(string printerName, uint jobId)
     {
         var directory = SpoolDirectoryFor(printerName);
         // The spooler names a job's data FPnnnnn.SPL (older systems: nnnnn.SPL).
@@ -509,6 +549,9 @@ public sealed class WindowsPrintSpooler : IPrintSpooler
 
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool ClosePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool ReadPrinter(IntPtr hPrinter, [Out] byte[] buffer, uint size, out uint read);
 
     [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "EnumPrintersW")]
     private static extern bool EnumPrinters(uint flags, string? name, uint level, IntPtr buffer, uint bufferSize, ref uint bytesNeeded, ref uint countReturned);
