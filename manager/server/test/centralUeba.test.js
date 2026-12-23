@@ -169,10 +169,18 @@ describe('UEBA is not changed', () => {
     assert.deepEqual(await snap(), before);
   });
 
-  test('static guard: the central engine never writes a ueba_ table, and UEBA never reads a canonical_ one', () => {
+  test('static guard: the central engine never writes a ueba_ table, and UEBA reads a canonical_ one only in incidentInput.js', () => {
     const root = path.join(__dirname, '..', 'src', 'lib');
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
-    for (const f of walk(path.join(root, 'ueba')).filter((x) => x.endsWith('.js'))) {
+    // the one agreed exception (docs/CENTRAL_UEBA_INTEGRATION.md): this exact file, read-only, with these three users
+    const risk = path.join(root, 'ueba', 'risk');
+    const allowed = path.join(risk, 'incidentInput.js');
+    const source = fs.readFileSync(allowed, 'utf8');
+    assert.match(source, /canonical_/);
+    assert.doesNotMatch(source, /\.\s*(insert|update|upsert|delete|rpc)\b/, 'incidentInput.js must only read');
+    const users = walk(path.join(root, '..')).filter((x) => /\.[cm]?js$/.test(x) && /(require|import)\b[^;]*incidentInput/.test(fs.readFileSync(x, 'utf8')));
+    assert.deepEqual(users.sort(), ['compositeService.js', 'deviceService.js', 'rankingService.js'].map((x) => path.join(risk, x)));
+    for (const f of walk(path.join(root, 'ueba')).filter((x) => x.endsWith('.js') && x !== allowed)) {
       assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /canonical_/, `${f} must not depend on the central engine`);
     }
     for (const f of walk(path.join(root, 'central')).filter((x) => x.endsWith('.js'))) {

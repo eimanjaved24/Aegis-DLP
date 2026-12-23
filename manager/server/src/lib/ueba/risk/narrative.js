@@ -112,7 +112,7 @@ function riskNarrative(x) {
 
   if (x.kind === 'devices' && c.criticality) {
     points.push(c.criticality_multiplier > 1
-      ? `An administrator marked this device as ${c.criticality} importance, which raises the score from ${c.base_score} to ${c.score} (×${c.criticality_multiplier}).`
+      ? `An administrator marked this device as ${c.criticality} importance, which ${c.score > c.base_score ? `raises the score from ${c.base_score} to ${c.score}` : 'does not change this score'} (×${c.criticality_multiplier}${x.incidents?.some((i) => i.counted) ? ' on single events only; the incident severity already includes it' : ''}).`
       : `An administrator marked this device as ${c.criticality} importance, which does not change the score.`);
   }
   if (x.kind === 'devices' && c.ownership) points.push(OWNERSHIP_TEXT[c.ownership.reason](c.ownership));

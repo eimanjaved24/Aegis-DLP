@@ -7,6 +7,9 @@
 //   * The result is the higher of the score with and without incidents, so
 //     linking events can never lower a score.
 //   * A user is only given an incident the engine tied to them.
+//   * Off until an administrator turns it on (risk settings, `incidents.enabled`).
+// This is the only UEBA file that may read the central engine's tables, and it
+// only reads them (docs/CENTRAL_UEBA_INTEGRATION.md; enforced by centralUeba.test.js).
 'use strict';
 const { computeCompositeRisk } = require('./compositeRisk');
 const { missingTable } = require('./deviceContext');
@@ -24,51 +27,39 @@ const appliesTo = (group, scope) => (scope.userId
   : group.endpoint_id === scope.endpointId);
 const atKey = (source, endpoint, time) => `${source}|${endpoint}|${Date.parse(time)}`;
 
-// Incidents with a correlated group that ended after `from`. scope: {} for all,
-// { userId } or { endpointId }. An engine that is not deployed means none; any
-// other read error is thrown, so a failed read cannot lower a score.
-async function loadIncidents(client, from, scope = {}) {
-  const read = async (table, q) => {
-    const { data, error } = await q;
-    if (error) throw Object.assign(new Error(`${table}: ${error.message}`), { code: error.code });
-    return data || [];
-  };
-  const readIn = async (table, columns, column, ids, size) => {
-    const out = [];
-    for (let i = 0; i < ids.length; i += size) out.push(...await read(table, client.from(table).select(columns).in(column, ids.slice(i, i + size))));
-    return out;
-  };
-  try {
-    let q = client.from('canonical_correlation_groups').select('group_id,endpoint_id,user_id,identity_status,window_end').gte('window_end', from);
-    if (scope.userId) q = q.eq('user_id', scope.userId);
-    if (scope.endpointId) q = q.eq('endpoint_id', scope.endpointId);
-    const groups = await read('canonical_correlation_groups', q.order('window_end', { ascending: false }).limit(MAX_GROUPS));
-    if (!groups.length) return [];
-    const links = await readIn('canonical_incident_groups', 'group_id,incident_id', 'group_id', groups.map((g) => g.group_id), 100);
-    if (!links.length) return [];
-    const ids = [...new Set(links.map((l) => l.incident_id))];
-    const status = new Map((await readIn('incidents', 'id,status,summary', 'id', ids, 100)).map((i) => [i.id, i]));
-    const decided = new Map((await readIn('canonical_incident_links', 'incident_id,severity,strength', 'incident_id', ids, 100)).map((i) => [i.incident_id, i]));
-    const open = links.filter((l) => COUNTED.includes(status.get(l.incident_id)?.status) && decided.has(l.incident_id));
-    // small pages: an unpaged read returns at most 1000 rows
-    const evidence = await readIn('canonical_correlation_evidence', 'group_id,event_id', 'group_id', open.map((l) => l.group_id), 5);
-    const events = new Map((await readIn('canonical_security_events', 'event_id,source_module,source_event_id,endpoint_id,event_timestamp',
-      'event_id', [...new Set(evidence.map((e) => e.event_id))], 100)).map((e) => [e.event_id, e]));
-    const byGroup = new Map(groups.map((g) => [g.group_id, g]));
-    const incidents = new Map();
-    for (const l of open) {
-      const d = decided.get(l.incident_id);
-      if (!incidents.has(l.incident_id)) {
-        incidents.set(l.incident_id, { id: l.incident_id, severity: d.severity, strength: d.strength, ...status.get(l.incident_id), groups: [] });
-      }
-      incidents.get(l.incident_id).groups.push({ ...byGroup.get(l.group_id),
-        events: evidence.filter((e) => e.group_id === l.group_id).map((e) => events.get(e.event_id)).filter(Boolean) });
+// One joined read: incident <- link <- group -> evidence -> event.
+const COLUMNS = `group_id,
+  link:canonical_incident_links!inner(incident_id,severity,strength,incident:incidents!inner(id,status,summary)),
+  group:canonical_correlation_groups!inner(endpoint_id,user_id,identity_status,window_end,
+    evidence:canonical_correlation_evidence(event:canonical_security_events(event_id,source_module,source_event_id,endpoint_id,event_timestamp)))`
+  .replace(/\s+/g, '');
+const NONE = Object.freeze({ incidents: [], truncated: false });
+
+// Incidents with a correlated group that ended after `from`, newest first.
+// setting: resolved settings group `incidents`; off means nothing is read.
+// scope: {} for all, { userId } or { endpointId }. Only groups of open incidents
+// use up MAX_GROUPS; `truncated` says there were more. An engine that is not
+// deployed means none; any other read error is thrown, so a failed read cannot
+// lower a score.
+async function loadIncidents(client, setting, from, scope = {}) {
+  if (!setting?.enabled) return NONE;
+  let q = client.from('canonical_incident_groups').select(COLUMNS)
+    .in('link.incident.status', COUNTED).gte('group.window_end', from);
+  if (scope.userId) q = q.eq('group.user_id', scope.userId);
+  if (scope.endpointId) q = q.eq('group.endpoint_id', scope.endpointId);
+  const { data, error } = await q.order('group(window_end)', { ascending: false }).limit(MAX_GROUPS + 1);
+  if (missingTable(error)) return NONE;
+  if (error) throw Object.assign(new Error(`canonical_incident_groups: ${error.message}`), { code: error.code });
+  const truncated = data.length > MAX_GROUPS;
+  if (truncated) console.warn(`[risk-incidents] more than ${MAX_GROUPS} groups belong to open incidents; only the newest ${MAX_GROUPS} are used`);
+  const incidents = new Map();
+  for (const { link, group: { evidence, ...group } } of data.slice(0, MAX_GROUPS)) {
+    if (!incidents.has(link.incident_id)) {
+      incidents.set(link.incident_id, { ...link.incident, severity: link.severity, strength: link.strength, groups: [] });
     }
-    return [...incidents.values()];
-  } catch (err) {
-    if (missingTable(err)) return [];
-    throw err;
+    incidents.get(link.incident_id).groups.push({ ...group, events: evidence.map((e) => e.event).filter(Boolean) });
   }
+  return { incidents: [...incidents.values()], truncated };
 }
 
 // Pure. rows: the entity's stored scores { key, source, endpoint_id, occurred_at, group_key, score }.
@@ -103,13 +94,20 @@ function incidentInputs(incidents, rows, scope, eventConfig) {
   return out;
 }
 
-function scoreWithIncidents(input, incidents, config, options) {
-  const without = computeCompositeRisk(input, config, options);
+// importance (devices only): { multiplier, apply(result) }. The central engine
+// already raised the severity of an incident on an important device, so the
+// multiplier is used on the single events and never on the incident.
+function scoreWithIncidents(input, incidents, config, options, importance = { multiplier: 1, apply: (r) => r }) {
+  const without = importance.apply(computeCompositeRisk(input, config, options));
   if (!incidents.length) return { ...without, incidents: [] };
-  const withThem = computeCompositeRisk({ ...input, incidents }, config, options);
+  const all = { ...input, incidents };
+  const plain = computeCompositeRisk(all, config, options);
+  const withThem = importance.multiplier === 1 ? plain
+    : computeCompositeRisk(all, config, { ...options, eventMultiplier: importance.multiplier });
   const counted = withThem.incident_part !== null && (without.score === null || withThem.score >= without.score);
   const now = Date.parse(options.asOf);
-  return { ...(counted ? withThem : without), incidents: incidents
+  const chosen = counted ? { ...without, ...withThem, ...('base_score' in without ? { base_score: plain.score } : {}) } : without;
+  return { ...chosen, incidents: incidents
     .filter((i) => Date.parse(i.occurredAt) <= now && now - Date.parse(i.occurredAt) < config.windowDays * 86400000)
     .map(({ eventKeys, ...i }) => ({ ...i, events: eventKeys.length, counted })) };
 }

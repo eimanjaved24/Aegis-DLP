@@ -30,9 +30,10 @@ async function getCompositeRisk(client, rawUserId, now = new Date(), { behaviour
     if (then.error) throw new Error(`ueba_user_risk_scores: ${then.error.message}`);
     behaviour = then.data?.[0] || null;
   }
-  const incidents = incidentInputs(await loadIncidents(client, from, { userId }), rows, { userId }, active.resolved.event);
+  const linked = await loadIncidents(client, active.resolved.incidents, from, { userId });
+  const incidents = incidentInputs(linked.incidents, rows, { userId }, active.resolved.event);
   const result = scoreWithIncidents({ behaviour, events }, incidents, config, { asOf: now.toISOString() });
   return { user_id: userId, ...result, events_read: events.length, truncated: (data || []).length === MAX_ROWS,
-    incidents_included: true, settings_version: active.version };
+    incidents_included: !!active.resolved.incidents?.enabled, incidents_truncated: linked.truncated, settings_version: active.version };
 }
 module.exports = { getCompositeRisk };

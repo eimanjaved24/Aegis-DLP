@@ -136,6 +136,14 @@ export default function UebaRiskSettings() {
         ))}
       </div>
       <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+        <h3 className="text-sm font-semibold text-slate-900">Correlated incidents</h3>
+        <p className="text-xs text-slate-500">
+          Lets open incidents of the central engine raise user and device scores. This can open escalations and trigger automatic
+          enforcement, so use Preview impact first. It needs the central engine&apos;s correlation and incidents to be running.
+        </p>
+        <Switch label="Count correlated incidents" path="incidents.enabled" edits={edits} current={getIn(eff, 'incidents.enabled')} disabled={!canEdit} onChange={onChange} />
+      </section>
+      <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
         <h3 className="text-sm font-semibold text-slate-900">Automatic enforcement</h3>
         <p className="text-xs text-slate-500">
           When a user or device score reaches the threshold, the manager sends the selected actions to the endpoint during the

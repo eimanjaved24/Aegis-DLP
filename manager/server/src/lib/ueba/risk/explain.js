@@ -62,7 +62,7 @@ async function explainRisk(client, kind, id, sessionKey, now = new Date()) {
     change: previous === null || result.score === null ? null : result.score - previous,
     behaviour, events, source_weights: Object.fromEntries(events.map((e) => [e.source, weights[e.source]])),
     enforcement: active.resolved.enforcement || null,
-    incidents: result.incidents || [], incidents_included: kind !== 'sessions',
+    incidents: result.incidents || [], incidents_included: !!result.incidents_included, incidents_truncated: !!result.incidents_truncated,
     history: await listHistory(client, kind.slice(0, -1), entity) };
   return { ...out, narrative: riskNarrative(out) };
 }

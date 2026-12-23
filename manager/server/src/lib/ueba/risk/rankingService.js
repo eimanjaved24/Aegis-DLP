@@ -9,7 +9,7 @@ const { SOURCES } = require('./eventRisk');
 const { computeCompositeRisk } = require('./compositeRisk');
 const { getActiveSettings } = require('./riskSettings');
 const { entitiesOf, incidentInputs, loadIncidents, scoreWithIncidents } = require('./incidentInput');
-const { applyCriticality, loadAssetContext } = require('./deviceContext');
+const { importanceOf, loadAssetContext } = require('./deviceContext');
 
 const MAX_ROWS = 5000;
 const KINDS = ['users', 'devices', 'events', 'sessions'];
@@ -132,15 +132,16 @@ async function getRanking(client, query, now = new Date(), { includeBehaviour = 
   const behaviour = withBehaviour ? await currentBehaviour(client, [...groups.keys()]) : new Map();
   for (const id of behaviour.keys()) if (!groups.has(id)) groups.set(id, []);
   // an incident spans sources, so a source filter leaves incidents out
-  const incidents = o.source ? [] : await loadIncidents(client, from, f.endpointId ? { endpointId: f.endpointId } : {});
+  const { incidents, truncated: incidentsTruncated } = await loadIncidents(client, o.source ? null : active.resolved.incidents, from,
+    f.endpointId ? { endpointId: f.endpointId } : {});
   for (const id of entitiesOf(incidents, o.kind)) if (!groups.has(id)) groups.set(id, []);
   const toEvents = (list) => list.map((r) => ({ key: r.key, score: r.score, source: r.source,
     groupKey: r.group_key, formulaVersion: r.formula_version, occurredAt: new Date(r.occurred_at).toISOString() }));
   const assets = o.kind === 'devices' ? await loadAssetContext(client, [...groups.keys()]) : new Map();
   const scoreOf = (id, input, at) => {
     const mine = incidentInputs(incidents, groups.get(id), o.kind === 'users' ? { userId: id } : { endpointId: id }, active.resolved.event);
-    const res = scoreWithIncidents(input, mine, config, { asOf: at.toISOString() });
-    return o.kind === 'devices' ? applyCriticality(res, assets.get(id)?.criticality, active.resolved) : res;
+    return scoreWithIncidents(input, mine, config, { asOf: at.toISOString() },
+      o.kind === 'devices' ? importanceOf(assets.get(id)?.criticality, active.resolved) : undefined);
   };
   const items = [];
   for (const [id, list] of groups) {
@@ -177,6 +178,6 @@ async function getRanking(client, query, now = new Date(), { includeBehaviour = 
     const byId = new Map(names.data.map((e) => [e.id, e.display_name || e.hostname]));
     for (const t of top) t.name = byId.get(t.id) || null;
   }
-  return { ...base, items: top };
+  return { ...base, incidents_truncated: incidentsTruncated, items: top };
 }
 module.exports = { getRanking, parseOptions };

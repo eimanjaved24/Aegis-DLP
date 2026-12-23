@@ -7,7 +7,16 @@ const { resolveEnforcementConfig } = require('./autoEnforcement');
 const { resolveDeviceCriticality, deviceConfigHash } = require('./deviceContext');
 const { DEFAULT_RISK_CONFIG, loadRiskConfigFromEnv, resolveRiskConfig } = require('./riskConfig');
 
-const GROUPS = ['event', 'user', 'device', 'session', 'enforcement', 'behaviour', 'deviceCriticality'];
+const GROUPS = ['event', 'user', 'device', 'session', 'enforcement', 'behaviour', 'deviceCriticality', 'incidents'];
+
+// Correlated incidents as a risk input (incidentInput.js). Off by default: it
+// changes live scores and escalations.
+function resolveIncidents(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('incident settings must be an object');
+  for (const k of Object.keys(input)) if (k !== 'enabled') throw new TypeError(`unknown incident setting ${k}`);
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw new TypeError('incidents enabled must be true or false');
+  return Object.freeze({ enabled: input.enabled === true });
+}
 
 // Behaviour thresholds used to come only from UEBA_RISK_LEVELS. They still do
 // until an administrator saves them here; saved values then win. An invalid
@@ -39,7 +48,8 @@ function resolveSettings(settings = {}) {
       // automatic lock / clipboard lockdown at a threshold (off by default)
       enforcement: resolveEnforcementConfig(settings.enforcement),
       behaviour: resolveBehaviour(settings.behaviour),
-      deviceCriticality: resolveDeviceCriticality(settings.deviceCriticality) };
+      deviceCriticality: resolveDeviceCriticality(settings.deviceCriticality),
+      incidents: resolveIncidents(settings.incidents) };
   } catch (err) {
     throw new SettingsError(err.message);
   }

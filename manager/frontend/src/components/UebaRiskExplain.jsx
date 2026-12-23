@@ -123,7 +123,8 @@ export default function UebaRiskExplain({ target, onClose }) {
           )}
           {d.events.length ? <Events rows={d.events} /> : <p className="text-sm text-slate-500">No contributing events.</p>}
           <p className="text-xs text-slate-500">
-            Current source weights: {Object.entries(d.source_weights).map(([s, w]) => `${s.replace('_', ' ')} ${w}`).join(', ') || '-'}.{d.incidents_included ? '' : ' Incidents are not part of session scores.'}
+            Current source weights: {Object.entries(d.source_weights).map(([s, w]) => `${s.replace('_', ' ')} ${w}`).join(', ') || '-'}.{kind === 'sessions' ? ' Incidents are not part of session scores.' : d.incidents_included ? '' : ' Correlated incidents are not counted (off in Risk settings).'}
+            {d.incidents_truncated && ' Only the newest 300 groups of open incidents were used.'}
           </p>
           <p className="text-xs text-slate-500">
             {!d.history.available ? 'Score history is not available (migration 0069 not applied).'

@@ -28,6 +28,9 @@ The user ranking uses the same composite (behaviour + events) as the user lookup
 Code: `incidentInput.js`. Applies to user and device risk, their ranking and escalation. This
 replaces "no incident input" above.
 
+- Off by default. Turn on under Risk settings, "Correlated incidents" (`incidents.enabled`);
+  use Preview impact first, because it changes live scores and escalations. While it is off no
+  central table is read.
 - Input: incidents of the central engine (0079, 0080) that are open or under investigation.
   Resolved and dismissed incidents do not count; their events then count one by one.
 - Value: severity points x the confidence setting for the correlation strength (strong
@@ -37,6 +40,10 @@ replaces "no incident input" above.
   connection or file activity, count only through the incident.
 - The final score is the higher of the scores with and without incidents, so correlation can
   raise a score but never lower it. With several incidents, the strongest one counts.
+- Device importance (1.1/1.2) raises single events, not the incident: the central engine already
+  raised the severity of events on important devices.
+- One database read. At most 300 groups of open incidents, newest first; when there are more, the
+  result says so (`incidents_truncated`), the screens show it and the server logs a warning.
 - A user gets an incident only if the engine tied it to them (confirmed or inferred).
 - File events have no agent id, so they are matched by device and exact time.
 - Session scores and source-filtered rankings do not use incidents. Ordinary incidents, one

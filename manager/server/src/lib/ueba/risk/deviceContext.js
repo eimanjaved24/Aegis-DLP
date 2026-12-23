@@ -27,6 +27,10 @@ function resolveDeviceCriticality(input = {}) {
 const deviceConfigHash = (resolved) => sha256(canonicalJson({ v: DEVICE_RISK_VERSION, config: resolved.device,
   criticality: resolved.deviceCriticality || DEFAULT_CRITICALITY }));
 
+// For scoreWithIncidents: importance raises the event part, not an incident.
+const importanceOf = (criticality, resolved) => ({ multiplier: (resolved.deviceCriticality || DEFAULT_CRITICALITY)[criticality] || 1,
+  apply: (result) => applyCriticality(result, criticality, resolved) });
+
 function applyCriticality(result, criticality, resolved) {
   const multiplier = (resolved.deviceCriticality || DEFAULT_CRITICALITY)[criticality] || 1;
   const out = { ...result, base_score: result.score, criticality: criticality || null, criticality_multiplier: multiplier };
@@ -76,5 +80,5 @@ function ownershipConfidence(ownerName, rows) {
     : { ...base, confidence: 'low', reason: 'too_little_or_shared_activity' };
 }
 
-module.exports = { DEVICE_RISK_VERSION, CRITICALITY, resolveDeviceCriticality, deviceConfigHash, applyCriticality,
+module.exports = { DEVICE_RISK_VERSION, CRITICALITY, resolveDeviceCriticality, deviceConfigHash, applyCriticality, importanceOf,
   loadAssetContext, ownershipConfidence, missingTable };
