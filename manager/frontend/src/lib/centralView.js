@@ -38,13 +38,14 @@ export const MODULE_LABEL = {
   file_activity: 'File activity', file_classification: 'File classification', pii_discovery: 'PII discovery', clipboard: 'Clipboard',
   screen_text: 'Screen text', print: 'Print', usb: 'USB', bluetooth: 'Bluetooth', browser_upload: 'Browser upload',
   phishing_url: 'Phishing (URL)', phishing_email: 'Phishing (e-mail)', screenshot: 'Screenshot', network: 'Network', user_activity: 'User activity',
-  webcam: 'Webcam',
+  webcam: 'Webcam', email_dlp: 'Outbound e-mail',
 };
 export const SOURCE_TABLE_LABEL = {
   file_events: 'File events', file_classifications: 'File classifications', pii_scan_events: 'PII scans', clipboard_events: 'Clipboard',
   screen_text_events: 'Screen text', print_events: 'Print', usb_device_events: 'USB', bluetooth_device_events: 'Bluetooth',
   browser_upload_events: 'Browser uploads', phishing_url_events: 'Phishing URLs', screenshot_events: 'Screenshots',
   network_events: 'Network', user_activity_events: 'User activity', webcam_events: 'Webcam',
+  email_dlp_events: 'Outbound e-mail',
 };
 
 export const STATUS_LABEL = { open: 'Open', investigating: 'Investigating', resolved: 'Resolved', false_positive: 'Dismissed (false positive)' };

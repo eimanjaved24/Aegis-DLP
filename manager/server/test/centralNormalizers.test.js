@@ -197,10 +197,23 @@ const CASES = [
     check: (e) => assert.deepEqual(e.metadata, { detection_class: 'phone', model_confidence: 0.61, model_name: 'webcam-detector-pretrained',
       model_version: 'pretrained-6ac2849833dc', recurrence_count: 3, webcam_device_id: 'camera-0', mode: 'log_only' }),
   },
+  {
+    table: 'email_dlp_events',
+    row: { event_id: ID(9), decision: 'blocked', decision_reason: 'untrusted_recipient', channel: 'gmail_web', sender_domain: null, recipient_count: 2,
+      recipient_domains: ['mail.test', 'corp.example'], untrusted_domains: ['mail.test'], detection_types: ['card_number'], finding_count: 1,
+      findings: [{ type: 'card_number', count: 1, sample: '4111********1111' }], attachment_count: 0, message_hash: 'd'.repeat(64), quarantine_id: null,
+      user_attribution: 'process_token', user_name: 'ACME\\Alice', user_sid: SID, windows_session_id: 2, incident_id: ID(7), occurred_at: T, received_at: T2 },
+    expect: { source_module: 'email_dlp', event_type: 'email.blocked', user_id: 'acme\\alice', user_sid: SID, user_attribution: 'confirmed', attribution_basis: 'process_token',
+      source_event_id: ID(9), source_risk_score: null, source_decision: 'block', risk_indicators: ['source_alert', 'blocked', 'pii:card_number'] },
+    check: (e) => {
+      assert.deepEqual(e.metadata, { channel: 'gmail_web', recipient_count: 2, untrusted_domain_count: 1, finding_count: 1, attachment_count: 0 });
+      for (const secret of ['4111', 'dddddd', 'corp.example']) assert.equal(JSON.stringify(e).includes(secret), false, secret);
+    },
+  },
 ];
 
 describe('every source table maps to a valid canonical event', () => {
-  test('all 14 source tables are covered by a case and by a mapper', () => {
+  test('all 15 source tables are covered by a case and by a mapper', () => {
     assert.deepEqual([...new Set(CASES.map((c) => c.table))].sort(), Object.keys(SOURCE_TABLES).sort());
     assert.deepEqual(Object.keys(MAPPERS).sort(), Object.keys(SOURCE_TABLES).sort());
   });
@@ -219,6 +232,18 @@ describe('every source table maps to a valid canonical event', () => {
       if (c.check) c.check(e);
     });
   }
+
+  test('outbound e-mail: each decision, mail with no user, several destinations, unknown decision', () => {
+    const base = { event_id: ID(9), channel: 'pickup_folder', recipient_count: 2, untrusted_domains: ['a.test', 'b.test'], detection_types: ['iban', 'phone'],
+      finding_count: 2, occurred_at: T, received_at: T2 };
+    for (const [decision, action] of [['quarantined', 'block'], ['alerted', 'alert'], ['released', 'allow']]) {
+      const e = norm('email_dlp_events', { ...base, decision });
+      assert.deepEqual([e.event_type, e.source_decision, e.user_attribution, e.user_id], [`email.${decision}`, action, 'device_level', null], decision);
+      assert.equal(e.risk_indicators.includes('blocked'), decision === 'quarantined');
+      assert.equal(JSON.stringify(e).includes('a.test'), false, 'several destinations are only counted');
+    }
+    assert.equal(norm('email_dlp_events', { ...base, decision: 'constructor' }).event_type, 'other.unknown');
+  });
 
   test('webcam: status events, no console user, no incident, and the blackout column', () => {
     const base = { event_id: ID(9), user_attribution: 'unresolved', occurred_at: T, received_at: T2 };

@@ -213,6 +213,20 @@ const DESCRIBE = {
     return { headline: 'A page that looks like phishing was opened.', user: user(row.user_name, row.user_sid, 'process'),
       checks: ['Ask the user whether they entered a password or other details.', 'If they did, reset that password and sign out their sessions.'] };
   },
+  email_dlp(c, row) {
+    const gmail = row.channel === 'gmail_web';
+    const to = Array.isArray(row.untrusted_domains) ? row.untrusted_domains : [];
+    const what = gmail ? 'A Gmail message' : 'An outgoing e-mail';
+    c.what(`${what} was addressed to ${to.length ? `${list(to.slice(0, 3).map((d) => quoted(d)))}${to.length > 3 ? ` and ${plural(to.length - 3, 'more domain')}` : ''}` : 'another organisation'}.`,
+      `${what} was addressed to ${plural(to.length || 1, 'domain')} outside the organisation.`);
+    if (Number(row.attachment_count) > 0) c.what(`It had ${plural(Number(row.attachment_count), 'attachment')}.`);
+    const types = (Array.isArray(row.detection_types) ? row.detection_types : []).map(words);
+    if (types.length) c.why(`The message contained sensitive data: ${list(types)} (${plural(Number(row.finding_count) || types.length, 'finding')}).`);
+    c.why('The policy does not list the recipient as trusted.');
+    c.unknown('The subject, the text and the full addresses are not stored, so they cannot be shown.');
+    return { headline: 'Sensitive data was found in an e-mail to an untrusted recipient.', user: user(row.user_name, row.user_sid, 'process'),
+      checks: ['Ask the user why this data was being sent.', 'If the recipient is a real partner, consider adding the domain to the trusted list.'] };
+  },
   phishing_email(c, row) {
     c.what(`An e-mail${has(row.email_sender_domain) ? ` from ${quoted(row.email_sender_domain)}` : ''}${has(row.email_subject) ? ` with the subject ${quoted(row.email_subject)}` : ''} was checked.`, 'An e-mail was checked.');
     if (Number(row.email_url_count) > 0) c.what(`It contains ${plural(Number(row.email_url_count), 'link')}.`);

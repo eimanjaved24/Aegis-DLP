@@ -67,6 +67,8 @@ describe('classifyEvent', () => {
     const p = (o) => run({ source_module: 'phishing_url', event_type: 'phishing.url_detected', ...o });
     assert.equal(p({ risk_indicators: ['phishing:blocklist'] }).severity, 'high');
     assert.equal(p({ risk_indicators: ['phishing:model'] }).severity, 'medium');
+    const unsure = p({ risk_indicators: ['phishing:ml_suspicious'], source_risk_band: 'low', source_risk_score: 20 });
+    assert.deepEqual([unsure.severity, unsure.policy_violation], ['low', 'none']);
     assert.equal(p({ source_module: 'phishing_email', event_type: 'phishing.email_detected' }).severity, 'medium');
   });
 
@@ -128,6 +130,17 @@ describe('classifyEvent', () => {
     assert.equal(run({ source_module: 'webcam', event_type: 'other.unknown' }).severity, 'informational');
   });
 
+  test('outbound e-mail: stopped or reported is medium, mail to trusted recipients is informational', () => {
+    const mail = (type, o) => run({ source_module: 'email_dlp', event_type: `email.${type}`, ...o });
+    const blocked = mail('blocked', { source_decision: 'block', risk_indicators: ['source_alert', 'blocked', 'pii:card_number'] });
+    assert.deepEqual([blocked.severity, blocked.security_category, blocked.threat_type, blocked.policy_violation],
+      ['medium', 'data_exfiltration', 'outbound_email', 'blocked']);
+    const alerted = mail('alerted', { source_decision: 'alert', risk_indicators: ['source_alert', 'pii:iban'] });
+    assert.deepEqual([alerted.severity, alerted.policy_violation], ['medium', 'alert']);
+    const released = mail('released', { source_decision: 'allow', risk_indicators: ['pii:iban'] });
+    assert.deepEqual([released.severity, released.security_category, released.policy_violation], ['informational', 'endpoint_activity', 'none']);
+  });
+
   test('an unknown event type is not given a severity', () => {
     const r = run({ source_module: 'usb', event_type: 'other.unknown' });
     assert.equal(r.security_category, 'unclassified');
@@ -137,7 +150,7 @@ describe('classifyEvent', () => {
 
   test('every result fits the database vocabulary and ends with a result step', () => {
     const cats = ['data_exfiltration', 'sensitive_data_exposure', 'phishing', 'network_threat', 'device_control', 'endpoint_activity', 'unclassified'];
-    for (const module of ['file_activity', 'file_classification', 'pii_discovery', 'clipboard', 'screen_text', 'print', 'usb', 'bluetooth', 'browser_upload', 'phishing_url', 'phishing_email', 'screenshot', 'network', 'user_activity', 'webcam', 'nonsense']) {
+    for (const module of ['file_activity', 'file_classification', 'pii_discovery', 'clipboard', 'screen_text', 'print', 'usb', 'bluetooth', 'browser_upload', 'phishing_url', 'phishing_email', 'screenshot', 'network', 'user_activity', 'webcam', 'email_dlp', 'nonsense']) {
       const r = run({ source_module: module, event_type: 'x.y', classification: 'restricted', source_risk_score: 90, risk_indicators: ['blocked', 'pii:x'] });
       assert.ok(cats.includes(r.security_category), module);
       assert.ok(SEVERITIES.includes(r.severity), module);

@@ -389,7 +389,7 @@ public static class PhishingFeatureExtractor
     private static readonly string[] DocumentExtensions = { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".jpg", ".png" };
 
     // Credential-harvesting vocabulary.
-    private static readonly string[] CredentialKeywords =
+    internal static readonly string[] CredentialKeywords =
     {
         "login", "log-in", "logon", "signin", "sign-in", "verify", "verification", "password", "passwd",
         "authenticate", "authentication", "auth", "account", "secure", "security", "unlock", "suspended",

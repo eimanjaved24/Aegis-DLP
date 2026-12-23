@@ -1,5 +1,5 @@
 // Real source rows for the central-engine tests: one or more rows in each of
-// the 14 source tables of the migrated PGlite schema, built the way the
+// the 15 source tables of the migrated PGlite schema, built the way the
 // manager builds them (lib toXRow builders where the table is constraint-heavy)
 // so the REAL check constraints apply. SYNTHETIC test data only.
 //
@@ -16,6 +16,7 @@ const { toUsbRow, serialHash } = require('../../src/lib/usbSecurity');
 const { toBluetoothRow, deviceKeyForAddress } = require('../../src/lib/bluetoothSecurity');
 const { toScreenshotRow } = require('../../src/lib/screenshotSecurity');
 const { toWebcamRow } = require('../../src/lib/webcamSecurity');
+const { toEmailDlpRow } = require('../../src/lib/emailDlp');
 const { toNetworkRow } = require('../../src/lib/networkMonitoring');
 const { toBrowserUploadRow } = require('../../src/lib/browserUploadSecurity');
 const { processAttributionColumns, usbAttributionColumns } = require('../../src/lib/userActivity');
@@ -108,6 +109,21 @@ function webcamEvent(o = {}) {
   };
 }
 
+// What the agent sends for a Gmail message it stopped before sending.
+function emailEvent(o = {}) {
+  return {
+    event_id: uuid(), occurred_at: at(220), decision: 'blocked', decision_reason: 'untrusted_recipient', sender_domain: null,
+    recipient_count: 1, recipient_domains: ['mail.test'], untrusted_domains: ['mail.test'],
+    findings: [{ type: 'card_number', count: 1, sample: '4111********1111' }], attachment_count: 0, message_hash: SHA,
+    quarantine_id: null, sender_notified: false, policy_id: null, channel: 'gmail_web',
+    user_attribution: 'process_token', user_name: USER, user_sid: SID, windows_session_id: 2, ...o,
+  };
+}
+const emailRow = (endpointId, o) => {
+  const r = toEmailDlpRow(endpointId, emailEvent(o));
+  return { ...r, findings: JSON.stringify(r.findings) };
+};
+
 function netEvent(o = {}) {
   return {
     event_id: uuid(), schema_version: 2, event_type: 'connection_observed', source_type: 'connection_table', observed_at: at(180),
@@ -195,6 +211,7 @@ async function seedScenario(db, endpointId) {
   add('bluetooth_device_events', await insertRow(db, 'bluetooth_device_events', toBluetoothRow(endpointId, btEvent())));
   add('screenshot_events', await insertRow(db, 'screenshot_events', toScreenshotRow(endpointId, ssEvent())));
   add('webcam_events', await insertRow(db, 'webcam_events', toWebcamRow(endpointId, webcamEvent())));
+  add('email_dlp_events', await insertRow(db, 'email_dlp_events', emailRow(endpointId)));
   add('user_activity_events', await insertRow(db, 'user_activity_events', {
     endpoint_id: endpointId, event_id: uuid(), schema_version: 1, event_type: 'session.logon', occurred_at: at(-600), session_key: uuid(),
     windows_session_id: 2, user_sid: SID, user_name: USER, user_resolution: 'session_token', account_scope: 'domain', session_kind: 'console',
@@ -213,4 +230,4 @@ async function seedScenario(db, endpointId) {
   return { ids, rows, SHA, SID, USER, SECRET_PATH };
 }
 
-module.exports = { seedScenario, insertRow, SENSITIVE_MARKERS, SHA, SID, USER, SECRET_PATH, at, T0, usbEvent, btEvent, ssEvent, webcamEvent, netEvent, browserEvent };
+module.exports = { seedScenario, insertRow, SENSITIVE_MARKERS, SHA, SID, USER, SECRET_PATH, at, T0, usbEvent, btEvent, ssEvent, webcamEvent, emailEvent, emailRow, netEvent, browserEvent };

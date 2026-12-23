@@ -23,6 +23,14 @@ namespace EndpointDlp.Agent.Services;
 //     the known brands' own domains.
 //   Lexical indicators alone never make a detection; they only shape the
 //   scores.
+// What makes a warning (IsSuspicious, never together with IsDetection):
+//   * No rule match and an ML probability from SuspiciousMlThreshold (0.5) up
+//     to the ML-only threshold, on the same kind of host, AND a concrete
+//     sign in the address (HasConcreteSign). The score alone is not enough:
+//     it is above 0.5 for about 9 in 10 ordinary home pages, because the
+//     model learned from benign URLs with paths. Its risk is capped in the
+//     low band. Only the browser detector records it; email analysis
+//     and clipboard / on-screen URLs use detections alone.
 // Then the policy's min_confidence can drop a detection (default 0 = keep
 // every detection, the previous behavior).
 //
@@ -141,7 +149,8 @@ public sealed record PhishingAnalysis(
     string? ModelVersion,
     string MlStatus,
     IReadOnlyList<PhishingEvidence> Evidence,
-    string Notes);
+    string Notes,
+    bool IsSuspicious = false);
 
 public sealed class PhishingAnalyzer
 {
@@ -170,6 +179,11 @@ public sealed class PhishingAnalyzer
     internal const double BrandKeywordRule = 0.70;
     internal const double MlMaxStrength = 0.90;
     internal const double LowMlDamping = 0.85;
+
+    // The classifier's normal decision point (92% precision, 86% recall on
+    // the test set; docs/performance/phishing-evaluation.md).
+    internal const double SuspiciousMlThreshold = 0.5;
+    internal const int SuspiciousMaxRisk = 24; // top of the low band
 
     public PhishingAnalysis Analyze(ParsedUrl url, PhishingAnalysisSettings settings, int priorDetections = 0)
     {
@@ -224,11 +238,14 @@ public sealed class PhishingAnalyzer
 
         var isRule = feedMatches.Count > 0 || typosquat.IsMatch;
         var officialHost = PhishingFeatureExtractor.IsOfficialBrandHost(url.IdnHost);
-        var mlOnly = !isRule && prediction is not null && !officialHost
-                     && prediction.Probability >= model!.MlOnlyThreshold;
+        var mlEligible = !isRule && prediction is not null && !officialHost;
+        var mlOnly = mlEligible && prediction!.Probability >= model!.MlOnlyThreshold;
+        var mlSuspicious = mlEligible && !mlOnly && prediction!.Probability >= SuspiciousMlThreshold
+                           && HasConcreteSign(evidence, url);
 
         var confidence = ComputeConfidence(evidence, prediction?.Probability, feedMatches.Count > 0);
         var risk = ComputeRisk(confidence, features, feedMatches.Count > 0, typosquat.IsMatch, priorDetections);
+        if (mlSuspicious) risk = Math.Min(risk, SuspiciousMaxRisk);
         var band = PhishingRiskBands.For(risk);
 
         PhishingUrlMatchType? matchType = null;
@@ -243,13 +260,15 @@ public sealed class PhishingAnalyzer
             matchType = PhishingUrlMatchType.Typosquat;
             brand = typosquat.MatchedBrand;
         }
-        else if (mlOnly)
+        else if (mlOnly || mlSuspicious)
         {
-            matchType = PhishingUrlMatchType.Ml;
+            matchType = mlOnly ? PhishingUrlMatchType.Ml : PhishingUrlMatchType.MlSuspicious;
             brand = features.BrandMentioned is not null && !features.IsOfficialBrandDomain ? features.BrandMentioned : null;
         }
 
-        var isDetection = matchType is not null && confidence >= settings.MinConfidence;
+        var reported = matchType is not null && confidence >= settings.MinConfidence;
+        var isSuspicious = reported && mlSuspicious;
+        var isDetection = reported && !mlSuspicious;
         var notes = BuildNotes(url, matchType, source, brand, typosquat, feedMatches, confidence, risk, band, prediction);
 
         return new PhishingAnalysis(
@@ -257,8 +276,20 @@ public sealed class PhishingAnalyzer
             prediction?.Probability, model?.ModelVersion, mlStatus,
             evidence.OrderByDescending(e => e.Weight).ThenBy(e => e.Code, StringComparer.Ordinal).Take(MaxEvidence)
                 .Select(e => e with { Detail = Cap(e.Detail) }).ToList(),
-            notes);
+            notes, isSuspicious);
     }
+
+    // Lexical signs that are rare on ordinary sites. Keywords in the path
+    // (/login) are normal, so only a credential word in the host counts.
+    private static readonly HashSet<string> ConcreteSigns = new(StringComparer.Ordinal)
+    {
+        "ip_host", "punycode_host", "userinfo_in_url", "suspicious_tld", "deep_subdomain", "encoded_characters",
+        "non_standard_port", "executable_download", "double_extension", "brand_impersonation", "shared_hosting",
+    };
+
+    private static bool HasConcreteSign(List<PhishingEvidence> evidence, ParsedUrl url) =>
+        evidence.Any(e => ConcreteSigns.Contains(e.Code))
+        || PhishingFeatureExtractor.CredentialKeywords.Any(k => url.Host.Contains(k, StringComparison.Ordinal));
 
     private static void AddLexicalEvidence(PhishingUrlFeatures f, ParsedUrl url, List<PhishingEvidence> evidence)
     {
@@ -361,6 +392,8 @@ public sealed class PhishingAnalyzer
             PhishingUrlMatchType.Typosquat => typosquat.Reason!,
             PhishingUrlMatchType.Ml => $"Phishing classifier score {prediction!.Probability:0.###} for '{url.Host}'" +
                                        (brand is not null ? $" (mentions '{brand}' off its own domain)" : "") + ".",
+            PhishingUrlMatchType.MlSuspicious => $"Suspicious, not confirmed: phishing classifier score {prediction!.Probability:0.###} for '{url.Host}'" +
+                                                 (brand is not null ? $" (mentions '{brand}' off its own domain)" : "") + ".",
             _ => $"No detection for '{url.Host}'.",
         };
         return $"{why} Confidence {confidence:0.00}, risk {risk} ({band}).";

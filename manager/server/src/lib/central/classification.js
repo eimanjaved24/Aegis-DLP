@@ -57,6 +57,11 @@ function categorise(e, sensitive) {
       return Object.hasOwn(WEBCAM_DETECTIONS, t)
         ? { category: 'sensitive_data_exposure', threat: WEBCAM_DETECTIONS[t] }
         : { category: 'endpoint_activity', threat: 'webcam_monitoring' };
+    case 'email_dlp':
+      // Released = every recipient is trusted, so nothing left the organisation's circle.
+      return t === 'email.released'
+        ? { category: 'endpoint_activity', threat: 'trusted_email' }
+        : { category: 'data_exfiltration', threat: 'outbound_email' };
     default: return { category: 'unclassified', threat: 'unknown_source' };
   }
 }
@@ -125,6 +130,7 @@ function classifyEvent(e, ctx = {}) {
   // 5. Source-specific signals that have no band of their own.
   if (e.source_module === 'phishing_url' || e.source_module === 'phishing_email') {
     if (has('phishing:blocklist')) raise('high', 'phishing_blocklist', 'the address is on a phishing blocklist');
+    else if (has('phishing:ml_suspicious')) raise('low', 'phishing_suspicious', 'the phishing classifier is unsure about this address');
     else raise('medium', 'phishing_detection', 'the phishing detector flagged this');
   }
   if (e.source_module === 'browser_upload') raise('low', 'browser_upload', 'a file was selected for upload in a browser');

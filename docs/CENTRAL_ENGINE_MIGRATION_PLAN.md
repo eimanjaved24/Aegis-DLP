@@ -73,6 +73,11 @@ Rollback SQL is in the 0081 header.
 2. Run `apply-phase8-wiring.ps1` (five one-line edits), restart the manager, refresh the console. No setting is needed; the tab shows for admin, auditor and super_admin.
 3. Rollback: remove the five lines (or revert the two files) and drop the functions listed in the 0082 header.
 
+## Outbound e-mail source (implemented)
+1. Apply `0090_canonical_email_dlp_source.sql` (needs 0058, 0074, 0075, 0076, 0079, 0083 and 0085), then restart the manager. No new setting.
+2. If the manager is restarted first, only the e-mail sync reports an error until 0090 is applied; the other sources continue.
+3. To go back: return to a manager without the source, then follow the rollback notes in the migration.
+
 ## Webcam source (implemented)
 1. Apply `0085_canonical_webcam_source.sql` (needs 0067, 0075, 0076 and 0079), then restart the manager. No new setting.
 2. If the manager is restarted first, only the webcam sync reports an error until 0085 is applied; the other sources continue.

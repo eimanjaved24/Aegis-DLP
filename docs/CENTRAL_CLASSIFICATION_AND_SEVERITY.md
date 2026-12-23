@@ -23,7 +23,7 @@ The highest applicable level wins. Each factor is written to `explanation`.
 1. Source risk band (`low` adds nothing; `medium`/`high`/`critical` carried over). Score only: 30 medium, 60 high, 80 critical.
 2. Policy outcome: control did not hold = high; blocked = medium; alert = medium; would-block = low.
 3. Data sensitivity, only for data movement (clipboard, print, browser upload, sensitive screenshot): restricted high, confidential or unrated medium, internal low. For exposure at rest (PII, classified file, screen text): restricted medium, unrated medium, confidential low.
-4. Source-specific: phishing blocklist high, other phishing medium; network rule medium; browser upload low; removable storage connected low; phone or camera seen by the webcam medium; webcam unavailable or failing low.
+4. Source-specific: phishing blocklist high, a suspicious address (`ml_suspicious`) low, other phishing medium; network rule medium; browser upload low; removable storage connected low; phone or camera seen by the webcam medium; webcam unavailable or failing low.
 5. Device criticality `high`/`critical` (administrator-entered, Phase 3): one step up, only from `low` to `high`.
 
 Source results are never lowered. Unknown event types get no severity (informational, low confidence).

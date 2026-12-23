@@ -47,7 +47,8 @@ const networkRule = (r) => (r.baseline === true || !(r.risk_score >= 25) ? null 
 const RULES = {
   pii: textFinding,
   clipboard: textFinding,
-  phishing: (r) => ({ severity: r.match_type === 'blocklist' ? 'high' : 'medium' }), // typosquat is weaker evidence
+  // Typosquat is weaker evidence than a blocklist. A suspicious address is a warning, not a detection: no score.
+  phishing: (r) => (r.match_type === 'ml_suspicious' ? null : { severity: r.match_type === 'blocklist' ? 'high' : 'medium' }),
   screenshot: screenshotRule,
   network: networkRule,
   print: printRule,

@@ -1,6 +1,6 @@
 # Outbound email DLP
 
-Policy type `email_dlp` (migrations 0074 and 0083). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
+Policy type `email_dlp` (migrations 0074, 0083 and 0090). The agent scans outgoing mail for sensitive data. If the data is addressed to a domain the organisation does not trust, the agent holds the message (or flags it) and tells the sender.
 
 Outgoing mail reaches the agent in two ways:
 
@@ -114,10 +114,18 @@ Limits:
 - Gmail's page markup is not a stable API. The extension finds the Send button, recipients and body with the selectors Gmail uses today, and a Gmail redesign may need an extension update.
 - The sender's own address is left out of the recipients (taken from the page title and the From field).
 
+## Central engine
+
+Since migration 0090 the central security engine reads these events as module `email_dlp`. A quarantined, blocked or alerted message is medium severity; a message to trusted recipients is informational.
+
+A Gmail event also carries the Windows account that runs the browser, so it can be linked to the same user's other violations. This needs `monitor_user_activity` to be on. Mail from the pickup folder has no user.
+
+Only the domain (when there is exactly one untrusted domain), the kinds of data and counts are passed on.
+
 ## Deploy order
 
-1. Apply migrations 0074 and 0083. Older agents keep working after 0083: they never send `blocked` or `channel`.
-2. Deploy the manager.
+1. Apply migrations 0074, 0083 and 0090. Older agents keep working: they never send `blocked`, `channel` or the user fields.
+2. Deploy the manager. An older manager refuses events that carry the user fields, so it must come before the agents.
 3. Deploy the agents.
 4. Create an `email_dlp` policy.
 5. Point the relay at the folders, and/or update the browser extension to 1.1.0 for Gmail.

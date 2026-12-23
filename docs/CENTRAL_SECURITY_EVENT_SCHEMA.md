@@ -118,6 +118,7 @@ application code regresses. Tests plant such values in every source and scan the
 | `network_events` | `network` / `network.<...>` | process_token | addresses/ports, destination host, process, `rule:<id>` indicators |
 | `user_activity_events` | `user_activity` / `session.*`, `activity.*`, `app.usage` | session_token / session_query | process name, durations, `session_key` |
 | `webcam_events` (migration 0085) | `webcam` / `webcam.<phone_detected,camera_device_detected,monitoring_started,monitoring_stopped,unavailable,detection_error>` | console_session | detected class, model confidence and version, recurrence count, status reason; `source_alert` when the policy raised an incident |
+| `email_dlp_events` (migration 0090) | `email_dlp` / `email.<quarantined,blocked,alerted,released>` | process_token for Gmail, else none | channel, one untrusted domain or a count, kinds of data, counts; no address, subject, sample or message hash |
 
 ## 7. Backward compatibility
 Additive only. No existing table, trigger, function or policy is altered (a test asserts the migration contains no

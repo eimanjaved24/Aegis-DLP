@@ -79,7 +79,7 @@ const MAX_BROWSER_UPLOAD_EVENTS_PER_BATCH = 1000;
 const VALID_PII_DETECTION_TYPES = new Set(PII_DETECTION_TYPES);
 const MAX_PII_SCAN_EVENTS_PER_BATCH = 1000;
 
-const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml', 'email_model']);
+const VALID_PHISHING_URL_MATCH_TYPES = new Set(['blocklist', 'typosquat', 'ml', 'email_model', 'ml_suspicious']);
 const VALID_PHISHING_SOURCES = new Set(['browser', 'email']);
 const EMAIL_HASH_RE = /^[0-9a-f]{64}$/;
 const VALID_PHISHING_RISK_BANDS = ['low', 'medium', 'high', 'critical'];
@@ -1434,12 +1434,15 @@ function validatePhishingUrlEventItem(item, index) {
     if (matchedBrand !== undefined && matchedBrand !== null) {
       return `events[${index}].matched_brand must not be set when match_type is "blocklist"`;
     }
-  } else if (matchType === 'ml' || matchType === 'email_model') {
+  } else if (matchType === 'ml' || matchType === 'email_model' || matchType === 'ml_suspicious') {
     if (blocklistSource !== undefined && blocklistSource !== null) {
       return `events[${index}].blocklist_source must not be set when match_type is "${matchType}"`;
     }
     if (matchedBrand !== undefined && matchedBrand !== null && typeof matchedBrand !== 'string') {
       return `events[${index}].matched_brand must be a string or null`;
+    }
+    if (matchType === 'ml_suspicious' && source !== 'browser') {
+      return `events[${index}].match_type "ml_suspicious" is only for browser events`;
     }
     if (typeof item.confidence !== 'number') {
       return `events[${index}].confidence is required when match_type is "${matchType}"`;

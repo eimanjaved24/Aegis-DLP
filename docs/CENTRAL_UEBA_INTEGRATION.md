@@ -10,7 +10,7 @@ risk (`risk/`) can count open incidents when an administrator turns on `incident
 ## Who does what
 | | Central engine | UEBA |
 |---|---|---|
-| Normalized events | canonical events, all 14 sources | its own events, 9 sources |
+| Normalized events | canonical events, all 15 sources | its own events, 9 sources |
 | Severity of one event | yes (Phase 4) | no |
 | Linking events across sources, incidents | yes (Phases 5 and 6) | no |
 | Behavioural baselines, deviations | no | yes |

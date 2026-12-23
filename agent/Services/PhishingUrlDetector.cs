@@ -32,7 +32,8 @@ namespace EndpointDlp.Agent.Services;
 // typosquat heuristic, lexical features and the local ML classifier,
 // combined into a confidence (0-1), a risk score (0-100) and structured
 // evidence. Any rule match is a detection, as before; the classifier adds
-// ML-only detections above its high-precision threshold. Nothing is a
+// ML-only detections above its high-precision threshold, and below it a
+// low-risk "suspicious" warning that raises no incident. Nothing is a
 // hardened guarantee; see the root README before treating a match as
 // confirmed-malicious.
 //
@@ -73,6 +74,10 @@ public class PhishingUrlDetector : BackgroundService
     // Host -> time until which it is not re-detected: now + ReDetectionCooldown
     // after a successful enqueue, now + FailedEnqueueRetryDelay after a failed one.
     private readonly Dictionary<string, DateTime> _suppressedUntil = new(StringComparer.OrdinalIgnoreCase);
+
+    // Same, for suspicious warnings. Kept apart so a warning never hides a
+    // later real detection on the same host and never counts as a repeat.
+    private readonly Dictionary<string, DateTime> _warningSuppressedUntil = new(StringComparer.OrdinalIgnoreCase);
 
     // Test seam for the cooldown/flush clock; always DateTime.UtcNow in production.
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
@@ -259,12 +264,18 @@ public class PhishingUrlDetector : BackgroundService
         _lastAnalyzedAt = UtcNow();
 
         var analysis = _analyzer.Analyze(url, _state.Settings, PriorDetections(url.RegistrableDomain));
-        if (!analysis.IsDetection)
+        if (analysis.IsSuspicious)
         {
-            return analysis;
+            RecordWarning(BuildItem(url, analysis, browserProcessName, browserProcessId));
         }
+        else if (analysis.IsDetection)
+        {
+            RecordDetection(BuildItem(url, analysis, browserProcessName, browserProcessId));
+        }
+        return analysis;
+    }
 
-        RecordDetection(new PhishingUrlEventItem(
+    private PhishingUrlEventItem BuildItem(ParsedUrl url, PhishingAnalysis analysis, string browserProcessName, int browserProcessId) => new(
             Url: url.RedactedForStorage,
             Host: url.Host,
             BrowserProcessName: browserProcessName,
@@ -282,9 +293,7 @@ public class PhishingUrlDetector : BackgroundService
             FeatureVersion: PhishingUrlFeatures.FeatureVersion,
             Evidence: analysis.Evidence.ToList(),
             PolicyId: _state.PolicyId,
-            EventId: Guid.NewGuid().ToString()));
-        return analysis;
-    }
+            EventId: Guid.NewGuid().ToString());
 
     private int PriorDetections(string registrableDomain)
     {
@@ -334,6 +343,34 @@ public class PhishingUrlDetector : BackgroundService
         _logger.LogWarning(
             "[PHISHING] Suspicious URL detected ({MatchType}): host='{Host}' browser={Browser} (pid {Pid}). {Notes}",
             item.MatchType, item.Host, item.BrowserProcessName, item.BrowserProcessId, item.Notes);
+    }
+
+    // A suspicious address: recorded once per host and cooldown, low risk.
+    private void RecordWarning(PhishingUrlEventItem item)
+    {
+        var now = UtcNow();
+        if (_warningSuppressedUntil.TryGetValue(item.Host, out var until) && now < until)
+        {
+            return;
+        }
+        if (_warningSuppressedUntil.Count > 10_000)
+        {
+            _warningSuppressedUntil.Clear(); // bounded memory; at worst a warning repeats
+        }
+        try
+        {
+            _queue.Enqueue(item);
+        }
+        catch (Exception ex) when (ex is SecureStorageException or IOException or UnauthorizedAccessException)
+        {
+            _warningSuppressedUntil[item.Host] = now + FailedEnqueueRetryDelay;
+            _logger.LogError(ex, "[PHISHING] Could not queue a warning for host='{Host}'.", item.Host);
+            return;
+        }
+        _warningSuppressedUntil[item.Host] = now + ReDetectionCooldown;
+        // Host only, as for a detection.
+        _logger.LogInformation("[PHISHING] Suspicious address, not confirmed: host='{Host}' browser={Browser} (pid {Pid}). {Notes}",
+            item.Host, item.BrowserProcessName, item.BrowserProcessId, item.Notes);
     }
 
     // Same peek-send-remove-only-on-success shape as every other queue in

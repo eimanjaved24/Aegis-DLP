@@ -18,6 +18,10 @@ public enum PhishingUrlMatchType
     // An email the CEAS-trained email classifier scored above its threshold,
     // with at least one concrete phishing indicator (migration 0036).
     EmailModel,
+    // No rule matched and the classifier is unsure: at least 0.5 but below the
+    // ML-only threshold. A warning, not a detection: recorded at low risk, no
+    // incident (migration 0089).
+    MlSuspicious,
 }
 
 public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUrlMatchType>
@@ -29,6 +33,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
             "typosquat" => PhishingUrlMatchType.Typosquat,
             "ml" => PhishingUrlMatchType.Ml,
             "email_model" => PhishingUrlMatchType.EmailModel,
+            "ml_suspicious" => PhishingUrlMatchType.MlSuspicious,
             var other => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{other}'."),
         };
 
@@ -39,6 +44,7 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
             PhishingUrlMatchType.Typosquat => "typosquat",
             PhishingUrlMatchType.Ml => "ml",
             PhishingUrlMatchType.EmailModel => "email_model",
+            PhishingUrlMatchType.MlSuspicious => "ml_suspicious",
             _ => throw new JsonException($"Unrecognized PhishingUrlMatchType value: '{value}'."),
         });
 }
@@ -47,8 +53,8 @@ public sealed class PhishingUrlMatchTypeJsonConverter : JsonConverter<PhishingUr
 // PhishingUrlEventQueue, %ProgramData%\EndpointDLP\phishing-url-events-
 // queue.jsonl) and sent to the manager. Unlike BrowserUploadEventItem,
 // every row here already passed a positive reputation/heuristic check
-// client-side (see PhishingUrlDetector) -- there is no "low confidence,
-// log anyway" tier; if it's queued at all, it was flagged. This is
+// client-side (see PhishingUrlDetector); the one lower tier is
+// ml_suspicious, a low-risk warning that raises no incident. This is
 // detection/logging only and is never used to block navigation -- see the
 // root README's phishing-detection section before treating a match here
 // as a confirmed-malicious verdict rather than a heuristic/blocklist hit.
