@@ -47,3 +47,8 @@ Recall: model at 0.5 94.7%, model at 0.975 69.7%, analyzer (feeds off) 69.3% (30
 - The agent raises an alert on ML evidence alone only at 0.975, chosen in training for a false-positive rate of at most 0.5%. There it trades recall for precision.
 - In deployment the PhishTank and URLhaus blocklists run alongside the model and catch every listed URL. They are switched off here, because on PhishTank URLs they would be measuring themselves.
 
+## Status against the target, and planned work (FYP 3)
+
+- Recorded as measured. The classifier reaches the precision and recall targets at the 0.5 threshold. The deployed alert threshold (0.975) keeps false alerts very low but stays below 85% recall.
+- No single threshold meets both the recall target and the system false-positive target (section 6.3 #5), so the alert threshold is left unchanged for FYP 1.
+- Planned for FYP 3: a two-tier verdict ("suspicious" warning from 0.5 without an incident, alert at the high threshold), and retraining with more page and hosting features so recall rises at a low false-positive rate.

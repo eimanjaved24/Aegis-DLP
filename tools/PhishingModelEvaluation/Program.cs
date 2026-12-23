@@ -71,6 +71,12 @@ r.AppendLine("- The classifier meets the target at the standard 0.5 decision thr
 r.AppendLine($"- The agent raises an alert on ML evidence alone only at {model.MlOnlyThreshold}, chosen in training for a false-positive rate of at most 0.5%. There it trades recall for precision.");
 r.AppendLine("- In deployment the PhishTank and URLhaus blocklists run alongside the model and catch every listed URL. They are switched off here, because on PhishTank URLs they would be measuring themselves.");
 r.AppendLine();
+r.AppendLine("## Status against the target, and planned work (FYP 3)");
+r.AppendLine();
+r.AppendLine("- Recorded as measured. The classifier reaches the precision and recall targets at the 0.5 threshold. The deployed alert threshold (0.975) keeps false alerts very low but stays below 85% recall.");
+r.AppendLine("- No single threshold meets both the recall target and the system false-positive target (section 6.3 #5), so the alert threshold is left unchanged for FYP 1.");
+r.AppendLine("- Planned for FYP 3: a two-tier verdict (\"suspicious\" warning from 0.5 without an incident, alert at the high threshold), and retraining with more page and hosting features so recall rises at a low false-positive rate.");
+r.AppendLine();
 
 Console.WriteLine(r);
 if (outPath is not null)
