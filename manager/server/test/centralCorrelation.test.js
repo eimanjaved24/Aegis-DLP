@@ -352,6 +352,33 @@ describe('correlatePending (migrated database)', () => {
     assert.equal(created, 3);
   });
 
+  test('a busy day of older events does not hide the newest ones, or a sensitive scan hours before', async () => {
+    for (let i = 0; i < 30; i += 1) await put('network_events', 'network.connection_observed', -5 * 3600 + i, { host: 'cdn.example.com', pid: 7, proc: 'x.exe' }); // eslint-disable-line no-await-in-loop
+    for (let i = 0; i < 9; i += 1) await put('network_events', 'network.connection_observed', -1800, { host: 'cdn.example.com', pid: 7, proc: 'x.exe' }); // eslint-disable-line no-await-in-loop
+    await correlatePending({ client, logger: quiet });
+    await db.exec("update public.canonical_event_classifications set classified_at = classified_at - interval '1 hour'");
+    await scenario();
+    await correlatePending({ client, logger: quiet, poolPage: 4, poolCap: 1000, poolMaxPages: 20 });
+    assert.deepEqual((await groups()).map((x) => x.rule_id), ['browser_upload_network_destination', 'sensitive_file_to_browser_upload', 'sensitive_file_to_usb']);
+    // With room for the recent events only, the newest still win over the oldest.
+    await db.exec("delete from public.canonical_correlation_groups; update public.canonical_correlation_state set cursor_ts = now() - interval '30 minutes'");
+    await correlatePending({ client, logger: quiet, poolPage: 10, poolCap: 5, poolMaxPages: 5 });
+    assert.equal((await groups()).length, 3);
+  });
+
+  test('a slow read of older events does not stop the recent ones; a slow recent read is retried next run', async () => {
+    await scenario();
+    let pools = 0;
+    const failing = (which) => ({ rpc: async (fn, args) => {
+      if (fn === 'canonical_correlation_pool') { pools += 1; if (which(pools)) return { data: null, error: { message: 'statement timeout' } }; }
+      return client.rpc(fn, args);
+    } });
+    assert.match((await correlatePending({ client: failing(() => true), logger: quiet })).error, /statement timeout/);
+    pools = 0;
+    const r = await correlatePending({ client: failing((n) => n > 1), logger: quiet });
+    assert.deepEqual([r.error, r.created], [undefined, 3]);
+  });
+
   test('a late event joins the existing group, is marked late and bumps the revision', async () => {
     await scenario();
     await correlatePending({ client, logger: quiet });

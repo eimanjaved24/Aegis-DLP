@@ -1,6 +1,6 @@
 # Phase 3 (FYP 3): future work
 
-Status as of 23 December 2026, on `main`. This lists what is still open after the current phase:
+Status as of 24 December 2026, on `main`. This lists what is still open after the current phase:
 checks that remain, improvements to what exists, and features not built yet. Finished work is in the
 module documents and in `RISK_ENGINE_COMPLETION_REPORT.md`.
 
@@ -13,8 +13,7 @@ These work in automated tests. They have not been shown working in real use.
 
 | Item | What is left | Priority |
 |---|---|---|
-| Phishing warnings and email in the central engine | Built and tested automatically. Apply migrations 0089 and 0090, then check a suspicious page and a blocked Gmail message in the timeline | High |
-| Correlated incidents | The central engine processes live events, but has not yet linked any related ones. Produce a real case, for example a sensitive file copied to USB, and check the group and its incident | High |
+| Correlated incidents | Working live: a blocked Gmail message and two blocked prints by one user became one incident (24 December). Still to check: a sensitive file copied to USB | Medium |
 | Correlated incidents in the risk score | Off by default. Turn on after the check above, and compare scores before and after | High |
 | Automatic lock and paste block at a risk of 90 | Never triggered live. Test on a virtual machine, then decide whether to turn it on | High |
 | Remote quarantine, process kill and user notification | Test through the installed agent on a virtual machine | High |
@@ -58,6 +57,7 @@ These work in automated tests. They have not been shown working in real use.
 |---|---|---|
 | Name the user for mail from the pickup folder | Gmail events carry the Windows user. Mail from the folder is known only to the device, so rules that need a user skip it | Low |
 | Link correlated incidents to their source incidents | They appear side by side today | Medium |
+| Lighter loading for busy devices | Each run reads the last 24 hours of a device again. On a busy laptop this took several seconds and can slow the console | Medium |
 | Link activity across two devices | Rules compare events of one device only | Low |
 
 ## 3. New features

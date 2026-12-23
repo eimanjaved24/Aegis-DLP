@@ -56,6 +56,13 @@ public class PrintSecurityTests
     [InlineData("Invoice 4532015112830367.pdf", "Invoice 4532015112830367.pdf")] // not Luhn-valid
     [InlineData("12345678901234567890123", "12345678901234567890123")]
     [InlineData("Report 2026-12-23 v2", "Report 2026-12-23 v2")]
+    [InlineData("*Hello, please use card 4532 0151 12 - Notepad", "*Hello, please use card **** - Notepad")]
+    [InlineData("*Hi, my card number is 4532 0151 128 - Notepad", "*Hi, my card number is **** - Notepad")]
+    [InlineData("Card 453201511283", "Card ****")]
+    [InlineData("Card 4532-0151-1283-03… - Notepad", "Card ****… - Notepad")]
+    [InlineData("Report 2026-12-23 1030", "Report 2026-12-23 1030")]
+    [InlineData("Order 1234567890 - Notepad", "Order 1234567890 - Notepad")]
+    [InlineData("Scan 453201511283.pdf", "Scan 453201511283.pdf")]
     [InlineData(null, null)]
     public void Titles_KeepOnlyTheLastFourDigitsOfACard(string? title, string? expected) => Assert.Equal(expected, PrintTitleMasker.Mask(title));
 
