@@ -20,7 +20,7 @@ See `CENTRAL_ENGINE_GAP_ANALYSIS.md` for the honest status and `CENTRAL_ENGINE_M
 
 | Stage | Phase | Status |
 |---|---|---|
-| 1 Normalise (13 sources -> one model) | 1 | **Done**: `lib/central/normalizers.js` |
+| 1 Normalise (14 sources -> one model) | 1 | **Done**: `lib/central/normalizers.js` |
 | 2 Validate | 1 | **Done**: `lib/central/validation.js` (mirrors the table's CHECKs) |
 | 3 Dedupe + persist, rejection ledger | 1 | **Done**: `canonicalEventService.js`, `canonical_ingest_batch`, `canonical_record_rejections` |
 | Feed from every source | 2 | Not started |

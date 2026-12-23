@@ -1,7 +1,7 @@
 // Central Security Event Processing Engine, Phase 1: shared vocabulary.
 //
-// Every list here mirrors a CHECK constraint in migration 0075
-// (canonical_security_events); test/centralSchema.test.js fails if the two
+// Every list here mirrors a CHECK constraint on canonical_security_events
+// (migration 0075; the webcam source was added by 0085); test/centralSchema.test.js fails if the two
 // drift apart, so validation, the normalizers and the database cannot
 // disagree about what is acceptable.
 
@@ -24,12 +24,13 @@ const SOURCE_TABLES = Object.freeze({
   screenshot_events: 'screenshot',
   network_events: 'network',
   user_activity_events: 'user_activity',
+  webcam_events: 'webcam',
 });
 
 const SOURCE_MODULES = Object.freeze([
   'file_activity', 'file_classification', 'pii_discovery', 'clipboard', 'screen_text',
   'print', 'usb', 'bluetooth', 'browser_upload', 'phishing_url', 'phishing_email',
-  'screenshot', 'network', 'user_activity',
+  'screenshot', 'network', 'user_activity', 'webcam',
 ]);
 
 // Which modules a source table may produce (mirrors canonical_events_table_module).
@@ -47,6 +48,7 @@ const MODULES_FOR_TABLE = Object.freeze({
   screenshot_events: ['screenshot'],
   network_events: ['network'],
   user_activity_events: ['user_activity'],
+  webcam_events: ['webcam'],
 });
 
 const ATTRIBUTIONS = Object.freeze(['confirmed', 'inferred', 'device_level', 'unresolved']);

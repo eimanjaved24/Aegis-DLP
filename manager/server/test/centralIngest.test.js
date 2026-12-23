@@ -49,7 +49,7 @@ before(async () => {
 });
 after(async () => { await db.close(); });
 
-describe('all 13 source tables reach the canonical store', () => {
+describe('all 14 source tables reach the canonical store', () => {
   let results;
   let before_;
 

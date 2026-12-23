@@ -457,6 +457,45 @@ function mapUserActivity(row) {
   };
 }
 
+// Webcam events (migration 0067) -> 'webcam.<...>'. The console user is who
+// was signed in at the time, not necessarily who held the phone.
+const WEBCAM_EVENT_TYPES = Object.freeze({
+  phone_detected: 'phone_detected',
+  camera_device_detected: 'camera_device_detected',
+  webcam_monitoring_started: 'monitoring_started',
+  webcam_monitoring_stopped: 'monitoring_stopped',
+  webcam_unavailable: 'unavailable',
+  webcam_detection_error: 'detection_error',
+});
+
+function mapWebcam(row) {
+  const type = token(row.event_type, 40);
+  const known = type && Object.hasOwn(WEBCAM_EVENT_TYPES, type);
+  return {
+    eventType: known ? `webcam.${WEBCAM_EVENT_TYPES[type]}` : 'other.unknown',
+    unknownType: known ? null : type || '(missing)',
+    sourceEventId: uuidOrNull(row.event_id),
+    occurred: row.occurred_at, ingested: row.received_at,
+    identity: row.user_attribution === 'console_session'
+      ? identityFromName('console_session', row.user_name, row.user_sid, row.windows_session_id)
+      : { basis: 'not_reported' },
+    indicators: [
+      // The database links an incident only when the policy raises them.
+      row.incident_id ? 'source_alert' : null,
+      // Set only where the screen blackout is installed; absent otherwise.
+      row.screen_blackout === true ? 'blocked' : null,
+      indicator('detected', row.detection_class),
+    ],
+    metadata: {
+      detection_class: token(row.detection_class, 16), model_confidence: num(row.confidence),
+      model_name: str(row.model_name, 64), model_version: str(row.model_version, 64),
+      recurrence_count: int(row.recurrence_count, 1, 1000000), webcam_device_id: str(row.webcam_device_id, 16),
+      status_reason: token(row.status_reason, 40), mode: token(row.mode, 16),
+      screen_blackout: typeof row.screen_blackout === 'boolean' ? row.screen_blackout : null,
+    },
+  };
+}
+
 const MAPPERS = Object.freeze({
   file_events: mapFileEvent,
   file_classifications: mapFileClassification,
@@ -471,6 +510,7 @@ const MAPPERS = Object.freeze({
   screenshot_events: mapScreenshot,
   network_events: mapNetwork,
   user_activity_events: mapUserActivity,
+  webcam_events: mapWebcam,
 });
 
 // -- assembler ---------------------------------------------------------------

@@ -111,6 +111,23 @@ describe('classifyEvent', () => {
     assert.ok(unsure.explanation.some((s) => s.factor === 'user_not_confirmed'));
   });
 
+  test('webcam: a phone or camera is medium, a monitoring gap is low, normal status is informational', () => {
+    const cam = (type, o = {}) => run({ source_module: 'webcam', event_type: `webcam.${type}`, ...o });
+    for (const [type, threat] of [['phone_detected', 'phone_at_screen'], ['camera_device_detected', 'camera_at_screen']]) {
+      const r = cam(type, { risk_indicators: ['detected:phone'] });
+      assert.deepEqual([r.severity, r.security_category, r.threat_type, r.policy_violation], ['medium', 'sensitive_data_exposure', threat, 'none']);
+      assert.equal(r.data_sensitivity, 'none_reported', 'a detection says nothing about the data on the screen');
+    }
+    const alerted = cam('phone_detected', { risk_indicators: ['source_alert', 'detected:phone'] });
+    assert.deepEqual([alerted.severity, alerted.policy_violation], ['medium', 'alert']);
+    for (const type of ['unavailable', 'detection_error']) assert.equal(cam(type).severity, 'low', type);
+    for (const type of ['monitoring_started', 'monitoring_stopped']) {
+      const r = cam(type);
+      assert.deepEqual([r.severity, r.security_category], ['informational', 'endpoint_activity'], type);
+    }
+    assert.equal(run({ source_module: 'webcam', event_type: 'other.unknown' }).severity, 'informational');
+  });
+
   test('an unknown event type is not given a severity', () => {
     const r = run({ source_module: 'usb', event_type: 'other.unknown' });
     assert.equal(r.security_category, 'unclassified');
@@ -120,7 +137,7 @@ describe('classifyEvent', () => {
 
   test('every result fits the database vocabulary and ends with a result step', () => {
     const cats = ['data_exfiltration', 'sensitive_data_exposure', 'phishing', 'network_threat', 'device_control', 'endpoint_activity', 'unclassified'];
-    for (const module of ['file_activity', 'file_classification', 'pii_discovery', 'clipboard', 'screen_text', 'print', 'usb', 'bluetooth', 'browser_upload', 'phishing_url', 'phishing_email', 'screenshot', 'network', 'user_activity', 'nonsense']) {
+    for (const module of ['file_activity', 'file_classification', 'pii_discovery', 'clipboard', 'screen_text', 'print', 'usb', 'bluetooth', 'browser_upload', 'phishing_url', 'phishing_email', 'screenshot', 'network', 'user_activity', 'webcam', 'nonsense']) {
       const r = run({ source_module: module, event_type: 'x.y', classification: 'restricted', source_risk_score: 90, risk_indicators: ['blocked', 'pii:x'] });
       assert.ok(cats.includes(r.security_category), module);
       assert.ok(SEVERITIES.includes(r.severity), module);

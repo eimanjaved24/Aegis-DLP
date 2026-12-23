@@ -187,10 +187,20 @@ const CASES = [
     expect: { source_module: 'user_activity', event_type: 'app.usage', user_attribution: 'confirmed', attribution_basis: 'session_token', attribution_confidence: 'high', process_name: 'excel.exe', process_id: 100 },
     check: (e) => { assert.equal(JSON.stringify(e).includes('AppData'), false); assert.equal(e.metadata.foreground_seconds, 120); },
   },
+  {
+    table: 'webcam_events',
+    row: { event_id: ID(9), event_type: 'phone_detected', windows_session_id: 2, user_name: 'ACME\\Alice', user_sid: SID, user_attribution: 'console_session', webcam_device_id: 'camera-0',
+      detection_class: 'phone', confidence: '0.6100', model_name: 'webcam-detector-pretrained', model_version: 'pretrained-6ac2849833dc', recurrence_count: 3, mode: 'log_only',
+      incident_id: ID(7), occurred_at: T, received_at: T2 },
+    expect: { source_module: 'webcam', event_type: 'webcam.phone_detected', user_id: 'acme\\alice', user_sid: SID, windows_session_id: 2, user_attribution: 'inferred',
+      attribution_basis: 'console_session', source_event_id: ID(9), source_risk_score: null, source_decision: null, risk_indicators: ['source_alert', 'detected:phone'] },
+    check: (e) => assert.deepEqual(e.metadata, { detection_class: 'phone', model_confidence: 0.61, model_name: 'webcam-detector-pretrained',
+      model_version: 'pretrained-6ac2849833dc', recurrence_count: 3, webcam_device_id: 'camera-0', mode: 'log_only' }),
+  },
 ];
 
 describe('every source table maps to a valid canonical event', () => {
-  test('all 13 source tables are covered by a case and by a mapper', () => {
+  test('all 14 source tables are covered by a case and by a mapper', () => {
     assert.deepEqual([...new Set(CASES.map((c) => c.table))].sort(), Object.keys(SOURCE_TABLES).sort());
     assert.deepEqual(Object.keys(MAPPERS).sort(), Object.keys(SOURCE_TABLES).sort());
   });
@@ -209,6 +219,28 @@ describe('every source table maps to a valid canonical event', () => {
       if (c.check) c.check(e);
     });
   }
+
+  test('webcam: status events, no console user, no incident, and the blackout column', () => {
+    const base = { event_id: ID(9), user_attribution: 'unresolved', occurred_at: T, received_at: T2 };
+    for (const [type, expected] of [
+      ['camera_device_detected', 'webcam.camera_device_detected'], ['webcam_monitoring_started', 'webcam.monitoring_started'],
+      ['webcam_monitoring_stopped', 'webcam.monitoring_stopped'], ['webcam_unavailable', 'webcam.unavailable'],
+      ['webcam_detection_error', 'webcam.detection_error'],
+    ]) {
+      const e = norm('webcam_events', { ...base, event_type: type });
+      assert.equal(e.event_type, expected);
+      assert.deepEqual([e.user_id, e.user_attribution, e.attribution_basis], [null, 'unresolved', 'not_reported']);
+      assert.deepEqual(e.risk_indicators, []);
+    }
+    const stopped = norm('webcam_events', { ...base, event_type: 'webcam_monitoring_stopped', status_reason: 'session_locked' });
+    assert.equal(stopped.metadata.status_reason, 'session_locked');
+    const dark = norm('webcam_events', { ...base, event_type: 'phone_detected', detection_class: 'phone', screen_blackout: true, mode: 'blackout' });
+    assert.deepEqual(dark.risk_indicators, ['blocked', 'detected:phone']);
+    assert.equal(dark.metadata.screen_blackout, true);
+    const odd = norm('webcam_events', { ...base, event_type: 'constructor' });
+    assert.equal(odd.event_type, 'other.unknown');
+    assert.ok(odd.quality_flags.includes('unknown_event_type'));
+  });
 
   test('the same row always gives the same event', () => {
     for (const c of CASES) {

@@ -73,7 +73,7 @@ The model keeps the strength of an identity visible so a later phase cannot trea
 | `confirmed` | `session_token` | high | `user_activity_events` with `user_resolution = session_token` |
 | `confirmed` | `process_token` | high | browser upload / browser phishing (`user_attribution = process_token`); network `process_user_status = resolved` |
 | `confirmed` | `session_query` | medium | `user_activity_events` with `user_resolution = session_query` (a name, no SID) |
-| `inferred` | `console_session` | medium | USB: the user of the active, unlocked console at plug-in |
+| `inferred` | `console_session` | medium | USB: the user of the active, unlocked console at plug-in; webcam: the console user when the phone or camera was seen |
 | `inferred` | `event_user_name` | medium | clipboard, screen text, print, screenshot: the name the agent reported |
 | `inferred` | `console_user_at_event_time` | low | `file_events.user_name` ("attribution, not proof of who acted", migration 0023) |
 | `device_level` | `none` | none | the source has no user concept: PII scan, file classification, Bluetooth, e-mail phishing, rows from before migration 0058 |
@@ -117,6 +117,7 @@ application code regresses. Tests plant such values in every source and scan the
 | `screenshot_events` | `screenshot` / `screenshot.<...>` | event_user_name | process, signals, `screenshot_correlation_id` |
 | `network_events` | `network` / `network.<...>` | process_token | addresses/ports, destination host, process, `rule:<id>` indicators |
 | `user_activity_events` | `user_activity` / `session.*`, `activity.*`, `app.usage` | session_token / session_query | process name, durations, `session_key` |
+| `webcam_events` (migration 0085) | `webcam` / `webcam.<phone_detected,camera_device_detected,monitoring_started,monitoring_stopped,unavailable,detection_error>` | console_session | detected class, model confidence and version, recurrence count, status reason; `source_alert` when the policy raised an incident |
 
 ## 7. Backward compatibility
 Additive only. No existing table, trigger, function or policy is altered (a test asserts the migration contains no

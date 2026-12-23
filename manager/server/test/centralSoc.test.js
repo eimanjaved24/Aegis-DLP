@@ -218,7 +218,7 @@ describe('the API', () => {
     assert.equal(last.body.next_cursor, null);
     assert.equal((await get(`/api/central/timeline?${win}&source_module=usb`)).body.data.length, 1);
     assert.equal((await get(`/api/central/timeline?${win}&attribution=unresolved`)).body.data.length, 3);
-    for (const m of ['phishing_url', 'phishing_email', 'user_activity']) assert.equal((await get(`/api/central/timeline?${win}&source_module=${m}`)).status, 200, m);
+    for (const m of ['phishing_url', 'phishing_email', 'user_activity', 'webcam']) assert.equal((await get(`/api/central/timeline?${win}&source_module=${m}`)).status, 200, m);
   });
 
   test('the user filter ignores case, as stored ids are canonical', async () => {

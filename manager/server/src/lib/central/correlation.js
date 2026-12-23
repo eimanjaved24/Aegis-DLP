@@ -13,7 +13,7 @@
 const { RULES, buildIndex, buildGroup } = require('./correlationRules');
 
 const NUM_KEYS = { windowSeconds: [30, 604800], lookbackSeconds: [30, 604800], scanLagSeconds: [0, 86400] };
-const INT_KEYS = { minEvents: [1, 1000], minModules: [1, 14], perModuleCap: [1, 1000] };
+const INT_KEYS = { minEvents: [1, 1000], minModules: [1, 15], perModuleCap: [1, 1000] };
 
 // Defaults plus CENTRAL_CORRELATION_CONFIG, for example
 // {"sensitive_file_to_usb":{"windowSeconds":900},"critical_device_activity":{"enabled":false}}.

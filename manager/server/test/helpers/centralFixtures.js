@@ -1,5 +1,5 @@
 // Real source rows for the central-engine tests: one or more rows in each of
-// the 13 source tables of the migrated PGlite schema, built the way the
+// the 14 source tables of the migrated PGlite schema, built the way the
 // manager builds them (lib toXRow builders where the table is constraint-heavy)
 // so the REAL check constraints apply. SYNTHETIC test data only.
 //
@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const { toUsbRow, serialHash } = require('../../src/lib/usbSecurity');
 const { toBluetoothRow, deviceKeyForAddress } = require('../../src/lib/bluetoothSecurity');
 const { toScreenshotRow } = require('../../src/lib/screenshotSecurity');
+const { toWebcamRow } = require('../../src/lib/webcamSecurity');
 const { toNetworkRow } = require('../../src/lib/networkMonitoring');
 const { toBrowserUploadRow } = require('../../src/lib/browserUploadSecurity');
 const { processAttributionColumns, usbAttributionColumns } = require('../../src/lib/userActivity');
@@ -95,6 +96,15 @@ function ssEvent(o = {}) {
     sensitive_status: 'not_requested', sensitive_categories: null, sensitive_confidence: null, sensitive_source: null,
     policy_id: uuid(), policy_type: 'monitor_screenshots', policy_hash: 'a'.repeat(64), decision: 'alert', decision_reason: 'screenshot_activity',
     enforcement_mode: 'alert', enforcement_action: 'none', enforcement_status: 'not_requested', failure_reason: null, alert: true, ...o,
+  };
+}
+
+function webcamEvent(o = {}) {
+  return {
+    event_id: uuid(), schema_version: 1, event_type: 'phone_detected', occurred_at: at(210), windows_session_id: 2, user_name: USER, user_sid: SID,
+    user_attribution: 'console_session', webcam_device_id: 'camera-0', detection_class: 'phone', confidence: 0.61,
+    model_name: 'webcam-detector-pretrained', model_version: 'pretrained-6ac2849833dc', supported_classes: null, detection_source: 'webcam_model',
+    status_reason: null, recurrence_count: 1, first_seen_at: at(210), last_seen_at: at(210), mode: 'log_only', ...o,
   };
 }
 
@@ -184,6 +194,7 @@ async function seedScenario(db, endpointId) {
   // Other device-level / session sources
   add('bluetooth_device_events', await insertRow(db, 'bluetooth_device_events', toBluetoothRow(endpointId, btEvent())));
   add('screenshot_events', await insertRow(db, 'screenshot_events', toScreenshotRow(endpointId, ssEvent())));
+  add('webcam_events', await insertRow(db, 'webcam_events', toWebcamRow(endpointId, webcamEvent())));
   add('user_activity_events', await insertRow(db, 'user_activity_events', {
     endpoint_id: endpointId, event_id: uuid(), schema_version: 1, event_type: 'session.logon', occurred_at: at(-600), session_key: uuid(),
     windows_session_id: 2, user_sid: SID, user_name: USER, user_resolution: 'session_token', account_scope: 'domain', session_kind: 'console',
@@ -202,4 +213,4 @@ async function seedScenario(db, endpointId) {
   return { ids, rows, SHA, SID, USER, SECRET_PATH };
 }
 
-module.exports = { seedScenario, insertRow, SENSITIVE_MARKERS, SHA, SID, USER, SECRET_PATH, at, T0, usbEvent, btEvent, ssEvent, netEvent, browserEvent };
+module.exports = { seedScenario, insertRow, SENSITIVE_MARKERS, SHA, SID, USER, SECRET_PATH, at, T0, usbEvent, btEvent, ssEvent, webcamEvent, netEvent, browserEvent };

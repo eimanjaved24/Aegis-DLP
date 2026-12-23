@@ -28,6 +28,10 @@ function bandFromScore(score) {
 
 // module / event type -> { category, threat }. Data-movement events are the
 // ones where data sensitivity decides severity.
+const WEBCAM_DETECTIONS = Object.freeze({
+  'webcam.phone_detected': 'phone_at_screen', 'webcam.camera_device_detected': 'camera_at_screen',
+});
+
 function categorise(e, sensitive) {
   const m = e.source_module;
   const t = String(e.event_type || '');
@@ -49,6 +53,10 @@ function categorise(e, sensitive) {
     case 'network': return { category: 'network_threat', threat: 'network_connection' };
     case 'user_activity':
       return { category: 'endpoint_activity', threat: t.startsWith('session.') ? 'session_activity' : 'application_usage' };
+    case 'webcam':
+      return Object.hasOwn(WEBCAM_DETECTIONS, t)
+        ? { category: 'sensitive_data_exposure', threat: WEBCAM_DETECTIONS[t] }
+        : { category: 'endpoint_activity', threat: 'webcam_monitoring' };
     default: return { category: 'unclassified', threat: 'unknown_source' };
   }
 }
@@ -125,6 +133,13 @@ function classifyEvent(e, ctx = {}) {
   }
   if (e.source_module === 'usb' && has('class:mass_storage') && String(e.event_type).endsWith('connected')) {
     raise('low', 'removable_storage', 'a removable storage device was connected');
+  }
+  if (e.source_module === 'webcam') {
+    // An opportunity to photograph the screen, not proof that data left.
+    if (exposure) raise('medium', 'webcam_detection', 'a phone or camera was seen in front of the screen');
+    else if (e.event_type === 'webcam.unavailable' || e.event_type === 'webcam.detection_error') {
+      raise('low', 'webcam_not_monitoring', 'webcam monitoring was not working at this time');
+    }
   }
   if (category === 'unclassified') note('unknown_type', 'the event type is not known to the engine, so no severity is assumed');
 

@@ -72,3 +72,8 @@ Rollback SQL is in the 0081 header.
 1. Apply `0082_canonical_soc_views.sql` (test project first). It adds read-only functions and replaces `canonical_incident_context` (0081) so each user appears once.
 2. Run `apply-phase8-wiring.ps1` (five one-line edits), restart the manager, refresh the console. No setting is needed; the tab shows for admin, auditor and super_admin.
 3. Rollback: remove the five lines (or revert the two files) and drop the functions listed in the 0082 header.
+
+## Webcam source (implemented)
+1. Apply `0085_canonical_webcam_source.sql` (needs 0067, 0075, 0076 and 0079), then restart the manager. No new setting.
+2. If the manager is restarted first, only the webcam sync reports an error until 0085 is applied; the other sources continue.
+3. If 0075, 0076 or 0079 is run again later, run 0085 again after it. Rollback SQL is in the 0085 header.
