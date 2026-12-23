@@ -219,6 +219,10 @@ function Invoke-PrintChannel {
     Write-Host "Print: $Count sensitive and $Count harmless jobs to a temporary printer ($printer)"
     Add-PrinterPort -Name $port
     Add-Printer -Name $printer -DriverName "Microsoft Print To PDF" -PortName $port
+    # The agent picks up a new printer on its next refresh; a job sent before
+    # that is not seen.
+    Write-Host "  waiting 30 s for the agent to start watching the new printer..."
+    Start-Sleep -Seconds 30
     try {
         for ($i = 0; $i -lt 2 * $Count; $i++) {
             $label = if ($i % 2 -eq 0) { 'sensitive' } else { 'harmless' }

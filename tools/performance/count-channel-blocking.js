@@ -68,7 +68,10 @@ const ALERTING_EMAIL = new Set(['quarantined', 'alerted', 'blocked']);
   for (const inc of incidents) {
     const t = ms(inc.created_at);
     if (!tested.has(inc.source)) { otherModules.push(inc); continue; }
-    const a = windowed.find((w) => t >= w.win_from && t < w.win_to);
+    // A browser upload names its file: match on that, since the decision can
+    // land after you pressed Enter for the next file.
+    const byFile = inc.source === 'browser_upload' && windowed.find((w) => w.file && inc.summary.includes(`"${w.file}"`));
+    const a = byFile || windowed.find((w) => t >= w.win_from && t < w.win_to && !(inc.source === 'browser_upload' && w.file));
     // Pickup-folder email incidents are counted from their events above.
     if (inc.source === 'email_dlp' && (!a || a.channel !== 'gmail')) continue;
     if (a) a.incidents.push(inc); else unattributed.push(inc);
