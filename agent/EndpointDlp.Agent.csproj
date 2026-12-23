@@ -95,7 +95,7 @@
 
   <!-- Webcam security (Services/Webcam): the existing capture and detection
        libraries. WebcamPrivacy/Enforcement (screen blackout) is deliberately
-       not referenced. The model files are not in git; only the ones pinned in
+       not referenced. The fine-tuned model is in git, the pretrained fallback is not; only the ones pinned in
        WebcamModelCatalog are accepted, and without one the module reports
        model_unavailable and never opens the camera. -->
   <PropertyGroup>

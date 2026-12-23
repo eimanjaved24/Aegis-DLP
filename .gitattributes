@@ -3,6 +3,9 @@
 # with core.autocrlf=true (the Git for Windows default) Git would otherwise add
 # CRLF line endings, change the hash and turn ML phishing detection off.
 agent/PhishingModel/*.json -text
+# The same applies to the webcam model.
+WebcamPrivacy/LiveDemo/Model/fine-tuned/*.onnx binary
+WebcamPrivacy/LiveDemo/Model/fine-tuned/model-manifest.json -text
 
 # Written with LF by the agent tests (and compared with the manager's tests).
 manager/server/test/fixtures/*.json text eol=lf

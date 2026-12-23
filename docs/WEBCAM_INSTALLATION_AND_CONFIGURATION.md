@@ -29,12 +29,12 @@ Build and deploy as usual. Admins, super admins and auditors get a **Webcam Secu
 
 ### Model files
 
-They are not in git. The build copies them from `WebcamPrivacy/LiveDemo/Model` into `WebcamModel\` beside the agent.
+The fine-tuned model is in git, so a new clone has it. The pretrained fallback is not. The build copies them from `WebcamPrivacy/LiveDemo/Model` into `WebcamModel\` beside the agent.
 To use another folder: `dotnet publish agent -c Release -p:WebcamModelSource=C:\models`. Expected layout:
 
 ```
-fine-tuned\webcam-detector-fine-tuned.onnx  + model-manifest.json    (phone and camera; not present today)
-pretrained\webcam-detector-pretrained.onnx  + model-manifest.json    (phone only)
+fine-tuned\webcam-detector-fine-tuned.onnx  + model-manifest.json    (phone and camera; in git)
+pretrained\webcam-detector-pretrained.onnx  + model-manifest.json    (phone only; not in git)
 ```
 
 The fine-tuned model is used when present. Only files whose SHA-256 is built into the agent
@@ -42,8 +42,8 @@ The fine-tuned model is used when present. Only files whose SHA-256 is built int
 console shows "Detection model is not installed". **Building on a machine without the model files succeeds without a
 warning**, so check that the `publish` folder contains `WebcamModel`.
 
-The models come from Ultralytics YOLOv8, which is AGPL-3.0 unless you hold an Enterprise licence. Settle this before
-distributing the agent.
+The models come from Ultralytics YOLOv8, which is AGPL-3.0 unless you hold an Enterprise licence. See
+`WebcamPrivacy/LiveDemo/Model/fine-tuned/LICENSE-NOTICE.md`. Settle this before distributing the agent commercially.
 
 ### Install
 
