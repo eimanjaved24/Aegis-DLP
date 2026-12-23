@@ -197,7 +197,9 @@ else {
 # (ExtensionInstallForcelist) -- see docs/browser-upload-security.md.
 $hostName = "com.aegisdlp.browser_host"
 $settings = Get-Content (Join-Path $InstallDir "appsettings.json") -Raw | ConvertFrom-Json
-$extensionIds = @($settings.Agent.BrowserExtensionAllowedIds)
+# A missing setting is $null, and @($null) has one (empty) element: drop
+# blanks before falling back, or the host would allow "chrome-extension:///".
+$extensionIds = @($settings.Agent.BrowserExtensionAllowedIds | Where-Object { $_ -match '^[a-p]{32}$' })
 if ($extensionIds.Count -eq 0) { $extensionIds = @("bhkdnhmbcfdkgnibeekknmpkfhkdjgbn") }
 $manifestPath = Join-Path $InstallDir "$hostName.json"
 [ordered]@{
@@ -206,7 +208,10 @@ $manifestPath = Join-Path $InstallDir "$hostName.json"
     path            = $exePath
     type            = "stdio"
     allowed_origins = @($extensionIds | ForEach-Object { "chrome-extension://$_/" })
-} | ConvertTo-Json | Set-Content -Path $manifestPath -Encoding utf8
+} | ConvertTo-Json | ForEach-Object {
+    # UTF-8 without a byte-order mark (Windows PowerShell's -Encoding utf8 adds one).
+    [System.IO.File]::WriteAllText($manifestPath, $_, (New-Object System.Text.UTF8Encoding($false)))
+}
 foreach ($key in @("HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\$hostName", "HKLM:\SOFTWARE\Microsoft\Edge\NativeMessagingHosts\$hostName")) {
     New-Item -Path $key -Force | Out-Null
     Set-ItemProperty -Path $key -Name "(default)" -Value $manifestPath
