@@ -9,14 +9,14 @@ Medium = clear improvement. Low = useful, but nothing depends on it.
 
 ## 1. Built, but still to be checked on real systems
 
-These work in automated tests. They have not been shown working in real use.
+These work in automated tests. Unless a row says otherwise, they have not been shown working in real use.
 
 | Item | What is left | Priority |
 |---|---|---|
-| Correlated incidents | Working live: a blocked Gmail message and two blocked prints by one user became one incident (24 December). Still to check: a sensitive file copied to USB | Medium |
-| Correlated incidents in the risk score | Off by default. Turn on after the check above, and compare scores before and after | High |
+| Correlated incidents | Two rules confirmed live on 24 December: a blocked Gmail message with two blocked prints, and a sensitive file copied to a USB drive (Critical, 5 events from 3 sources). The other rules are tested only automatically | Medium |
+| Correlated incidents in the risk score | Off by default. Turned on live on 24 December: four open incidents were counted in a user's score, each in place of its own events. That score was already 100, so a visible rise in a lower score is still to be shown | Medium |
 | Automatic lock and paste block at a risk of 90 | Never triggered live. Test on a virtual machine, then decide whether to turn it on | High |
-| Remote quarantine, process kill and user notification | Test through the installed agent on a virtual machine | High |
+| Remote quarantine, restore, process kill and user notification | Confirmed live on one laptop on 24 December with a harmless file and program; quarantining a Windows file was refused (`protected_location`). Still to check: several computers and signed-in users, and disabling a USB device remotely | Low |
 | Webcam blackout | Works on the test laptop. Retest speed and phones held at an angle | Medium |
 | Network volume and behaviour analysis | Needs an isolated machine and at least 10 days of history. Nine checks are listed in `NETWORK_MODULE_COMPLETION_REPORT.md` | Medium |
 | Print blocking | Works on Microsoft Print to PDF. Test physical and network printers | Medium |
@@ -88,7 +88,7 @@ These work in automated tests. They have not been shown working in real use.
 ## Suggested order
 
 1. Run the High checks in section 1. They show whether the existing features can be relied on.
-2. If correlated incidents work, test them in the risk score.
+2. Compare the risk scores of several users with correlated incidents on and off.
 3. Retrain the phishing model, and improve Chrome coverage.
 4. Add OCR, then attachment scanning, which can reuse it for images.
 5. Tune the risk weights once enough real data has been collected.
