@@ -101,6 +101,21 @@ const MAX_PHISHING_URL_EVENTS_PER_BATCH = 1000;
 // "Authorization: Bearer <token>" to an endpoint row via endpoint_secrets.
 // Returns null (and has already written the error response) on failure, so
 // callers can `if (!endpoint) return;`.
+// An agent can report events under a policy that was deleted after its last
+// policy sync (its queue holds them). The policy_id column references
+// policies, so one such row made the whole batch fail; the agent then re-sent
+// the same batch forever and no later event of that kind arrived. Unknown
+// policy ids are stored as null, as "on delete set null" does for rows
+// already stored.
+async function withKnownPolicies(rows) {
+  const ids = [...new Set(rows.map((r) => r.policy_id).filter(Boolean))];
+  if (ids.length === 0) return rows;
+  const { data, error } = await supabase.from('policies').select('id').in('id', ids);
+  if (error || !Array.isArray(data)) return rows; // the insert reports the real failure
+  const known = new Set(data.map((p) => p.id));
+  return rows.map((r) => (r.policy_id && !known.has(r.policy_id) ? { ...r, policy_id: null } : r));
+}
+
 async function authenticateAgent(req, res) {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -831,7 +846,7 @@ router.post('/file-classifications', async (req, res) => {
     content_source: item.content_source ?? null,
     classified_at: item.classified_at,
   }));
-  const { error } = await supabase.from('file_classifications').insert(rows);
+  const { error } = await supabase.from('file_classifications').insert(await withKnownPolicies(rows));
   if (error) {
     console.error('[file-classifications] batch insert failed:', error.message);
     return res.status(500).json({ error: 'internal error' });
@@ -1344,7 +1359,7 @@ router.post('/pii-scan-events', async (req, res) => {
   // and are inserted as before (NULLs never conflict).
   const { error } = await supabase
     .from('pii_scan_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[pii-scan-events] batch insert failed:', error.message);
@@ -1616,7 +1631,7 @@ router.post('/phishing-url-events', async (req, res) => {
   // older agents have no event_id and insert as before.
   const { error } = await supabase
     .from('phishing_url_events')
-    .upsert(rows, { onConflict: 'event_id', ignoreDuplicates: true });
+    .upsert(await withKnownPolicies(rows), { onConflict: 'event_id', ignoreDuplicates: true });
 
   if (error) {
     console.error('[phishing-url-events] batch insert failed:', error.message);
@@ -1652,7 +1667,7 @@ async function ingestTextFindingBatch(req, res, { table, validate, toRow, idempo
     }
   }
 
-  const rows = events.map((item) => toRow(endpoint.id, item));
+  const rows = await withKnownPolicies(events.map((item) => toRow(endpoint.id, item)));
   // idempotent: rows carry an agent event_id (clipboard security, 0037); a
   // re-sent batch is ignored row by row. Rows without one (older agents)
   // never conflict and insert as before.
