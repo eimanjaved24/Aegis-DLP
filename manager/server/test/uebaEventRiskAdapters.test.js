@@ -34,13 +34,15 @@ test('a failed block outranks an enforced one', () => {
 test('PII, clipboard, phishing, screenshot and network rules', () => {
   const { scoreEvent } = require('../src/lib/ueba/risk/eventRisk');
   const score = (source, row) => { const e = toRiskEvent(source, { event_id: 'x', ...row }); return e && scoreEvent(e).score; };
-  assert.strictEqual(score('pii', { risk_score: 80, confidence: 0.95 }), 79); // 80 x 1.1 x 0.9
-  assert.strictEqual(score('clipboard', { risk_score: 50, confidence: 0.5 }), 23); // 50 x 0.9 x 0.5 = 22.5, rounded
+  assert.strictEqual(score('pii', { risk_score: 80, confidence: 0.95 }), 58); // 80 x 0.8 x 0.9
+  assert.strictEqual(score('clipboard', { risk_score: 50, confidence: 0.5 }), 20); // 50 x 0.8 x 0.5
+  // data that has not left the device is never critical from one event, even at the agent's maximum
+  for (const s of ['pii', 'clipboard']) assert.strictEqual(score(s, { risk_score: 100, confidence: 0.95 }), 72);
   assert.strictEqual(score('phishing', { match_type: 'blocklist' }), 55);
   assert.strictEqual(score('phishing', { match_type: 'typosquat' }), 34);
-  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'classified', sensitive_categories: ['pii'] }), 41);
-  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'none_found', sensitive_categories: [] }), 25);
-  assert.strictEqual(score('screenshot', { event_type: 'shortcut_blocked' }), 13);
+  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'classified', sensitive_categories: ['pii'] }), 46);
+  assert.strictEqual(score('screenshot', { event_type: 'screenshot_detected', sensitive_status: 'none_found', sensitive_categories: [] }), 28);
+  assert.strictEqual(score('screenshot', { event_type: 'shortcut_blocked' }), 14);
   assert.strictEqual(score('network', { risk_score: 60, baseline: false }), 42);
   assert.strictEqual(score('network', { risk_score: 10 }), null); // below medium: not recorded
   assert.strictEqual(score('network', { risk_score: 90, baseline: true }), null); // baseline snapshot

@@ -56,3 +56,19 @@ Scores store `user_id` (UEBA identity rules), `identity_source` and `group_key`
 | Network | the network module's `risk_score`, only when it is 25 or more and not a baseline snapshot | Unrecorded is not "safe" |
 | Webcam (migration 0067) | phone or camera in view: medium; model score 0.8+ high, 0.5+ medium, else low confidence | Status events not scored; user only when the console user is known |
 | Application, session activity | Not scored | They carry no security signal; they remain behaviour inputs |
+
+## Default weights, revised 23 December 2026
+Reviewed against the scores seen live. Judgement, not statistical calibration. Every value
+can be changed in the risk settings.
+
+| Setting | Was | Now | Reason |
+|---|---|---|---|
+| PII source weight | 1.1 | 0.8 | Finding data at rest is exposure, not movement. One finding could reach 99 (critical) |
+| Clipboard source weight | 0.9 | 0.8 | The data has not left the device. One paste scored 81 (critical) live; now 72 (high), close to a blocked sensitive print (65) |
+| Screenshot source weight | 0.9 | 1 | A capture handles data like a print does |
+| Device importance | - | high 1.1, critical 1.2 | Moves a score by about one level at most; not above the largest source weight |
+| All others | | unchanged | USB, browser upload, phishing 1.2 (data or credentials can leave); file, print, network, webcam 1; Bluetooth 0.9; application, session 0.7 (not scored) |
+
+New weights apply to events scored after deployment. Stored scores keep the config hash and
+factors they were calculated with, so old and new scores are mixed until the window passes.
+The proposed source rules above are kept as they are.

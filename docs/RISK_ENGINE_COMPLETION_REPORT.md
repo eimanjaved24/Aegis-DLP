@@ -145,3 +145,11 @@ thresholds that replace `UEBA_RISK_LEVELS`. See `SESSION_AND_DEVICE_RISK.md` and
 Also fixed: reading the settings screen made the server keep those settings until a restart
 or the next save, so a change made by another server process was not picked up.
 These three items are no longer open in the list above; the rest of that list is.
+
+## Third update, 23 December 2026
+- Three default source weights revised, with reasons (`EVENT_RISK_SCORING.md`). Escalations
+  stay without the behaviour score (`COMPOSITE_USER_RISK.md`). Both are open to team review.
+- `RISK_LIVE_CHECKS.md` and `scripts/risk-live-check.js` cover the live checks still open: PII,
+  phishing, screenshot, network and a scored session.
+- Correlated incidents as a risk input are not part of this branch. They are proposed on
+  `feature/risk-correlated-incidents` and need the central engine owner's approval first.

@@ -23,3 +23,9 @@ score and up to 1000 recent event scores. No history, settings or incident input
 ## SOC ranking
 
 The user ranking uses the same composite (behaviour + events) as the user lookup. A source filter gives an event-only ranking. Escalations still use event-only scores, pending a team decision.
+
+## Escalations and behaviour
+Decision for now: escalations stay event based, without the behaviour score.
+Behaviour already has its own escalation (0054); including it here would raise two
+escalations for one signal, and automatic enforcement could lock a workstation because of
+unusual but permitted behaviour. The team can still change this.
