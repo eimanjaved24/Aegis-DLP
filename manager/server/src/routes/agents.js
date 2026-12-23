@@ -20,6 +20,7 @@ const {
 } = require('../lib/userActivity');
 const { validateBluetoothEventItem, toBluetoothRow } = require('../lib/bluetoothSecurity');
 const { recordBluetoothRisk, recordRisk } = require('../lib/ueba/risk/eventRiskStore');
+const { completePrintUsers } = require('../lib/printIdentity');
 const { validateScreenshotEventItem, toScreenshotRow } = require('../lib/screenshotSecurity');
 const { validateWebcamEventItem, toWebcamRow, MAX_EVENTS_PER_BATCH: MAX_WEBCAM_EVENTS_PER_BATCH } = require('../lib/webcamSecurity');
 const { validateEmailDlpEventItem, toEmailDlpRow, MAX_EVENTS_PER_BATCH: MAX_EMAIL_DLP_EVENTS_PER_BATCH } = require('../lib/emailDlp');
@@ -886,7 +887,8 @@ router.post('/print-events', async (req, res) => {
     }
   }
 
-  const rows = split.map(([item, provenance]) => ({ ...toPrintRow(endpoint.id, item), ...provenanceColumns(provenance) }));
+  const rows = await completePrintUsers(supabase, endpoint.id,
+    split.map(([item, provenance]) => ({ ...toPrintRow(endpoint.id, item), ...provenanceColumns(provenance) })));
   const legacyRows = rows.filter((r) => !r.event_id);
   const securityRows = rows.filter((r) => r.event_id);
 

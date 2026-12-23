@@ -172,3 +172,10 @@ Real events from the installed agent on one Windows 11 computer, with synthetic 
 Limitation found: `example.com` opened in a browser was not detected. Chrome made most of about
 400 browser connections, but Windows recorded only 2 DNS lookups by it. The likely cause is
 Chrome's own DNS resolver. Blocked-domain detection should not be relied on for Chrome.
+
+## Print user names, 23 December 2026
+The Windows spooler reports a job owner without a domain ("Affaf"), so printing was counted under a
+second user. Print events now get the full account name when they arrive, if exactly one known
+account of that device matches (`lib/printIdentity.js`); `user_context` keeps the reported name. Jobs
+sent from another computer, and jobs from old agents, keep the name as reported. Scores stored
+before this change cannot be changed (the table is immutable) and leave the window after 7 days.
