@@ -24,6 +24,7 @@ import ReportsPage from './components/ReportsPage';
 import NotificationsPage from './components/NotificationsPage';
 import AuditLogsPage from './components/AuditLogsPage';
 import UebaPage from './components/UebaPage';
+import CentralSecurityPage from './components/CentralSecurityPage';
 import EnforcementCenterPage from './components/EnforcementCenterPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
@@ -104,6 +105,7 @@ function AppShell() {
     ...(ENFORCEMENT_ROLES.has(role) ? [{ id: 'enforcement', label: 'Enforcement Center' }] : []),
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
     ...(UEBA_ROLES.has(role) ? [{ id: 'ueba', label: 'User Behaviour (UEBA)' }] : []),
+    ...(UEBA_ROLES.has(role) ? [{ id: 'central-security', label: 'Security Intelligence' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
@@ -141,6 +143,7 @@ function AppShell() {
       {tab === 'enforcement' && ENFORCEMENT_ROLES.has(role) && <EnforcementCenterPage />}
       {tab === 'incidents' && <IncidentsPage />}
       {tab === 'ueba' && UEBA_ROLES.has(role) && <UebaPage />}
+      {tab === 'central-security' && UEBA_ROLES.has(role) && <CentralSecurityPage />}
       {tab === 'reports' && <ReportsPage />}
       {tab === 'notifications' && <NotificationsPage />}
       {tab === 'login-history' && <LoginHistoryPage />}

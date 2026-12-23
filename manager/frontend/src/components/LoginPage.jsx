@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { Eye, EyeOff, KeyRound, Lock, LogIn, Mail, ScrollText, ShieldCheck, UserCheck } from 'lucide-react';
 import { supabase, setKeepSignedIn } from '../supabaseClient';
 import { recordLogin } from '../lib/api';
 import { friendlyAuthError } from '../lib/authErrors';
@@ -218,24 +219,28 @@ export default function LoginPage({ onHold }) {
       </div>
       <form onSubmit={handleSubmit} noValidate>
         <label htmlFor="al-email">Work email</label>
-        <input
-          id="al-email"
-          ref={emailRef}
-          type="email"
-          autoComplete="username"
-          placeholder="analyst@company.com"
-          value={email}
-          aria-invalid={invalid === 'email' ? 'true' : undefined}
-          onChange={(e) => {
-            setEmail(e.target.value);
-            clearFeedback();
-          }}
-        />
+        <div className="field ic plain">
+          <Mail className="lead" aria-hidden="true" />
+          <input
+            id="al-email"
+            ref={emailRef}
+            type="email"
+            autoComplete="username"
+            placeholder="analyst@company.com"
+            value={email}
+            aria-invalid={invalid === 'email' ? 'true' : undefined}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              clearFeedback();
+            }}
+          />
+        </div>
 
         {mode !== 'forgot' && (
           <>
             <label htmlFor="al-pw">Password</label>
-            <div className="field">
+            <div className="field ic">
+              <Lock className="lead" aria-hidden="true" />
               <input
                 id="al-pw"
                 ref={pwRef}
@@ -256,7 +261,7 @@ export default function LoginPage({ onHold }) {
                 aria-label={showPw ? 'Hide password' : 'Show password'}
                 onClick={() => setShowPw((s) => !s)}
               >
-                {showPw ? 'Hide' : 'Show'}
+                {showPw ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
               </button>
             </div>
             {mode === 'signup' && <PasswordChecklist password={password} />}
@@ -281,6 +286,7 @@ export default function LoginPage({ onHold }) {
           disabled={loading || done}
         >
           <span className="spin" />
+          {!loading && !done && <LogIn className="bi" aria-hidden="true" />}
           <span>{done ? 'Signed in' : loading ? copy.busy : copy.cta}</span>
         </button>
         <p className={`msg${msg.ok ? ' ok' : ''}`} role="alert" aria-live="polite">
@@ -291,12 +297,20 @@ export default function LoginPage({ onHold }) {
           <>
             <div className="or">or</div>
             <button className="sso" type="button" onClick={handleSso} disabled={ssoBusy || loading || done}>
+              <KeyRound aria-hidden="true" />
               {ssoBusy ? 'Redirecting…' : 'Continue with SSO'}
             </button>
           </>
         )}
       </form>
-      <p className="note">Authorized personnel only. Sessions are logged.</p>
+      {mode === 'signin' && (
+        <ul className="trust">
+          <li><ShieldCheck aria-hidden="true" />MFA for admins</li>
+          <li><UserCheck aria-hidden="true" />Role-based access</li>
+          <li><ScrollText aria-hidden="true" />Sessions logged</li>
+        </ul>
+      )}
+      <p className="note"><ShieldCheck aria-hidden="true" />Authorized personnel only. Sessions are logged.</p>
       <p className="swap">
         {mode === 'signin' && (
           <>

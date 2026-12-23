@@ -340,6 +340,9 @@ export default function AuthLayout({ children, unlocked = false, cardRef }) {
         </section>
 
         <section className="auth">
+          <span className="orb o1" aria-hidden="true" />
+          <span className="orb o2" aria-hidden="true" />
+          <span className="radar" aria-hidden="true" />
           <div className="card" ref={cardRef}>
             <div className="mlogo">
               <LoginMark cells={cells} unlocked={unlocked} />

@@ -32,6 +32,7 @@ const uebaWorkingHoursRouter = require('./routes/uebaWorkingHours');
 const uebaRiskRouter = require('./routes/uebaRisk');
 const userSessionsRouter = require('./routes/userSessions');
 const uebaAlertsRouter = require('./routes/uebaAlerts');
+const centralRouter = require('./routes/central');
 const enforcementRouter = require('./routes/enforcement');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
@@ -41,6 +42,7 @@ const { startWebcamRetention } = require('./lib/webcamRetention');
 const webcamEventsRouter = require('./routes/webcamEvents');
 const { supabase } = require('./lib/supabaseClient');
 const { startUebaSync } = require('./lib/ueba/sync');
+const { startCentralSync } = require('./lib/central/sync');
 const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
 const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
 const { startUebaDetectionJob } = require('./lib/ueba/detection/scheduler');
@@ -106,6 +108,7 @@ app.use('/api', uebaWorkingHoursRouter);
 app.use('/api', uebaRiskRouter);
 app.use('/api', userSessionsRouter);
 app.use('/api', uebaAlertsRouter);
+app.use('/api', centralRouter);
 app.use('/api', enforcementRouter);
 
 app.use((req, res) => {
@@ -128,6 +131,9 @@ app.listen(PORT, () => {
   // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
   // (see .env.example): event sync -> baseline refresh -> persistence sweep.
   startUebaSync();
+  // Central engine (opt-in, CENTRAL_SYNC_ENABLED, migrations 0075-0076):
+  // every source table -> canonical security events.
+  startCentralSync();
   // Daily detection (opt-in, UEBA_DETECTION_JOB_ENABLED). When enabled it runs
   // the baseline refresh itself after each detection pass, so a refresh can
   // never swallow a day that was not scored yet.

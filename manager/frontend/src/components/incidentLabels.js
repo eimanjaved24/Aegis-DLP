@@ -17,6 +17,8 @@ export const SOURCE_LABELS = {
   bluetooth: 'Bluetooth',
   network: 'Network',
   screenshot: 'Screenshot',
+  email_dlp: 'Email DLP',
+  correlation: 'Correlated activity',
   webcam: 'Webcam',
 };
 

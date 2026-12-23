@@ -196,7 +196,7 @@ export default function EndpointsTable() {
     return <p className="p-6 text-red-600">Failed to load endpoints: {error}</p>;
   }
 
-  const columnCount = canWrite ? 12 : 11;
+  const columnCount = canWrite ? 9 : 8;
 
   return (
     <div className="space-y-3">
@@ -242,26 +242,31 @@ export default function EndpointsTable() {
 
       {actionError && <p className="text-sm text-red-600">{actionError}</p>}
 
-      <div className="overflow-x-auto rounded-lg border border-slate-200">
-        <table className="min-w-full divide-y divide-slate-200 text-sm">
+      {/* Fixed layout + percentage widths: the table always fits the window and long values
+          wrap instead of widening it. No overflow wrapper, so the Actions menu is never clipped. */}
+      <div className="rounded-lg border border-slate-200">
+        <table className="w-full table-fixed divide-y divide-slate-200 text-sm">
           <thead className="bg-slate-50">
             <tr>
-              <Th>Name</Th>
-              <Th>Group</Th>
-              <Th>Status</Th>
-              <Th>Logged-in User</Th>
-              <Th>OS Version</Th>
-              <Th>Agent Version</Th>
-              <Th>Last Seen</Th>
-              <Th>IP Address</Th>
-              <Th title="Synced means the agent has already applied real enforcement (e.g. USB storage is actually disabled), not just fetched the policy. One caveat: a USB drive already plugged in before a block was applied may still need to be unplugged and replugged, even once this shows Synced.">
+              <Th width="14%">Name / IP</Th>
+              <Th width="7%">Group</Th>
+              <Th width="10%">Status / Last seen</Th>
+              <Th width="12%">Logged-in User</Th>
+              <Th width="14%">OS / Agent</Th>
+              <Th
+                width="8%"
+                title="Synced means the agent has already applied real enforcement (e.g. USB storage is actually disabled), not just fetched the policy. One caveat: a USB drive already plugged in before a block was applied may still need to be unplugged and replugged, even once this shows Synced."
+              >
                 Policy Sync
               </Th>
-              <Th title="Latest agent-reported CPU/RAM/disk usage. Updates live as heartbeats arrive.">
+              <Th
+                width="10%"
+                title="Latest agent-reported CPU/RAM/disk usage. Updates live as heartbeats arrive."
+              >
                 Health
               </Th>
-              <Th>Last Command</Th>
-              {canWrite && <Th>Actions</Th>}
+              <Th width="12%">Last Command</Th>
+              {canWrite && <Th width="13%">Actions</Th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
@@ -274,71 +279,52 @@ export default function EndpointsTable() {
                 </td>
               </tr>
             )}
-            {sorted.map((endpoint) => (
-              <tr key={endpoint.id} className="hover:bg-slate-50">
-                <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                  {endpoint.display_name || endpoint.hostname}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {groupNameById.get(endpoint.group_id) || '—'}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3">
-                  <StatusBadge status={endpoint.status} />
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {endpoint.logged_in_user || '—'}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {endpoint.os_version || '—'}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {endpoint.agent_version || '—'}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {formatRelativeTime(endpoint.last_seen_at)}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {endpoint.ip_address || '—'}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3">
-                  {syncStatusById[endpoint.id] ? (
-                    <span className={SYNC_STATUS_CLASSES[syncStatusById[endpoint.id]]}>
-                      {SYNC_STATUS_LABELS[syncStatusById[endpoint.id]]}
-                    </span>
-                  ) : (
-                    <span className="text-slate-400">—</span>
-                  )}
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  <HealthCell health={healthById[endpoint.id]} />
-                </td>
-                <td className="whitespace-nowrap px-4 py-3">
-                  <LastCommandCell command={latestCommandByEndpoint[endpoint.id]} />
-                </td>
-                {canWrite && (
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setEditingEndpoint(endpoint)}
-                        className="text-slate-600 hover:text-slate-900"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(endpoint)}
-                        className="text-red-600 hover:text-red-800"
-                      >
-                        Remove
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setUninstallTokenEndpoint(endpoint)}
-                        className="text-amber-700 hover:text-amber-900"
-                      >
-                        Uninstall Token
-                      </button>
+            {sorted.map((endpoint) => {
+              const label = endpoint.display_name || endpoint.hostname;
+              return (
+                <tr key={endpoint.id} className="hover:bg-slate-50">
+                  <td className="break-words px-3 py-3 font-medium text-slate-900">
+                    {label}
+                    <div className="text-xs font-normal text-slate-400">{endpoint.ip_address || '—'}</div>
+                  </td>
+                  <td className="break-words px-3 py-3 text-slate-600">
+                    {groupNameById.get(endpoint.group_id) || '—'}
+                  </td>
+                  <td className="px-3 py-3">
+                    <StatusBadge status={endpoint.status} />
+                    <div className="mt-0.5 text-xs text-slate-400">
+                      {formatRelativeTime(endpoint.last_seen_at)}
+                    </div>
+                  </td>
+                  <td
+                    className="break-words px-3 py-3 text-slate-600"
+                    title={endpoint.logged_in_user || undefined}
+                  >
+                    {endpoint.logged_in_user || '—'}
+                  </td>
+                  <td className="break-words px-3 py-3 text-slate-600" title={endpoint.os_version || undefined}>
+                    {shortOsVersion(endpoint.os_version) || '—'}
+                    <div className="text-xs text-slate-400">
+                      {endpoint.agent_version ? `Agent ${endpoint.agent_version}` : 'Agent —'}
+                    </div>
+                  </td>
+                  <td className="px-3 py-3">
+                    {syncStatusById[endpoint.id] ? (
+                      <span className={SYNC_STATUS_CLASSES[syncStatusById[endpoint.id]]}>
+                        {SYNC_STATUS_LABELS[syncStatusById[endpoint.id]]}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className="px-3 py-3 text-slate-600">
+                    <HealthCell health={healthById[endpoint.id]} />
+                  </td>
+                  <td className="px-3 py-3">
+                    <LastCommandCell command={latestCommandByEndpoint[endpoint.id]} />
+                  </td>
+                  {canWrite && (
+                    <td className="px-3 py-3">
                       <div className="relative" data-command-menu>
                         <button
                           type="button"
@@ -346,12 +332,43 @@ export default function EndpointsTable() {
                           onClick={() =>
                             setOpenMenuId(openMenuId === endpoint.id ? null : endpoint.id)
                           }
-                          className="rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          className="whitespace-nowrap rounded-md border border-slate-300 px-2 py-1 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                         >
                           {pendingCommandEndpointId === endpoint.id ? 'Sending…' : 'Actions ▾'}
                         </button>
                         {openMenuId === endpoint.id && (
-                          <div className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                          <div className="absolute right-0 z-10 mt-1 w-52 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setEditingEndpoint(endpoint);
+                              }}
+                              className="block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setUninstallTokenEndpoint(endpoint);
+                              }}
+                              className="block w-full px-3 py-2 text-left text-sm text-amber-700 hover:bg-slate-50"
+                            >
+                              Uninstall Token
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleDelete(endpoint);
+                              }}
+                              className="block w-full px-3 py-2 text-left text-sm text-red-600 hover:bg-slate-50"
+                            >
+                              Remove
+                            </button>
+                            <div className="my-1 border-t border-slate-200" />
                             {COMMAND_ITEMS.map((item) => (
                               <button
                                 key={item.type}
@@ -367,11 +384,11 @@ export default function EndpointsTable() {
                           </div>
                         )}
                       </div>
-                    </div>
-                  </td>
-                )}
-              </tr>
-            ))}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -395,11 +412,17 @@ export default function EndpointsTable() {
   );
 }
 
-function Th({ children, title }) {
+// "Microsoft Windows 10.0.26300" -> "Windows 10.0.26300" (full string stays in the tooltip).
+function shortOsVersion(os) {
+  return os ? os.replace(/^Microsoft\s+/i, '') : null;
+}
+
+function Th({ children, title, width }) {
   return (
     <th
       title={title}
-      className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"
+      style={width ? { width } : undefined}
+      className="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500"
     >
       {children}
     </th>
@@ -446,8 +469,12 @@ function HealthCell({ health }) {
   const title = `Uptime: ${uptimeLabel}\nUpdated ${formatRelativeTime(health.updated_at)}`;
 
   return (
-    <span title={title} className="cursor-default">
-      {parts.join(' · ')}
+    <span title={title} className="cursor-default text-xs leading-5">
+      {parts.map((part) => (
+        <span key={part} className="block">
+          {part}
+        </span>
+      ))}
     </span>
   );
 }
@@ -473,8 +500,8 @@ function LastCommandCell({ command }) {
   return (
     <span title={command.result || undefined} className="cursor-default">
       <span className="text-slate-700">{label}</span>{' '}
-      <span className={statusClass}>({command.status})</span>{' '}
-      <span className="text-slate-400">{formatRelativeTime(command.requested_at)}</span>
+      <span className={statusClass}>({command.status})</span>
+      <span className="block text-xs text-slate-400">{formatRelativeTime(command.requested_at)}</span>
     </span>
   );
 }
