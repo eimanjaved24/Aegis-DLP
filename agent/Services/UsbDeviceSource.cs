@@ -127,32 +127,31 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
         if (cr != CrSuccess) return new(false, cr, $"device not found (CONFIGRET {cr})");
         cr = enable ? CM_Enable_DevNode(devInst, 0) : CM_Disable_DevNode(devInst, CmDisableUiNotOk);
         var dismounted = "";
-        if (!enable && cr == CrRemoveVetoed)
+        if (!enable && (cr == CrRemoveVetoed || cr == CrInvalidDevnode))
         {
             // The decision is made as the USB device arrives; Windows then
             // mounts its volume, and Explorer, the indexer or the antivirus
             // open it, so the disable is vetoed. For up to VetoRetryWindow,
             // once a second: flush and dismount the device's own volumes (they
-            // may only now have appeared), keep them locked so they cannot
-            // remount, and try again.
-            var held = new List<SafeFileHandle>();
+            // may only now have appeared) and try again at once, before
+            // anything opens them again.
             var letters = new List<string>();
             var deadline = DateTime.UtcNow + VetoRetryWindow;
-            try
+            while ((cr == CrRemoveVetoed || cr == CrInvalidDevnode) && DateTime.UtcNow < deadline)
             {
-                while (cr == CrRemoveVetoed && DateTime.UtcNow < deadline)
+                if (cr == CrInvalidDevnode)
                 {
-                    held.AddRange(DismountVolumesOf(devInst, out var now));
-                    letters.AddRange(now.Except(letters, StringComparer.OrdinalIgnoreCase));
-                    cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
-                    if (cr == CrRemoveVetoed) Thread.Sleep(1000);
+                    // The node was rebuilt while the drive set up: find it again.
+                    Thread.Sleep(500);
+                    if (CM_Locate_DevNode(out devInst, instanceId, CmLocateDevnodeNormal) != CrSuccess) continue;
                 }
+                var now = DismountVolumesOf(devInst);
+                letters.AddRange(now.Except(letters, StringComparer.OrdinalIgnoreCase));
+                cr = CM_Disable_DevNode(devInst, CmDisableUiNotOk);
+                if (cr == CrRemoveVetoed) Thread.Sleep(1000);
             }
-            finally
-            {
-                foreach (var h in held) h.Dispose();
-            }
-            dismounted = letters.Count > 0
+            dismounted = cr == CrInvalidDevnode ? " (the device node kept changing)"
+                : letters.Count > 0
                 ? $" (after dismounting {string.Join(", ", letters)})"
                 : " (no volume of the device found to dismount)";
         }
@@ -247,18 +246,18 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     }
 
     // Flushes and force-dismounts every lettered volume that lies on a disk
-    // below devInst, never one on the system disk. Returns the open volume
-    // handles: while they stay open the volumes cannot be mounted again.
-    // Writes another program had not yet flushed to the drive are lost; that
-    // is the point of blocking it.
-    private static List<SafeFileHandle> DismountVolumesOf(uint devInst, out List<string> letters)
+    // below devInst, never one on the system disk, and returns their letters.
+    // No handle is kept: an open volume handle, even the agent's own on a
+    // dismounted volume, makes Windows veto the disable. Writes another
+    // program had not yet flushed to the drive are lost; that is the point of
+    // blocking it.
+    private static List<string> DismountVolumesOf(uint devInst)
     {
-        letters = new List<string>();
-        var held = new List<SafeFileHandle>();
+        var letters = new List<string>();
         try
         {
             var disks = DiskNumbersBelow(devInst);
-            if (disks.Count == 0) return held;
+            if (disks.Count == 0) return letters;
             var systemRoot = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows))!.TrimEnd('\\');
             var systemDisk = DiskNumber(@"\\.\" + systemRoot);
             foreach (var drive in DriveInfo.GetDrives())
@@ -268,23 +267,18 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
                 var onDisks = VolumeDiskNumbers(@"\\.\" + letter);
                 if (onDisks.Count == 0 || !onDisks.Any(disks.Contains)) continue;
                 if (systemDisk is { } sd && onDisks.Contains(sd)) continue;
-                var h = CreateFile(@"\\.\" + letter, GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
-                if (h.IsInvalid) { h.Dispose(); continue; }
+                using var h = CreateFile(@"\\.\" + letter, GenericRead | GenericWrite, FileShareReadWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+                if (h.IsInvalid) continue;
                 FlushFileBuffers(h);
                 DeviceIoControl(h, FsctlLockVolume, IntPtr.Zero, 0, null, 0, out _, IntPtr.Zero); // best effort; dismount works without it
-                if (DeviceIoControl(h, FsctlDismountVolume, IntPtr.Zero, 0, null, 0, out _, IntPtr.Zero))
-                {
-                    held.Add(h);
-                    letters.Add(letter);
-                }
-                else h.Dispose();
+                if (DeviceIoControl(h, FsctlDismountVolume, IntPtr.Zero, 0, null, 0, out _, IntPtr.Zero)) letters.Add(letter);
             }
         }
         catch
         {
             // Best effort: the disable is retried either way.
         }
-        return held;
+        return letters;
     }
 
     // Disk numbers of the disk interfaces whose device node is devInst or
@@ -379,7 +373,7 @@ public sealed class WindowsUsbDeviceSource : IUsbDeviceSource
     private const uint DigcfPresent = 0x2, DigcfAllClasses = 0x4, DigcfDeviceInterface = 0x10;
     private const uint SpdrpDeviceDesc = 0x0, SpdrpHardwareId = 0x1, SpdrpCompatibleIds = 0x2, SpdrpService = 0x4,
         SpdrpClass = 0x7, SpdrpMfg = 0xB, SpdrpFriendlyName = 0xC;
-    private const uint CrSuccess = 0, CrAccessDenied = 0x33, CrRemoveVetoed = 0x17, CrNotDisableable = 0x31;
+    private const uint CrSuccess = 0, CrInvalidDevnode = 0x5, CrAccessDenied = 0x33, CrRemoveVetoed = 0x17, CrNotDisableable = 0x31;
     private const uint DnHasProblem = 0x400, CmProbDisabled = 22;
     private const uint CmLocateDevnodeNormal = 0, CmDisableUiNotOk = 0x4;
     private const uint CmNotifyFilterTypeDeviceInterface = 0;

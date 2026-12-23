@@ -13,6 +13,7 @@
 //   #1  sensitive attempt blocked  = a "blocked" incident from its channel
 //       (email: decision quarantined).
 //   #2  USB connection blocked     = a "blocked" usb incident in its window,
+//       a usb_device_events row in a blocked state (some raise no incident),
 //       or no drive letter appeared (block_usb_storage raises no incident).
 //   #5  alerts = incidents on attempts (+ quarantined/alerted email
 //       events); a false positive is one on a harmless attempt.
@@ -54,6 +55,17 @@ const ALERTING_EMAIL = new Set(['quarantined', 'alerted', 'blocked']);
     for (const r of data) emailEvents.set(r.message_hash, r);
   }
 
+  // USB device records: some blocked states raise no incident
+  // (already_disabled, legacy_driver_disabled).
+  const USB_BLOCKED = new Set(['disabled_confirmed', 'disable_unconfirmed', 'already_disabled', 'legacy_driver_disabled']);
+  let usbEvents = [];
+  if (run.attempts.some((a) => a.channel === 'usb')) {
+    const { data, error } = await sb.from('usb_device_events').select('occurred_at, event_type, enforcement_status')
+      .in('endpoint_id', endpointIds).gte('occurred_at', from).lte('occurred_at', to).neq('event_type', 'removed');
+    if (error) throw new Error(error.message);
+    usbEvents = data;
+  }
+
   // Windowed channels.
   const windowed = run.attempts.filter((a) => a.channel !== 'email').sort((a, b) => ms(a.start) - ms(b.start));
   windowed.forEach((a, i) => {
@@ -89,7 +101,9 @@ const ALERTING_EMAIL = new Set(['quarantined', 'alerted', 'blocked']);
       // block_usb_storage stops the USB storage driver before the drive
       // mounts and raises no incident; the script's own check (no drive
       // letter appeared) then shows the block.
-      const usbLocal = a.channel === 'usb' && a.local_result === 'no_volume';
+      const usbBlockedEvent = a.channel === 'usb' && usbEvents.some((e) =>
+        ms(e.occurred_at) >= a.win_from && ms(e.occurred_at) < a.win_to && USB_BLOCKED.has(e.enforcement_status));
+      const usbLocal = a.channel === 'usb' && (a.local_result === 'no_volume' || usbBlockedEvent);
       rows.push({ ...a, alerts: a.incidents.length, blocked: own.some((i) => i.action_taken === 'blocked') || usbLocal,
         detected: own.length > 0 || usbLocal, db: a.incidents.map((i) => `${i.source}:${i.action_taken}`).join(' ') || 'no_incident' });
     }
