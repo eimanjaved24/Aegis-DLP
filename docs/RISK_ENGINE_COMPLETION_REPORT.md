@@ -153,3 +153,18 @@ These three items are no longer open in the list above; the rest of that list is
   phishing, screenshot, network and a scored session.
 - Correlated incidents as a risk input are not part of this branch. They are proposed on
   `feature/risk-correlated-incidents` and need the central engine owner's approval first.
+
+## Live results, 23 December 2026 (from 15:33 UTC)
+Real events from the installed agent on one Windows 11 computer, with synthetic test data.
+
+| Source | Result |
+|---|---|
+| PII | Verified: 68, high (agent score 95 x 0.8 x 0.9) |
+| Screenshot | Verified: 28, medium, for a detected capture; 14, low, for the related signals |
+| Session | Verified: one scored session, 31, medium, from 2 activities (5 screenshot scores) |
+| Network | Verified: 35, medium (rule score 50 x 0.7), from a lookup of a blocked domain in PowerShell |
+| Phishing | Verified on a second try: 34, medium (typosquat rule), with the page kept in front |
+
+Limitation found: `example.com` opened in a browser was not detected. Chrome made most of about
+400 browser connections, but Windows recorded only 2 DNS lookups by it. The likely cause is
+Chrome's own DNS resolver. Blocked-domain detection should not be relied on for Chrome.
