@@ -151,5 +151,9 @@ These three items are no longer open in the list above; the rest of that list is
   stay without the behaviour score (`COMPOSITE_USER_RISK.md`). Both are open to team review.
 - `RISK_LIVE_CHECKS.md` and `scripts/risk-live-check.js` cover the live checks still open: PII,
   phishing, screenshot, network and a scored session.
-- Correlated incidents as a risk input are not part of this branch. They are proposed on
-  `feature/risk-correlated-incidents` and need the central engine owner's approval first.
+- Built on `feature/risk-correlated-incidents`, NOT approved yet: correlated incidents as an
+  input to user and device risk (composite v2, device v3). Tested with the central engine's own
+  correlation code on synthetic data. Not verified live: correlation is not enabled.
+- This breaks the rule in `CENTRAL_UEBA_INTEGRATION.md` that UEBA never reads a `canonical_`
+  table. The guard test in `centralUeba.test.js` therefore fails on this branch, on purpose, and
+  is left unchanged. Do not merge until the central engine owner agrees.

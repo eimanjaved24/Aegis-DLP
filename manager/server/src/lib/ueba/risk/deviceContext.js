@@ -7,7 +7,7 @@
 'use strict';
 const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
-const DEVICE_RISK_VERSION = 2; // 2: criticality multiplier
+const DEVICE_RISK_VERSION = 3; // 2: criticality multiplier; 3: correlated incidents
 const CRITICALITY = ['low', 'medium', 'high', 'critical'];
 // No larger than the largest default source weight (1.2): context may move a
 // score by about one level, not replace the evidence.

@@ -5,7 +5,7 @@
 'use strict';
 const { canonicalJson, sha256, levelFor } = require('./riskConfig');
 
-const COMPOSITE_VERSION = 1;
+const COMPOSITE_VERSION = 2; // 2: correlated incidents (incidentInput.js)
 const DEFAULTS = Object.freeze({ windowDays: 7, halfLifeDays: 3, minEventScore: 25, repeatStep: 0.1,
   repeatMax: 3, sourceBoost: 0.15, partBoost: 0.25, medium: 25, high: 50, critical: 75 });
 const RANGES = { windowDays: [1, 90], halfLifeDays: [0.1, 90], minEventScore: [0, 100], repeatStep: [0, 0.2],

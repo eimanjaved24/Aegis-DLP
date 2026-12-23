@@ -101,6 +101,11 @@ function riskNarrative(x) {
     points.push(`${s}. Repeated events from one source raise its value; each further source adds a smaller share.`);
   }
 
+  for (const i of (x.incidents || []).slice(0, 3)) {
+    points.push(`${i.status === 'investigating' ? 'An incident under investigation' : 'An open incident'} links ${plural(i.events, 'scored event')} (${i.severity} severity, ${i.strength} correlation). ${i.counted
+      ? 'Those events count once, through the incident.' : 'Counting the events one by one gives the higher score, so the incident adds nothing.'}`);
+  }
+
   if (x.events && x.events.length) points.push(eventSentence(x.events[0]));
   const missing = missingSentence(x.events || []);
   if (missing) points.push(missing);
