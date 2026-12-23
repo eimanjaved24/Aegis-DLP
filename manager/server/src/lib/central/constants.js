@@ -1,6 +1,6 @@
 // Central Security Event Processing Engine, Phase 1: shared vocabulary.
 //
-// Every list here mirrors a CHECK constraint in migration 0069
+// Every list here mirrors a CHECK constraint in migration 0074
 // (canonical_security_events); test/centralSchema.test.js fails if the two
 // drift apart, so validation, the normalizers and the database cannot
 // disagree about what is acceptable.
@@ -90,7 +90,7 @@ const QUALITY_FLAGS = Object.freeze({
   SOURCE_VALUE_DROPPED: 'source_value_dropped',
 });
 
-// Metadata keys that must never appear (mirrors the CHECK in 0069).
+// Metadata keys that must never appear (mirrors the CHECK in 0074).
 const FORBIDDEN_METADATA_KEYS = Object.freeze([
   'file_path', 'file_name', 'old_path', 'source_path', 'selected_file_path', 'selected_file_name',
   'url', 'masked_value', 'document_name', 'email_subject', 'subject', 'window_title', 'title',

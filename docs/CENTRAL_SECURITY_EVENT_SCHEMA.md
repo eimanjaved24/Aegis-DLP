@@ -29,7 +29,7 @@ own primary key, because several sources have no agent `event_id` (`file_events`
 | `source_event_id` | O | the agent-issued event id where the source has one |
 | `event_type` | R | namespaced, e.g. `file.copy`, `usb.connected`, `network.dns_query`, `session.logon`; unknown source types become `other.unknown` (raw type in `metadata.source_event_type`, flag `unknown_event_type`) |
 | `event_timestamp` | R | the source's own clock; falls back to receipt time if unusable (flagged, original kept in `metadata.original_event_timestamp`) |
-| `ingestion_timestamp` | O | when the source table recorded the row (`phishing_url_events.received_at` added by 0070). NULL flags `ingestion_time_unknown` |
+| `ingestion_timestamp` | O | when the source table recorded the row (`phishing_url_events.received_at` added by 0075). NULL flags `ingestion_time_unknown` |
 | `normalized_at` | R | DB-assigned; when the canonical row was written |
 | `endpoint_id` | R | the platform's device identity (the conceptual `device_id`); FK to `endpoints`, cascade |
 | `user_id`, `user_sid`, `windows_session_id` | O | see §3; `user_id` is the UEBA form (`domain\user`, lower-case) |

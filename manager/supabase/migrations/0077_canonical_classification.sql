@@ -1,7 +1,7 @@
 -- Central Security Event Processing Engine, Phase 4: shared classification and
 -- severity. Additive. The rules run in the manager (lib/central/classification.js,
 -- pure and unit-tested); the database stores the result and the reasons.
--- Also fills the two columns reserved in 0069: canonical_security_events.severity
+-- Also fills the two columns reserved in 0074: canonical_security_events.severity
 -- and severity_basis.
 --
 -- Rollback:

@@ -6,7 +6,7 @@
 // through its own pipeline; the 1:1 link means the central copy of that event can
 // never be counted as a second one. See docs/CENTRAL_UEBA_INTEGRATION.md.
 //
-// Opt-in: CENTRAL_UEBA_LINK_ENABLED=true (migration 0075; needs the UEBA
+// Opt-in: CENTRAL_UEBA_LINK_ENABLED=true (migration 0080; needs the UEBA
 // migrations and the UEBA event sync to be on).
 
 // Never throws: { linked, error? }.

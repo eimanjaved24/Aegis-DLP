@@ -3,7 +3,7 @@
 // The normalizers produce valid events by construction; this is the strict
 // gate in front of persistence (and the rule set a later source or a
 // regression has to pass). It mirrors the CHECK constraints of migration
-// 0069, so a row that passes here is not refused by the database, and a bug
+// 0074, so a row that passes here is not refused by the database, and a bug
 // in a normalizer becomes a counted rejection instead of a failed batch.
 //
 // validateCanonicalEvent() never throws:

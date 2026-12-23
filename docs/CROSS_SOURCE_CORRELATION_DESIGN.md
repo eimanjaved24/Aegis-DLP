@@ -1,7 +1,7 @@
 # Cross-source correlation design (Phase 5)
 
 Code: `manager/server/src/lib/central/correlationRules.js` (rules and scoring, pure) and `correlation.js` (runner).
-Storage: `canonical_correlation_groups`, `canonical_correlation_evidence`, `canonical_correlation_state` (migration 0073).
+Storage: `canonical_correlation_groups`, `canonical_correlation_evidence`, `canonical_correlation_state` (migration 0078).
 Switch: `CENTRAL_CORRELATION_ENABLED=true`. Needs the sync and classification to be on.
 Phase 5 creates groups and evidence only. It creates no incident, alert or notification (Phase 6).
 
@@ -53,7 +53,7 @@ Evidence rows store the role, order (`sequence_no`), the link kinds that tied th
 * **Score and strength never go down** when a group is updated. Evidence is only added.
 * **Expiry:** a group is `open` until its window plus 1 hour has passed, then `expired`. Expired groups still accept late evidence.
 * **Retention:** `canonical_correlation_prune(before)` removes expired groups not updated for at least 7 days. Event pruning
-  (`canonical_events_prune`, replaced in 0073) never deletes an event that supports a group.
+  (`canonical_events_prune`, replaced in 0078) never deletes an event that supports a group.
 * **Several groups for one scenario** are expected: the upload event can be in the upload group and the network group. Phase 6 merges
   groups that share events into one incident.
 

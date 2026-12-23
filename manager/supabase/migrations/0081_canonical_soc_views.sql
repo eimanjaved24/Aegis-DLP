@@ -3,11 +3,11 @@
 -- existing function. Each function returns one JSON document, bounded in size.
 -- Only the service role can run them; the API (routes/central.js) checks the
 -- caller's role (admin, auditor or super_admin, with MFA) before calling.
--- Needs migrations 0069 to 0075.
+-- Needs migrations 0074 to 0080.
 --
--- One earlier function is replaced: canonical_incident_context (0075) listed a user once per
+-- One earlier function is replaced: canonical_incident_context (0080) listed a user once per
 -- attribution (confirmed and inferred), so one person appeared twice. It now lists each user once,
--- with the strongest attribution seen. Rollback for that function: re-run its definition from 0075.
+-- with the strongest attribution seen. Rollback for that function: re-run its definition from 0080.
 --
 -- Rollback:
 --   drop function if exists public.canonical_soc_failures(integer);

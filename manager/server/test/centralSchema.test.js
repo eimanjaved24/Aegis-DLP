@@ -1,5 +1,5 @@
-// Central Security Event Processing Engine, Phase 1: migration 0069 on the
-// real migrated schema (all 0001..0069 applied to PGlite).
+// Central Security Event Processing Engine, Phase 1: migration 0074 on the
+// real migrated schema (all 0001..0074 applied to PGlite).
 //
 // What this proves: the table refuses what the application layer is meant to
 // keep out even if the application layer regresses; the SQL functions are
@@ -16,7 +16,7 @@ const { createMigratedDb, createEndpoint } = require('./helpers/migratedDb');
 const { makeRpcClient } = require('./helpers/uebaDb');
 const central = require('../src/lib/central');
 
-const MIGRATION = path.join(__dirname, '..', '..', 'supabase', 'migrations', '0069_canonical_security_events.sql');
+const MIGRATION = path.join(__dirname, '..', '..', 'supabase', 'migrations', '0074_canonical_security_events.sql');
 const NOW = new Date('2026-12-14T12:00:00.000Z');
 const ID = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -44,10 +44,10 @@ before(async () => {
 });
 after(async () => { await db.close(); });
 
-describe('migration 0069', () => {
+describe('migration 0074', () => {
   test('is present, additive, and safe to apply twice', async () => {
     const files = fs.readdirSync(path.dirname(MIGRATION)).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
-    assert.ok(files.includes('0069_canonical_security_events.sql'));
+    assert.ok(files.includes('0074_canonical_security_events.sql'));
     const sql = fs.readFileSync(MIGRATION, 'utf8');
     await db.exec(sql);
     await db.exec(sql);

@@ -1,5 +1,5 @@
 // Central engine, Phase 3: context snapshots for stored canonical events.
-// The work is one set-based SQL statement (migration 0071); this only drives it.
+// The work is one set-based SQL statement (migration 0076); this only drives it.
 // Opt-in: CENTRAL_ENRICHMENT_ENABLED=true.
 
 // Never throws: { enriched, error? }.

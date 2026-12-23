@@ -6,7 +6,7 @@ const { logAuditAction } = require('../lib/auditLog');
 const router = express.Router();
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// incidents_source_check (latest restatement: migration 0074).
+// incidents_source_check (latest restatement: migration 0079).
 const VALID_SOURCES = new Set([
   'usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'phishing_url', 'pii_discovery', 'screen_text', 'phishing_email', 'bluetooth',
   'network', 'screenshot', 'webcam', 'correlation',

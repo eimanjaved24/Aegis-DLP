@@ -243,10 +243,10 @@ describe('decideIncidents (migrated database)', () => {
     assert.match((await decideIncidents({ client: down, config: cfg(), logger: quiet })).error, /connection refused/);
   });
 
-  test('migration 0074 corrects Phase 5 groups that were strong on user and time alone, and is safe to apply twice', async () => {
+  test('migration 0079 corrects Phase 5 groups that were strong on user and time alone, and is safe to apply twice', async () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const old = (await createMigratedDb((f) => f < '0074')).db;
+    const old = (await createMigratedDb((f) => f < '0079')).db;
     try {
       const e = await createEndpoint(old);
       const mk = (rule) => old.query(`insert into public.canonical_correlation_groups
@@ -254,7 +254,7 @@ describe('decideIncidents (migrated database)', () => {
         values ($1, 1, $2, 'confirmed', 'strong', 70, now(), now(), array['network'], 5, now(), '{"score":{"limits":[]}}'::jsonb)`, [rule, e]);
       await mk('repeated_violations_cross_module');
       await mk('sensitive_file_to_usb');
-      const sql = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0074_canonical_incidents.sql'), 'utf8');
+      const sql = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0079_canonical_incidents.sql'), 'utf8');
       await old.exec(sql);
       await old.exec(sql);
       const rows = (await old.query('select rule_id, strength, rule_version, explanation from public.canonical_correlation_groups order by rule_id')).rows;

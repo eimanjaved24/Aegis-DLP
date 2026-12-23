@@ -5,7 +5,7 @@ Read-only. Nothing here changes an event, a group, an incident or any setting.
 ## Where it is
 * Console tab **Security Intelligence** (admin, auditor, super_admin; the same roles as UEBA). With no group assigned it appears under **More**.
 * API `GET /api/central/*` in `manager/server/src/routes/central.js`. `read_only` gets 403, a missing token 401, and admin roles need MFA
-  (aal2), the same rules as the rest of the console. Data comes from functions only the service role can run (migration 0076).
+  (aal2), the same rules as the rest of the console. Data comes from functions only the service role can run (migration 0081).
 
 ## Screens
 | Screen | Shows |

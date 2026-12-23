@@ -3,7 +3,7 @@
 -- severity, correlation and incident membership. It adds no risk score, writes
 -- to no ueba_* table, and changes no UEBA function. UEBA keeps baselines,
 -- anomalies, persistence, user risk and behavioural alerts exactly as before.
--- Needs the UEBA migrations (0044 onward) and 0069 to 0074.
+-- Needs the UEBA migrations (0044 onward) and 0074 to 0079.
 --
 -- Rollback:
 --   set CENTRAL_UEBA_LINK_ENABLED=false, then
