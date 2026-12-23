@@ -347,6 +347,11 @@ public sealed class BrowserUploadAttemptTracker
 
     public int Pending { get { lock (_lock) return _attempts.Count; } }
 
+    // Central Enforcement Engine: the extension carries out block / warn in
+    // the browser; the outcome it reported is recorded there (never executed
+    // again by the agent). Null = not recorded (tests, older wiring).
+    public Enforcement.IEnforcementEngine? EnforcementEngine { get; set; }
+
     // False if the attempt id is already known (a replayed evaluate) or the
     // tracker is full.
     public bool DecisionRequested(BxEvaluate ev, BxHostHello host)
@@ -503,6 +508,53 @@ public sealed class BrowserUploadAttemptTracker
         };
     }
 
+    // One enforcement result per upload attempt (not per file), only where
+    // the policy asked for enforcement: block or warn.
+    internal static (string Action, Enforcement.AdapterOutcome Outcome)? EnforcementOutcomeOf(string status, bool verified, string? detail)
+    {
+        static Enforcement.AdapterOutcome Ok(string code, string text, bool v) => Enforcement.AdapterOutcome.Success(code, text, v);
+        static Enforcement.AdapterOutcome Bad(string code, string text, bool attempted) => Enforcement.AdapterOutcome.Fail(code, text, attempted);
+        var block = Enforcement.EnforcementActions.Block;
+        var warn = Enforcement.EnforcementActions.WarnUser;
+        return status switch
+        {
+            BrowserUploadPhase2Enforcement.Blocked => (block, Ok("upload_withheld", detail ?? "the extension kept the files from the page", verified)),
+            BrowserUploadPhase2Enforcement.FallbackBlocked => (block, Ok("fallback_blocked", detail ?? "blocked by the extension's fail-closed fallback (no agent decision)", false)),
+            BrowserUploadPhase2Enforcement.OutcomeUnverified => (block, Ok("block_unverified", detail ?? "a block was reported without this decision's token", false)),
+            BrowserUploadPhase2Enforcement.EnforcementFailed => (block, Bad("upload_not_prevented", detail ?? "the extension did not prevent the upload", true)),
+            BrowserUploadPhase2Enforcement.OutcomeNotReported => (block, Bad("outcome_not_reported", detail ?? "the extension did not report what it did; the effect is unknown", false)),
+            BrowserUploadPhase2Enforcement.WarnedNotified => (warn, Ok("warned_notified", detail ?? "the extension showed a warning", false)),
+            BrowserUploadPhase2Enforcement.WarnedProceeded => (warn, Ok("warned_user_proceeded", detail ?? "the user continued after the warning", true)),
+            BrowserUploadPhase2Enforcement.WarnedCancelled => (warn, Ok("warned_user_cancelled", detail ?? "the user cancelled after the warning", true)),
+            _ => null,
+        };
+    }
+
+    private void RecordEnforcement(BxEvaluate ev, BrowserUploadAttemptDecision d, string status, bool verified, string? detail)
+    {
+        if (EnforcementEngine is null || EnforcementOutcomeOf(status, verified, detail) is not { } r) return;
+        try
+        {
+            EnforcementEngine.RecordModuleOutcome(new Enforcement.EnforcementRequest
+            {
+                RequestId = Guid.NewGuid().ToString(),
+                Origin = Enforcement.EnforcementOrigins.ModuleReported,
+                SourceModule = "browser_upload",
+                Action = r.Action,
+                TargetType = Enforcement.EnforcementTargetTypes.BrowserUpload,
+                TargetId = "attempt:" + ev.Id,
+                Policy = new Enforcement.EnforcementPolicyRef(PolicyId: d.Snapshot.PolicyId, ReasonCode: d.EffectiveAction),
+                ReasonCode = status,
+                RequestedAt = new DateTimeOffset(d.DecidedAt, TimeSpan.Zero),
+                IdempotencyKey = "browser_upload:" + ev.Id,
+            }, r.Outcome, adapterName: "browser-extension");
+        }
+        catch (Exception)
+        {
+            // Recording never changes the upload decision or its event.
+        }
+    }
+
     private static void AppendFinal(List<BrowserUploadStateEntry> states, string final, string at)
     {
         if (final == BrowserUploadStates.AllowedToProceed)
@@ -523,6 +575,7 @@ public sealed class BrowserUploadAttemptTracker
         var final = states[^1].State;
         var inScope = d.Files.Where(f => f.InScope).ToList();
         if (inScope.Count == 0) return;
+        RecordEnforcement(ev, d, status, verified, detail);
         var alert = status is not (BrowserUploadPhase2Enforcement.Allowed or BrowserUploadPhase2Enforcement.MonitorOnly
             or BrowserUploadPhase2Enforcement.NotEnforced or BrowserUploadPhase2Enforcement.Superseded);
         for (var i = 0; i < d.Files.Count; i++)

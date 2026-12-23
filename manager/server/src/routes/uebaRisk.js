@@ -23,6 +23,12 @@ const express = require('express');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { supabase } = require('../lib/supabaseClient');
 const readModel = require('../lib/ueba/api/readModel');
+const { getCompositeRisk } = require('../lib/ueba/risk/compositeService');
+const settingsLib = require('../lib/ueba/risk/riskSettings');
+const { getDeviceRisk } = require('../lib/ueba/risk/deviceService');
+const esc = require('../lib/ueba/risk/escalationService');
+const { getRanking } = require('../lib/ueba/risk/rankingService');
+const { getSessionRisk } = require('../lib/ueba/risk/sessionService');
 const { loadPipelineConfigFromEnv } = require('../lib/ueba/risk/scheduler');
 const baselineService = require('../lib/ueba/baseline/service');
 
@@ -73,6 +79,47 @@ router.get('/ueba/risk/users', ...guard, handle('users', (req) =>
 
 router.get('/ueba/risk/users/:userId', ...guard, handle('users/:userId', (req) =>
   readModel.getRiskUser(supabase, req.params.userId)));
+
+router.get('/ueba/risk/users/:userId/composite', ...guard, handle('users/:userId/composite', (req) =>
+  getCompositeRisk(supabase, req.params.userId)));
+
+router.get('/ueba/risk/devices/:endpointId', ...guard, handle('devices/:endpointId', (req) =>
+  getDeviceRisk(supabase, req.params.endpointId)));
+
+router.get('/ueba/risk/sessions/:endpointId/:sessionKey', ...guard, handle('sessions/:endpointId/:sessionKey', (req) =>
+  getSessionRisk(supabase, req.params.endpointId, req.params.sessionKey)));
+
+router.get('/ueba/risk/ranking', ...guard, handle('ranking', (req) => getRanking(supabase, req.query)));
+
+router.get('/ueba/risk/escalations', ...guard, handle('escalations', (req) => esc.listEscalations(supabase, req.query)));
+
+const adminOnly = [requireAuth, requireRole(['admin', 'super_admin'])];
+router.post('/ueba/risk/escalations/evaluate', ...adminOnly, handle('escalations/evaluate', () => esc.evaluateEscalations(supabase)));
+for (const action of ['acknowledge', 'resolve']) {
+  router.post(`/ueba/risk/escalations/:id/${action}`, ...adminOnly, handle(`escalations/:id/${action}`, async (req) => {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) throw new readModel.UebaInputError('id must be a UUID');
+    const note = req.body?.note;
+    if (note !== undefined && (typeof note !== 'string' || note.length > 500)) throw new readModel.UebaInputError('note must be text up to 500 characters');
+    return esc.actOnEscalation(supabase, req.params.id, action, req.user.id, note);
+  }));
+}
+
+router.get('/ueba/risk/settings', ...guard, handle('settings', async () => {
+  const active = await settingsLib.getActiveSettings(supabase, Infinity);
+  return { version: active.version, settings: active.settings, effective: active.resolved, versions: await settingsLib.listVersions(supabase) };
+}));
+
+// Changing settings is admin-level: auditors can read but not write.
+router.put('/ueba/risk/settings', requireAuth, requireRole(['admin', 'super_admin']), async (req, res) => {
+  try {
+    const out = await settingsLib.saveSettings(supabase, req.user.id, req.body?.settings, req.body?.note);
+    return res.status(200).json(out);
+  } catch (err) {
+    if (err instanceof settingsLib.SettingsError) return res.status(400).json({ error: err.message });
+    console.error('[ueba-risk] settings update failed:', err.message);
+    return res.status(500).json({ error: 'internal error' });
+  }
+});
 
 router.get('/ueba/risk/users/:userId/history', ...guard, handle('users/:userId/history', (req) =>
   readModel.listRiskHistory(supabase, req.params.userId, req.query, new Date())));

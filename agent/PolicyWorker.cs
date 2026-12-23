@@ -35,6 +35,8 @@ public class PolicyWorker : BackgroundService
     private readonly ScreenTextPolicyState _screenTextPolicyState;
     private readonly ScreenshotPolicyState? _screenshotPolicyState;
     private readonly UserActivityPolicyState? _userActivityPolicyState;
+    private readonly BrowserSensingPolicyState? _browserSensingState;
+    private readonly WebcamPolicyState? _webcamPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
 
     public PolicyWorker(
@@ -52,8 +54,12 @@ public class PolicyWorker : BackgroundService
         ScreenTextPolicyState screenTextPolicyState,
         IOptionsMonitor<AgentOptions> options,
         ScreenshotPolicyState? screenshotPolicyState = null,
-        UserActivityPolicyState? userActivityPolicyState = null)
+        UserActivityPolicyState? userActivityPolicyState = null,
+        BrowserSensingPolicyState? browserSensingState = null,
+        WebcamPolicyState? webcamPolicyState = null)
     {
+        _webcamPolicyState = webcamPolicyState;
+        _browserSensingState = browserSensingState;
         _screenshotPolicyState = screenshotPolicyState;
         _userActivityPolicyState = userActivityPolicyState;
         _logger = logger;
@@ -250,6 +256,10 @@ public class PolicyWorker : BackgroundService
         // cached policy per observation; this only reports what applies.
         // Nothing is enforced -- "block" is recorded as a decision only.
         var bu = BrowserUploadPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        if (_browserSensingState is not null)
+        {
+            _browserSensingState.UploadsActive = bu.Active; // file dialogs, sensed by the session helper
+        }
         _logger.LogInformation(
             "[POLICY] monitor_browser_uploads = {Active} (action {Action}, scope {Scope}, min classification {MinClass}, {Detectors} PII detector(s), " +
             "{BlockedDest} blocked / {AllowedDest} allowed destination(s), incomplete scan {Incomplete}, unknown destination {UnknownDest}); " +
@@ -405,6 +415,15 @@ public class PolicyWorker : BackgroundService
             "[POLICY] monitor_user_activity = {Active} (sessions {Sessions}, idle {Idle} after {Threshold}s, applications {Apps}; {Excluded} excluded user(s)).",
             userActivity.Active, ua.TrackSessions, ua.TrackIdle, ua.IdleThresholdSeconds, ua.TrackApplications, ua.ExcludedUsers.Count);
 
+        // Webcam security: log only. The camera is opened by the session
+        // helper's worker, and only in the active, unlocked console session.
+        var webcam = WebcamPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
+        _webcamPolicyState?.Apply(webcam);
+        _logger.LogInformation(
+            "[POLICY] monitor_webcam = {Active} (log only; camera {Camera}, every {Interval}s, throttle {Throttle}s; {Monitored} monitored / {Excluded} excluded user(s)).",
+            webcam.Active, webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
+            webcam.Settings.MonitoredUsers.Count, webcam.Settings.ExcludedUsers.Count);
+
         foreach (var item in policy.Policies)
         {
             if (item.Type != "block_usb_storage" && item.Type != "block_file_copy" && item.Type != "detect_phishing_url"
@@ -418,7 +437,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != BrowserUploadPolicyTypes.MonitorBrowserUploads
                 && item.Type != NetworkPolicyTypes.MonitorNetwork
                 && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block
-                && item.Type != "monitor_user_activity")
+                && item.Type != "monitor_user_activity"
+                && item.Type != WebcamPolicyTypes.MonitorWebcam)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

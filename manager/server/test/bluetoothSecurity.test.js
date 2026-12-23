@@ -289,6 +289,18 @@ describe('migration 0040 in PostgreSQL', () => {
     }
   });
 
+  test('decision provenance (0060): stored when sent, optional, and validated', async () => {
+    const h = 'd'.repeat(64);
+    const decision = '7a1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f';
+    const ok = await post([btEvent({ occurred_at: '2026-12-14T09:00:01.000Z', policy_version: 2, policy_content_hash: h, policy_decision_id: decision })]);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const row = (await db.query('select policy_version, policy_content_hash, policy_decision_id from public.bluetooth_device_events where endpoint_id = $1', [endpointId])).rows[0];
+    assert.deepEqual([row.policy_version, row.policy_content_hash, row.policy_decision_id], [2, h, decision]);
+    const bad = await post([btEvent({ occurred_at: '2026-12-14T09:00:02.000Z', policy_version: 2 })]);
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /need the policy_decision_id/);
+  });
+
   test('events are stored once; incidents only for alerting discovered / paired / policy_applied rows', async () => {
     const t = (n) => `2026-10-11T09:00:0${n}.000Z`;
     const k = (n) => `bt-${String(n).repeat(24).slice(0, 24)}`;

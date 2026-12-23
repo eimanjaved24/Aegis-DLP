@@ -1,0 +1,8 @@
+# Template for a Roboflow Universe export. Copy, rename, and edit.
+# Open the export's data.yaml, read its `names:` list, and map each index.
+# Check the project's license on its Universe page BEFORE using the data.
+mapping:
+  0: phone         # e.g. "cell phone"
+  1: null          # e.g. "laptop"  -> dropped
+  2: camera        # e.g. "camera"
+unmapped: error

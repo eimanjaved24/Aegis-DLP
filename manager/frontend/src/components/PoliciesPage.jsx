@@ -5,6 +5,7 @@ import { useGroups } from '../hooks/useGroups';
 import { useAuth } from '../hooks/useAuth';
 import { deletePolicy, fetchPolicySyncStatus } from '../lib/api';
 import PolicyFormModal from './PolicyFormModal';
+import PolicyVersionsModal from './PolicyVersionsModal';
 import { ModeBadge } from './PolicyTypeSelect';
 import { EXTRA_TYPE_LABELS, policyTypeInfo } from '../lib/policyTypes';
 
@@ -39,6 +40,7 @@ export default function PoliciesPage() {
   const [expandedId, setExpandedId] = useState(null);
   const [syncStatusById, setSyncStatusById] = useState({});
   const [syncLoadingId, setSyncLoadingId] = useState(null);
+  const [historyPolicy, setHistoryPolicy] = useState(null);
 
   const endpointById = useMemo(() => {
     const map = new Map();
@@ -129,6 +131,7 @@ export default function PoliciesPage() {
               <Th>Type</Th>
               <Th>Target</Th>
               <Th>Enabled</Th>
+              <Th>Version</Th>
               <Th>Last Updated</Th>
               <Th>Sync Status</Th>
               {canWrite && <Th>Actions</Th>}
@@ -137,7 +140,7 @@ export default function PoliciesPage() {
           <tbody className="divide-y divide-slate-100 bg-white">
             {policies.length === 0 && (
               <tr>
-                <td colSpan={canWrite ? 7 : 6} className="px-4 py-6 text-center text-slate-400">
+                <td colSpan={canWrite ? 8 : 7} className="px-4 py-6 text-center text-slate-400">
                   No policies yet.
                 </td>
               </tr>
@@ -164,6 +167,16 @@ export default function PoliciesPage() {
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {policy.enabled ? 'Yes' : 'No'}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                    {policy.version ? `v${policy.version}` : '—'}
+                    <button
+                      type="button"
+                      onClick={() => setHistoryPolicy(policy)}
+                      className="ml-2 text-slate-600 underline hover:text-slate-900"
+                    >
+                      History
+                    </button>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                     {new Date(policy.updated_at).toLocaleString()}
@@ -203,7 +216,7 @@ export default function PoliciesPage() {
                 </tr>
                 {expandedId === policy.id && (
                   <tr>
-                    <td colSpan={canWrite ? 7 : 6} className="bg-slate-50 px-4 py-3">
+                    <td colSpan={canWrite ? 8 : 7} className="bg-slate-50 px-4 py-3">
                       <SyncStatusDetail
                         loading={syncLoadingId === policy.id}
                         data={syncStatusById[policy.id]}
@@ -216,6 +229,15 @@ export default function PoliciesPage() {
           </tbody>
         </table>
       </div>
+
+      {historyPolicy && (
+        <PolicyVersionsModal
+          policy={historyPolicy}
+          canWrite={canWrite}
+          onClose={() => setHistoryPolicy(null)}
+          onRolledBack={() => setSyncStatusById({})}
+        />
+      )}
 
       {showForm && (
         <PolicyFormModal

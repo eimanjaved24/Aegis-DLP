@@ -1,7 +1,7 @@
 # Central Security Engine: Test Results
 
 Scope: **Phase 1** only. Run on a Linux sandbox against the 2026-12-14 snapshot of the repository, Node 22, PGlite
-(in-process PostgreSQL) with migrations 0001 to 0060 applied. Serial execution (`--test-concurrency=1`).
+(in-process PostgreSQL) with migrations 0001 to 0069 applied. Serial execution (`--test-concurrency=1`).
 
 **These are synthetic fixtures against a local PostgreSQL emulation.** They are not Windows agent validation, not a
 run against hosted Supabase, and not a test of the live Express ingestion routes (Phase 2).
@@ -37,7 +37,7 @@ Bugs the tests found in the new code while writing it: the validator could throw
 
 The one failure is a **pre-existing flaky test, not caused by this work**: `test/uebaDb.test.js`, suite
 "data quality in the database path" (a different subtest fails on different runs: the cursor-advance test and the
-`pre_ueba` test). Evidence: with migration 0060 removed it also fails intermittently (1 of 6 runs without 0060,
+`pre_ueba` test). Evidence: with migration 0069 removed it also fails intermittently (1 of 6 runs without 0069,
 2 of 6 with it). The first subtest asserts a sync cursor id between two rows inserted at nearly the same instant,
 and ties are broken by random UUIDs. It was left unmodified (outside this module).
 
@@ -51,7 +51,7 @@ and ties are broken by random UUIDs. It was left unmodified (outside this module
 
 ## Phase 2 run (2026-12-17, Linux, PGlite, synthetic data)
 * Central tests: 109 passed, 0 failed (includes a POST to each of the 13 live agent routes, outage/retry, late row,
-  poison row, replay, permissions, 0061 upgrade).
+  poison row, replay, permissions, 0070 upgrade).
 * Full server suite, run in parts: 1,739 passed, 0 failed.
 * Not run: hosted Supabase, real Windows agent, load test.
 
@@ -75,7 +75,7 @@ and ties are broken by random UUIDs. It was left unmodified (outside this module
 ## Phase 6 run (2026-12-19, Linux, PGlite, synthetic data)
 * Central tests: 193 passed, 0 failed (17 for incidents: policy, one incident per scenario, idempotent re-run, alert shape, update without
   notification, escalation once per level, reopen and dismissal, weak groups, skipped groups, stale and repeated decisions, untouched triggers and
-  sources, permissions, the 0065 data correction).
+  sources, permissions, the 0074 data correction).
 * Full server suite, run in parts: 1,823 passed, 0 failed.
 * Not run: a Supabase project, the real notifier or Alert Center, real USB/browser/network data.
 

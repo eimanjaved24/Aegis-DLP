@@ -1,6 +1,6 @@
 # Central incident decisions and alert integration (Phase 6)
 
-Code: `manager/server/src/lib/central/incidentDecision.js` (policy, pure) and `canonical_incident_apply` (migration 0065, writes).
+Code: `manager/server/src/lib/central/incidentDecision.js` (policy, pure) and `canonical_incident_apply` (migration 0074, writes).
 Switches: `CENTRAL_INCIDENTS_ENABLED=true` (create and update incidents), `CENTRAL_INCIDENT_ALERTS=true` (also write alerts).
 Both default to false. Needs Phase 5 on.
 

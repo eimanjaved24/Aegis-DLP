@@ -102,15 +102,15 @@ describe('central sync', () => {
   });
 });
 
-test('migration 0061 backfills old phishing rows and is safe to apply twice', async () => {
+test('migration 0070 backfills old phishing rows and is safe to apply twice', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const old = (await createMigratedDb((f) => f < '0061')).db;
+  const old = (await createMigratedDb((f) => f < '0070')).db;
   try {
     const ep = await createEndpoint(old);
     await old.query(`insert into public.phishing_url_events (endpoint_id, url, host, browser_process_name, browser_process_id, match_type, blocklist_source, notes, occurred_at)
       values ($1, 'https://evil.example/', 'evil.example', 'msedge.exe', 1, 'blocklist', 'urlhaus', 'n', '2026-01-02T03:04:05Z')`, [ep]);
-    const sql = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0061_canonical_sync.sql'), 'utf8');
+    const sql = fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0070_canonical_sync.sql'), 'utf8');
     await old.exec(sql);
     await old.exec(sql);
     const row = (await old.query('select received_at = occurred_at as same from public.phishing_url_events')).rows[0];

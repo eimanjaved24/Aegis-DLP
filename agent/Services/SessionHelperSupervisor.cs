@@ -20,6 +20,11 @@ public interface IHelperInstance
 
     Task UpdatePolicyAsync(HelperPolicy policy, CancellationToken ct);
 
+    // Shows a user notification in this helper's session (null = no answer:
+    // not connected, or no report in time). Default for helpers without it.
+    Task<UserNotificationResult?> NotifyAsync(UserNotification notification, TimeSpan timeout, CancellationToken ct) =>
+        Task.FromResult<UserNotificationResult?>(null);
+
     // Asks the helper to shut down, then terminates it if it doesn't.
     // After this returns the helper process is gone.
     Task StopAsync(CancellationToken ct);
@@ -40,7 +45,8 @@ public interface IInteractiveSessionSource
 // a policy needs one, and none otherwise.
 //
 //   * Nothing starts merely because the agent starts: with monitor_clipboard,
-//     block_sensitive_clipboard and detect_screen_text all off, no helper
+//     block_sensitive_clipboard, detect_screen_text and the screenshot,
+//     user-activity, phishing-URL, browser-upload and webcam policies all off, no helper
 //     process exists and no session is even enumerated.
 //   * Logon / session switch: a new active session gets a helper on the next
 //     tick. Logoff / disconnect: its helper is stopped.
@@ -102,6 +108,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly ScreenshotPolicyState? _screenshotPolicy;
     private readonly Action<InteractiveSessionInfo>? _onHelperFailed;
     private readonly UserActivityPolicyState? _userActivityPolicy;
+    private readonly BrowserSensingPolicyState? _browserPolicy;
+    private readonly WebcamSessionGate? _webcam;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -118,8 +126,18 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // screenshot security reports blocking that is not in effect.
         Action<InteractiveSessionInfo>? onHelperFailed = null,
         // monitor_user_activity: idle / foreground sensing in the helper.
-        UserActivityPolicyState? userActivityPolicy = null)
+        UserActivityPolicyState? userActivityPolicy = null,
+        // detect_phishing_url / monitor_browser_uploads: browser sensing in the helper.
+        BrowserSensingPolicyState? browserPolicy = null,
+        // monitor_webcam: which session, if any, may use the camera.
+        WebcamSessionGate? webcam = null)
     {
+        _webcam = webcam;
+        if (_webcam is not null)
+        {
+            _webcam.Changed += () => _wake.Release(); // a lock stops the camera without waiting for the poll
+        }
+        _browserPolicy = browserPolicy;
         _userActivityPolicy = userActivityPolicy;
         _logoffs = logoffs;
         _screenshotPolicy = screenshotPolicy;
@@ -138,6 +156,12 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     internal IReadOnlyCollection<int> RunningSessions => _running.Keys;
 
+    // Thread-safe view of the running helpers for other services (user
+    // notifications); refreshed after every tick and stop.
+    private IHelperInstance[] _published = Array.Empty<IHelperInstance>();
+    public IReadOnlyList<IHelperInstance> RunningHelpers => Volatile.Read(ref _published);
+    private void Publish() => Volatile.Write(ref _published, _running.Values.Select(v => v.Instance).ToArray());
+
     public HelperPolicy CurrentHelperPolicy()
     {
         var clipboard = _clipboardPolicy.Current;
@@ -148,13 +172,19 @@ public sealed class SessionHelperSupervisor : BackgroundService
             ScreenIntervalSeconds: Math.Clamp(_options.CurrentValue.ScreenTextIntervalSeconds, 5, 86_400),
             Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null,
             Screenshot: _screenshotPolicy?.Current.ToHelperPolicy(),
-            UserActivity: _userActivityPolicy?.Current.HelperPolicy);
+            UserActivity: _userActivityPolicy?.Current.HelperPolicy,
+            Browser: _browserPolicy?.ToHelperPolicy(_options.CurrentValue.PhishingUrlPollIntervalSeconds));
     }
+
+    // The same for every session, except the webcam part: at most one session
+    // may use the camera.
+    private HelperPolicy PolicyFor(HelperPolicy common, InteractiveSessionInfo session) =>
+        _webcam is { PolicyActive: true } ? common with { Webcam = _webcam.HelperPolicyFor(session) } : common;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation(
-            "Session helper supervisor starting (no helper runs unless monitor_clipboard, block_sensitive_clipboard or detect_screen_text is enabled).");
+            "Session helper supervisor starting (no helper runs unless a clipboard, screen-text, screenshot, user-activity, phishing-URL, browser-upload or webcam policy is enabled).");
 
         try
         {
@@ -192,8 +222,26 @@ public sealed class SessionHelperSupervisor : BackgroundService
 
     internal async Task TickAsync(CancellationToken ct)
     {
+        try
+        {
+            await TickCoreAsync(ct);
+        }
+        finally
+        {
+            Publish();
+        }
+    }
+
+    private async Task TickCoreAsync(CancellationToken ct)
+    {
         var policy = CurrentHelperPolicy();
-        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null;
+        // KeepSessionHelperForNotifications: also run helpers (with every
+        // sensor off) so user warnings can be shown without any of the
+        // helper-based policies; off by default.
+        var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null
+            || policy.Browser is not null
+            || _webcam is { PolicyActive: true }
+            || _options.CurrentValue.KeepSessionHelperForNotifications;
         var now = UtcNow();
 
         while (_logoffs?.TryTake(out var loggedOff) == true)
@@ -211,7 +259,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         {
             if (_running.Count > 0)
             {
-                await StopAllAsync("no clipboard, screen-text, screenshot or user-activity policy is enabled");
+                await StopAllAsync("no policy that needs a helper is enabled");
             }
             _backoff.Clear();
             _ending.Clear();
@@ -259,11 +307,12 @@ public sealed class SessionHelperSupervisor : BackgroundService
                 continue;
             }
 
-            if (instance.Policy != policy)
+            var own = PolicyFor(policy, session);
+            if (instance.Policy != own)
             {
                 try
                 {
-                    await instance.UpdatePolicyAsync(policy, ct);
+                    await instance.UpdatePolicyAsync(own, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -300,7 +349,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
             }
 
             _logger.LogInformation("[HELPER] Session {Session}: starting helper.", sessionId);
-            _running[sessionId] = (_factory.Start(session, policy), now);
+            _running[sessionId] = (_factory.Start(session, PolicyFor(policy, session)), now);
         }
 
         foreach (var stale in _backoff.Keys.Where(id => !active.ContainsKey(id)).ToList())
@@ -338,6 +387,18 @@ public sealed class SessionHelperSupervisor : BackgroundService
     }
 
     internal async Task StopAllAsync(string reason)
+    {
+        try
+        {
+            await StopAllCoreAsync(reason);
+        }
+        finally
+        {
+            Publish();
+        }
+    }
+
+    private async Task StopAllCoreAsync(string reason)
     {
         foreach (var sessionId in _running.Keys.ToList())
         {

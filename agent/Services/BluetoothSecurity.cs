@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -404,7 +405,9 @@ public sealed record BluetoothPolicySnapshot(
     BluetoothSecuritySettings Settings,
     string? ResolvedHash,
     string? MonitorPolicyId,
-    string? BlockPolicyId)
+    string? BlockPolicyId,
+    // The policy decisions are attributed to (same one PolicyId names).
+    PolicyProvenance? Provenance = null)
 {
     public static readonly BluetoothPolicySnapshot Off = new(false, false, BluetoothSecuritySettings.Default, null, null, null);
 
@@ -420,7 +423,8 @@ public sealed record BluetoothPolicySnapshot(
         var monitor = Enabled(BluetoothPolicyTypes.MonitorBluetoothDevices);
         var block = Enabled(BluetoothPolicyTypes.BlockBluetoothDevices);
         return new BluetoothPolicySnapshot(monitor is not null, block is not null,
-            BluetoothSecuritySettings.From(block?.BluetoothConfig, monitor?.BluetoothConfig), resolvedHash, monitor?.Id, block?.Id);
+            BluetoothSecuritySettings.From(block?.BluetoothConfig, monitor?.BluetoothConfig), resolvedHash, monitor?.Id, block?.Id,
+            PolicyProvenance.Of(block ?? monitor, resolvedHash));
     }
 }
 
@@ -429,6 +433,25 @@ public sealed record BluetoothPolicySnapshot(
 // ------------------------------------------------------------------------------------------
 
 public sealed record BluetoothDecision(string Action, string Reason, string? MatchedRule);
+
+// Bluetooth rules as registered with the central evaluator; pure delegation
+// to BluetoothPolicyEvaluator.
+public sealed class BluetoothPolicyRuleSet : IPolicyRuleSet<BluetoothPolicySnapshot, BluetoothDevice, BluetoothDecision>
+{
+    public static readonly BluetoothPolicyRuleSet Instance = new();
+    public string Module => "bluetooth";
+    public PolicyProvenance ProvenanceOf(BluetoothPolicySnapshot s, BluetoothDecision? d) => s.Provenance ?? PolicyProvenance.None with { ResolvedHash = s.ResolvedHash };
+    public bool Applies(BluetoothPolicySnapshot s) => s.WatchingActive;
+    // block_bluetooth_devices remediates after pairing; monitor only reports.
+    public string EnforcementModeOf(BluetoothPolicySnapshot s) => s.EnforcementActive ? PolicyEnforcementModes.Enforced : PolicyEnforcementModes.Observational;
+    public BluetoothDecision Evaluate(BluetoothPolicySnapshot s, BluetoothDevice d) => BluetoothPolicyEvaluator.Evaluate(s, d);
+    public (string Action, string ModuleAction, string Reason, string Explanation, string? MatchedRule) Describe(BluetoothDecision d) => (
+        d.Action switch { BluetoothActions.Block => PolicyActions.Block, BluetoothActions.Alert => PolicyActions.Warn, _ => PolicyActions.Allow },
+        d.Action, d.Reason, $"{d.Action} ({d.Reason}{(d.MatchedRule is null ? "" : ": " + d.MatchedRule)})", d.MatchedRule);
+    // No fail-open/fail-closed setting; a rule exception used to abort the
+    // scan. Kept: no new decision, the device keeps its state (fail-static).
+    public BluetoothDecision? OnEvaluationFailure(BluetoothPolicySnapshot s, BluetoothDevice d, Exception e) => null;
+}
 
 public static class BluetoothPolicyEvaluator
 {

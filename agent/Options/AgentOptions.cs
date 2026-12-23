@@ -132,6 +132,12 @@ public class AgentOptions
     // logon, logoff or policy change reaches the helpers.
     public int SessionHelperPollIntervalSeconds { get; set; } = 5;
 
+    // Run the per-session helper (all sensors off) even when no clipboard,
+    // screen-text, screenshot or user-activity policy needs it, so user
+    // warnings from the enforcement engine can be shown. Off by default:
+    // without a helper a warning is reported "unavailable", never "shown".
+    public bool KeepSessionHelperForNotifications { get; set; }
+
     // How often the helper OCRs the foreground window while
     // detect_screen_text is on. Clamped to 5s..24h. The replacement for
     // split/screen-ocr's ScreenScanIntervalSeconds; it only applies while the
@@ -145,6 +151,10 @@ public class AgentOptions
     // How often queued screenshot security events are uploaded
     // (POST /api/agents/screenshot-events). Floor 5 s.
     public int ScreenshotEventFlushIntervalSeconds { get; set; } = 15;
+
+    // How often queued webcam security events are uploaded
+    // (POST /api/agents/webcam-events). Floor 5 s.
+    public int WebcamEventFlushIntervalSeconds { get; set; } = 15;
 
     // Self-protection / secure comms (spec P): explicit, deliberate opt-out
     // for the HTTPS requirement below. Defaults to false -- an operator has

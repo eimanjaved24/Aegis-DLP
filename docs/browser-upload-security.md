@@ -45,6 +45,10 @@ Code:
 
 ### Pipeline and threading
 
+The installed service runs in Session 0 and cannot see any user's windows. There, the dialog watcher and the address-bar read run in the per-session helper (`BrowserHelperSensors`), only while a `monitor_browser_uploads` policy is enabled. The helper sends the selected paths and the page's host over its pipe; `BrowserUploadDetector.OnHelperFiles` checks the browser belongs to that session, applies the scope, and continues at step 2. Step 1 below is the in-process path, used only by an agent started by hand in a user session.
+
+The dialog's name field usually holds a name only: no folder, and no extension either while Explorer hides known extensions (the Windows default). `FileDialogPathResolver` looks the name up in the newest entries of the user's own recent-files list (`OpenSavePidlMRU`), which the dialog updates when Open is clicked. If that finds nothing (for example, the dialog was cancelled), the bare name is kept: without an extension it is outside the `monitored_extensions` scope, and without a folder it can't be hashed or scanned.
+
 1. **On the UI Automation thread.** `OnDetection` reads the address bar immediately, because the page can change a moment later. It then reduces the text to a host and calls a non-blocking `TryWrite` into a bounded channel (`BrowserUploadAnalysisQueueCapacity`, default 32).
 2. **On one background worker.** The slow part runs off the UI Automation thread: metadata, hash, format detection, content scan, PII, classification, decision and risk (`BrowserUploadObservationProcessor`). The finished event goes into the durable encrypted queue.
 3. **When the channel is full, or analysis throws.** The observation is still recorded, with `hash_status = not_attempted`, `hash_skip_reason = not_analyzed` and `content_scan_status = failed`. It is never dropped silently and never reported clean.

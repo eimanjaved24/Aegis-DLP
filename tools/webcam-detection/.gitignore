@@ -1,0 +1,16 @@
+work/
+runs/
+export/
+export-ft/
+downloads/
+.venv/
+__pycache__/
+*.pt
+*.onnx
+benchmark.json
+bench-cs.json
+parity/
+parity-ft/
+annotated/
+export-*/
+parity*/

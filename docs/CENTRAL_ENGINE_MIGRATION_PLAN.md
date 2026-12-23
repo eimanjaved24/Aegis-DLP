@@ -12,14 +12,14 @@ reversible, and has a rollback. Nothing is applied to hosted Supabase by this wo
 | Idempotent | Re-applying is a no-op (tested) |
 | Runtime effect | **None yet.** No route or job calls the engine in Phase 1 |
 | Rollback | `drop function if exists public.canonical_events_prune(timestamptz, integer); drop function if exists public.canonical_record_rejections(jsonb); drop function if exists public.canonical_ingest_batch(jsonb); drop table if exists public.canonical_event_rejections; drop table if exists public.canonical_security_events;` Safe at this stage: nothing depends on them |
-| Deploy | Apply 0060 to the hosted project **only after** the earlier pending migrations are reconciled (see Gap Analysis, "Hosted drift"), then deploy the manager. The code in `lib/central` is inert until Phase 2 |
+| Deploy | Apply 0069 to the hosted project **only after** the earlier pending migrations are reconciled (see Gap Analysis, "Hosted drift"), then deploy the manager. The code in `lib/central` is inert until Phase 2 |
 
 ## Phase 2 (implemented): cursor sync, ingest routes unchanged
-1. Apply `0060_canonical_security_events.sql`, then `0061_canonical_sync.sql` (test project first).
+1. Apply `0069_canonical_security_events.sql`, then `0070_canonical_sync.sql` (test project first).
 2. Restart the manager with `CENTRAL_SYNC_ENABLED=false` and confirm existing features work.
 3. Set `CENTRAL_SYNC_ENABLED=true`. The first run backfills `CENTRAL_SYNC_BACKFILL_DAYS` (default 30).
 4. Check `select * from canonical_sync_status();` until `missing` is 0 and `last_error` is null.
-5. Rollback: set the variable to false; the SQL rollback is in the header of 0061.
+5. Rollback: set the variable to false; the SQL rollback is in the header of 0070.
 
 The engine runs in shadow mode: it creates no incidents, alerts or notifications.
 
@@ -45,30 +45,30 @@ Phase 1: drop the five objects above. Phase 2 (when built): stop the sync job; t
 that add incident links: drop the link table; source incidents were never altered.
 
 ## Phase 3 (implemented)
-Apply `0062_canonical_enrichment.sql` (test project first), then set `CENTRAL_ENRICHMENT_ENABLED=true`.
-It needs the Phase 2 sync to be on. Rollback SQL is in the header of 0062.
+Apply `0071_canonical_enrichment.sql` (test project first), then set `CENTRAL_ENRICHMENT_ENABLED=true`.
+It needs the Phase 2 sync to be on. Rollback SQL is in the header of 0071.
 
 ## Phase 4 (implemented)
-Apply `0063_canonical_classification.sql` (test project first), then set `CENTRAL_CLASSIFICATION_ENABLED=true`.
-Needs Phase 2. Phase 3 is optional but recommended first. Rollback SQL is in the header of 0063.
+Apply `0072_canonical_classification.sql` (test project first), then set `CENTRAL_CLASSIFICATION_ENABLED=true`.
+Needs Phase 2. Phase 3 is optional but recommended first. Rollback SQL is in the header of 0072.
 
 ## Phase 5 (implemented)
-Apply `0064_canonical_correlation.sql` (test project first), then set `CENTRAL_CORRELATION_ENABLED=true`. Needs Phase 2 and Phase 4
-(Phase 3 recommended, for device criticality). 0064 replaces one earlier function (`canonical_events_prune`); the rollback header says how to restore it.
+Apply `0073_canonical_correlation.sql` (test project first), then set `CENTRAL_CORRELATION_ENABLED=true`. Needs Phase 2 and Phase 4
+(Phase 3 recommended, for device criticality). 0073 replaces one earlier function (`canonical_events_prune`); the rollback header says how to restore it.
 
 ## Phase 6 (implemented)
-Apply `0065_canonical_incidents.sql` (test project first). It widens `incidents_source_check` and corrects Phase 5 data.
+Apply `0074_canonical_incidents.sql` (test project first). It widens `incidents_source_check` and corrects Phase 5 data.
 1. Set `CENTRAL_INCIDENTS_ENABLED=true`, leave `CENTRAL_INCIDENT_ALERTS=false`. Check `incidents where source = 'correlation'` and `canonical_incident_history`.
 2. When satisfied, set `CENTRAL_INCIDENT_ALERTS=true` to start the notifications.
-3. Rollback: set both to false; the SQL rollback (including deleting the correlated incidents and their alerts) is in the 0065 header.
+3. Rollback: set both to false; the SQL rollback (including deleting the correlated incidents and their alerts) is in the 0074 header.
 Existing per-source triggers are not modified, so no trigger replacement or rollback is needed.
 
 ## Phase 7 (implemented)
-Apply `0066_canonical_ueba_context.sql` (needs the UEBA migrations and 0060 to 0065), then set `CENTRAL_UEBA_LINK_ENABLED=true`.
+Apply `0075_canonical_ueba_context.sql` (needs the UEBA migrations and 0069 to 0074), then set `CENTRAL_UEBA_LINK_ENABLED=true`.
 Check `select * from canonical_ueba_link_status(now() - interval '1 day');`. Nothing in UEBA changes, so there is nothing to roll back there.
-Rollback SQL is in the 0066 header.
+Rollback SQL is in the 0075 header.
 
 ## Phase 8 (implemented)
-1. Apply `0067_canonical_soc_views.sql` (test project first). It adds read-only functions and replaces `canonical_incident_context` (0066) so each user appears once.
+1. Apply `0076_canonical_soc_views.sql` (test project first). It adds read-only functions and replaces `canonical_incident_context` (0075) so each user appears once.
 2. Run `apply-phase8-wiring.ps1` (five one-line edits), restart the manager, refresh the console. No setting is needed; the tab shows for admin, auditor and super_admin.
-3. Rollback: remove the five lines (or revert the two files) and drop the functions listed in the 0067 header.
+3. Rollback: remove the five lines (or revert the two files) and drop the functions listed in the 0076 header.

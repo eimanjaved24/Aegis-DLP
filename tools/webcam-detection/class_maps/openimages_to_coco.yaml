@@ -1,0 +1,6 @@
+# Open Images positives exported by fetch_openimages.py (0 = Mobile phone, 1 = Camera) -> COCO ids.
+targets: coco80
+mapping:
+  0: cell phone
+  1: null          # COCO has no camera class
+unmapped: error

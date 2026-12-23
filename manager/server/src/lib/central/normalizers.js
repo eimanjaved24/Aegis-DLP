@@ -405,7 +405,7 @@ function mapPhishing(row) {
     eventType: email ? 'phishing.email_detected' : 'phishing.url_detected',
     sourceEventId: uuidOrNull(row.event_id),
     occurred: row.occurred_at,
-    ingested: row.received_at ?? null, // column added by migration 0061
+    ingested: row.received_at ?? null, // column added by migration 0070
     // The .eml drop-folder scan is a device-level observation; a browser
     // detection carries the browser process token's account (0058).
     identity: email ? NO_USER : processTokenIdentity(row),

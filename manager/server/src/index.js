@@ -33,10 +33,13 @@ const uebaRiskRouter = require('./routes/uebaRisk');
 const userSessionsRouter = require('./routes/userSessions');
 const uebaAlertsRouter = require('./routes/uebaAlerts');
 const centralRouter = require('./routes/central');
+const enforcementRouter = require('./routes/enforcement');
 const { startOfflineSweeper } = require('./lib/offlineSweeper');
 const { startNotifier } = require('./lib/notifier');
 const { startNetworkRetention } = require('./lib/networkRetention');
 const { startUserActivityRetention } = require('./lib/userActivityRetention');
+const { startWebcamRetention } = require('./lib/webcamRetention');
+const webcamEventsRouter = require('./routes/webcamEvents');
 const { supabase } = require('./lib/supabaseClient');
 const { startUebaSync } = require('./lib/ueba/sync');
 const { startCentralSync } = require('./lib/central/sync');
@@ -44,6 +47,7 @@ const { startUebaBaselineRefresh } = require('./lib/ueba/baseline/scheduler');
 const { startUebaPersistenceSweeper } = require('./lib/uebaPersistenceSweeper');
 const { startUebaDetectionJob } = require('./lib/ueba/detection/scheduler');
 const { startUebaRiskJob } = require('./lib/ueba/risk/scheduler');
+const { startRiskEscalationJob } = require('./lib/ueba/risk/escalationJob');
 const { startNetworkUebaJob } = require('./lib/network/networkUeba');
 const { refreshDueBaselines } = require('./lib/ueba/baseline/scheduler');
 const { pruneLiveness } = require('./lib/ueba/liveness');
@@ -89,6 +93,7 @@ app.use('/api', printEventsRouter);
 app.use('/api', usbDevicesRouter);
 app.use('/api', bluetoothDevicesRouter);
 app.use('/api', screenshotEventsRouter);
+app.use('/api', webcamEventsRouter);
 app.use('/api', networkMonitoringRouter);
 app.use('/api', piiScanEventsRouter);
 app.use('/api', incidentsRouter);
@@ -104,6 +109,7 @@ app.use('/api', uebaRiskRouter);
 app.use('/api', userSessionsRouter);
 app.use('/api', uebaAlertsRouter);
 app.use('/api', centralRouter);
+app.use('/api', enforcementRouter);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'not found' });
@@ -121,10 +127,11 @@ app.listen(PORT, () => {
   startNotifier();
   startNetworkRetention();
   startUserActivityRetention();
+  startWebcamRetention();
   // UEBA-Lite background jobs, each opt-in via its own *_ENABLED variable
   // (see .env.example): event sync -> baseline refresh -> persistence sweep.
   startUebaSync();
-  // Central engine (opt-in, CENTRAL_SYNC_ENABLED, migrations 0060-0061):
+  // Central engine (opt-in, CENTRAL_SYNC_ENABLED, migrations 0069-0070):
   // every source table -> canonical security events.
   startCentralSync();
   // Daily detection (opt-in, UEBA_DETECTION_JOB_ENABLED). When enabled it runs
@@ -142,6 +149,8 @@ app.listen(PORT, () => {
   // alerts -> risk escalation, per user, under its own lease. Separate from
   // the detection job so that job's timing and failure semantics are unchanged.
   const riskJob = startUebaRiskJob(supabase);
+  // Risk escalations for users and devices (opt-in, RISK_ESCALATION_JOB_ENABLED, migration 0066).
+  startRiskEscalationJob(supabase);
   // Network behaviour analytics (opt-in, NETWORK_UEBA_JOB_ENABLED, migration
   // 0057): daily network roll-up -> baselines -> anomalies; a person's counted
   // anomalies join UEBA as activity 'network:<metric>'.

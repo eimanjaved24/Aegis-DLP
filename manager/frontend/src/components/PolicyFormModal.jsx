@@ -18,6 +18,8 @@ import ScreenshotSecuritySettings from './ScreenshotSecuritySettings';
 import { buildScreenshotConfig, screenshotFormState, screenshotImpactWarnings } from '../lib/screenshotConfig';
 import UserActivitySettings from './UserActivitySettings';
 import { buildUserActivityConfig, userActivityFormState } from '../lib/uebaView';
+import WebcamSecuritySettings from './WebcamSecuritySettings';
+import { buildWebcamConfig, webcamFormState } from '../lib/webcamConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
 import PolicyTypeSelect from './PolicyTypeSelect';
 import { DEFAULT_POLICY_TYPE } from '../lib/policyTypes';
@@ -76,6 +78,8 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const isEdit = Boolean(policy);
 
   const [name, setName] = useState(policy?.name || '');
+  // Optional reason, kept on the policy version this save creates (0059).
+  const [changeNote, setChangeNote] = useState('');
   const [type, setType] = useState(policy?.type || DEFAULT_POLICY_TYPE);
   const [enabled, setEnabled] = useState(policy ? policy.enabled : true);
   const unavailable = Object.prototype.hasOwnProperty.call(UNAVAILABLE_TYPES, type);
@@ -159,6 +163,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // User activity monitoring (migration 0058).
   const [uaState, setUaState] = useState(() => userActivityFormState(policy?.user_activity_config));
   const isUserActivityType = type === 'monitor_user_activity';
+  // Webcam security settings (migration 0067).
+  const [wcState, setWcState] = useState(() => webcamFormState(policy?.webcam_config));
+  const isWebcamType = type === 'monitor_webcam';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -458,6 +465,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       userActivityConfig = built.config;
     }
 
+    let webcamConfig = null;
+    if (isWebcamType) {
+      const built = buildWebcamConfig(wcState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      webcamConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -479,7 +496,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       network_config: networkConfig,
       screenshot_config: screenshotConfig,
       user_activity_config: userActivityConfig,
+      webcam_config: webcamConfig,
     };
+    if (changeNote.trim()) payload.change_note = changeNote.trim();
 
     try {
       if (isEdit) {
@@ -574,6 +593,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
 
         {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
         {isUserActivityType && <UserActivitySettings state={uaState} onChange={setUaState} />}
+        {isWebcamType && <WebcamSecuritySettings state={wcState} onChange={setWcState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />
@@ -964,6 +984,17 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
             Endpoints in this group are skipped by this policy no matter how the target above matches them --
             e.g. "All endpoints" target + "IT" excluded means everyone except IT.
           </p>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-sm font-medium text-slate-700">Reason for change (optional)</label>
+          <input
+            value={changeNote}
+            maxLength={500}
+            onChange={(e) => setChangeNote(e.target.value)}
+            placeholder="Recorded in the policy's version history"
+            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          />
         </div>
 
         {error && <p className="text-sm text-red-600">{error}</p>}

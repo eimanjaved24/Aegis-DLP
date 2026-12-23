@@ -1,8 +1,8 @@
 # Central classification and severity (Phase 4)
 
 Code: `manager/server/src/lib/central/classification.js` (pure rules, rules version 1).
-Storage: `canonical_event_classifications` (migration 0063). Severity is also copied to
-`canonical_security_events.severity` / `severity_basis` (`rules_v1`), the columns reserved in 0060.
+Storage: `canonical_event_classifications` (migration 0072). Severity is also copied to
+`canonical_security_events.severity` / `severity_basis` (`rules_v1`), the columns reserved in 0069.
 Switch: `CENTRAL_CLASSIFICATION_ENABLED=true`. Runs after sync and enrichment; if enrichment is on,
 an event waits for its snapshot so device criticality is known.
 

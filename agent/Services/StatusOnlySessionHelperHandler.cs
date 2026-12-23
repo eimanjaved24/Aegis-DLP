@@ -22,8 +22,9 @@ public class StatusOnlySessionHelperHandler : ISessionHelperMessageHandler
     public virtual void OnStatus(InteractiveSessionInfo session, HelperStatus message)
     {
         _logger.LogInformation(
-            "[HELPER] Session {Session}: clipboard watching={Clipboard}, paste interception={Hook}, screen capture={Screen}{Reason}.",
+            "[HELPER] Session {Session}: clipboard watching={Clipboard}, paste interception={Hook}, screen capture={Screen}{Dialogs}{Reason}.",
             session.SessionId, message.ClipboardWatching, message.PasteHookInstalled, message.ScreenCaptureActive,
+            message.FileDialogWatching is { } dialogs ? $", browser file dialogs={dialogs}" : "",
             message.Reason is null ? "" : " -- " + SanitizeForLog(message.Reason));
     }
 

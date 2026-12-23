@@ -50,6 +50,13 @@ export const POLICY_TYPE_GROUPS = [
     ],
   },
   {
+    label: 'Webcam',
+    items: [
+      { value: 'monitor_webcam', label: 'Detect phone at screen', mode: 'monitor',
+        desc: 'Log only. No images leave the endpoint.' },
+    ],
+  },
+  {
     label: 'Clipboard',
     items: [
       { value: 'monitor_clipboard', label: 'Monitor clipboard', mode: 'monitor',

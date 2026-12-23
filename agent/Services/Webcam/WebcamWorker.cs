@@ -1,0 +1,251 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using EndpointDlp.WebcamPrivacy.Capture;
+using EndpointDlp.WebcamPrivacy.Detection;
+
+namespace EndpointDlp.Agent.Services;
+
+// The detection models this build accepts. A file is loaded only when its
+// SHA-256 is the one compiled in here, so a swapped model is refused.
+// Camera detection exists only in the fine-tuned model.
+public sealed record ApprovedWebcamModel(string Folder, string File, string Sha256, double DefaultThreshold);
+
+public static class WebcamModelCatalog
+{
+    // The first one present is used. Thresholds: tools/webcam-detection/
+    // MODEL_CARD.md (fine-tuned) and DetectionOptions' default (pretrained).
+    public static readonly IReadOnlyList<ApprovedWebcamModel> Approved = new ApprovedWebcamModel[]
+    {
+        new("fine-tuned", "webcam-detector-fine-tuned.onnx", "5c8f4510243b7afd42f76313f3fffb91dfb1ab2d2f684e3b734fc5436724142c", 0.25),
+        new("pretrained", "webcam-detector-pretrained.onnx", "6ac2849833dc00fe8f30f5594d6256025cecdbdcc2af5d5967289847365514b2", 0.30),
+    };
+
+    public static string DefaultDirectory => Path.Combine(AppContext.BaseDirectory, "WebcamModel");
+
+    public static WebcamDetectionEngine Load(string directory, double? threshold)
+    {
+        var model = Approved.FirstOrDefault(m => File.Exists(Path.Combine(directory, m.Folder, m.File)))
+            ?? throw new ModelUnavailableException("No webcam detection model is installed.");
+        return WebcamDetectionEngine.Create(new DetectionOptions
+        {
+            ModelPath = Path.Combine(directory, model.Folder, model.File),
+            PinnedSha256 = model.Sha256,
+            ConfidenceThreshold = threshold ?? model.DefaultThreshold,
+            IntraOpThreads = 1, // one frame a second: no reason to take more of the user's CPU
+        });
+    }
+}
+
+// The process that holds the camera: this executable, started by the session
+// helper with Argument. Settings arrive as one JSON line on stdin, and stdin
+// closing means stop. Reports go to stdout as ReportPrefix + JSON lines. It
+// opens no pipe and no network connection and writes no file. Frames exist
+// only in this process's memory and are dropped once the detector has read them.
+public static class WebcamWorkerHost
+{
+    public const string Argument = "--internal-webcam-worker";
+    public const string ReportPrefix = "aegis-webcam ";
+    public const string AliveLine = ReportPrefix + "alive";
+
+    public static readonly TimeSpan AliveInterval = TimeSpan.FromSeconds(10);
+    public const int ReconnectSeconds = 30;
+    public const int MaxConsecutiveInferenceFailures = 5;
+
+    public const int ExitStopped = 0;
+    public const int ExitFailed = 3;
+
+    public static bool IsInvocation(string[] args) => args.Length == 1 && string.Equals(args[0], Argument, StringComparison.Ordinal);
+
+    public static int Run()
+    {
+        using (var self = Process.GetCurrentProcess())
+        {
+            if (self.SessionId == 0) return SessionHelperExitCodes.WrongSession; // never from Session 0
+        }
+        // A native crash must end this process quietly, not show the user a dialog.
+        _ = SetErrorMode(0x0001 | 0x0002);
+        using var stdin = new StreamReader(Console.OpenStandardInput());
+        using var stdout = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        return RunAsync(stdin, stdout, p => WebcamModelCatalog.Load(WebcamModelCatalog.DefaultDirectory, p.ConfidenceThreshold),
+            provider: null, onStopOverdue: () => Environment.Exit(ExitFailed)).GetAwaiter().GetResult();
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetErrorMode(uint mode);
+
+    internal static string Format(WebcamReport report) => ReportPrefix + JsonSerializer.Serialize(report, SessionHelperProtocol.JsonOptions);
+
+    // Null for anything that is not a valid report (native libraries may
+    // print to stdout too).
+    internal static WebcamReport? Parse(string line)
+    {
+        if (!line.StartsWith(ReportPrefix, StringComparison.Ordinal) || line.Length > 4096) return null;
+        try
+        {
+            var report = JsonSerializer.Deserialize<WebcamReport>(line.AsSpan(ReportPrefix.Length), SessionHelperProtocol.JsonOptions);
+            return report is not null && report.Validate() is null ? report : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // loadModel and provider are replaced in tests (no model, no camera).
+    internal static async Task<int> RunAsync(
+        TextReader input, TextWriter output, Func<HelperWebcamPolicy, WebcamDetectionEngine> loadModel,
+        IWebcamProvider? provider, Action? onStopOverdue = null)
+    {
+        HelperWebcamPolicy? policy;
+        try
+        {
+            policy = JsonSerializer.Deserialize<HelperWebcamPolicy>(await input.ReadLineAsync() ?? "", SessionHelperProtocol.JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return ExitFailed;
+        }
+        if (policy is null || policy.Validate() is not null) return ExitFailed;
+
+        // Not disposed: the stdin reader below may still cancel it late.
+        var stop = new CancellationTokenSource();
+        var gate = new object();
+        void Write(string line)
+        {
+            try
+            {
+                lock (gate) output.WriteLine(line);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                stop.Cancel(); // the helper is gone
+            }
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await input.ReadLineAsync() is not null) { }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+            }
+            stop.Cancel();
+            if (onStopOverdue is null) return;
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            onStopOverdue(); // a driver call that never returns must not keep the camera
+        });
+
+        // The model first: without one the camera is never opened.
+        WebcamDetectionEngine engine;
+        try
+        {
+            engine = loadModel(policy);
+        }
+        catch (Exception ex)
+        {
+            Write(Format(new WebcamReport(WebcamReport.Error, CameraId: policy.CameraId,
+                Reason: ex is ModelUnavailableException ? WebcamReasons.ModelUnavailable : WebcamReasons.ModelRejected)));
+            return ExitFailed;
+        }
+
+        using (engine)
+        {
+            var modelName = engine.Model.Name;
+            var modelVersion = $"{engine.Model.Status}-{engine.Model.Sha256[..12].ToLowerInvariant()}";
+            WebcamReport Report(string kind, string? reason = null) =>
+                new(kind, Reason: reason, CameraId: policy.CameraId, ModelName: modelName, ModelVersion: modelVersion);
+
+            await using var capture = new WebcamCaptureService(new WebcamCaptureOptions
+            {
+                Enabled = true,
+                PreferredCameraId = policy.CameraId,
+                CaptureFps = policy.CaptureFps,
+                BufferSize = 1,
+                ReconnectIntervalSeconds = ReconnectSeconds,
+            }, provider);
+
+            var interval = TimeSpan.FromSeconds(policy.DetectionIntervalSeconds);
+            var stabilizer = new DetectionStabilizer(new StabilizerOptions { MaxObservationAge = interval * 3 + TimeSpan.FromSeconds(1) });
+            var opened = false;
+            var faulted = false;
+            string? reported = null;
+            capture.StatusChanged += (_, s) =>
+            {
+                var report = s.State switch
+                {
+                    WebcamCaptureState.Running => Report(WebcamReport.Started) with { SupportedClasses = engine.ActiveClasses.Distinct().Order(StringComparer.Ordinal).ToList() },
+                    WebcamCaptureState.Reconnecting => Report(WebcamReport.Unavailable,
+                        s.LastError == "camera disconnected" ? WebcamReasons.CameraDisconnected : WebcamReasons.CameraNotOpened),
+                    WebcamCaptureState.Faulted => Report(WebcamReport.Error, WebcamReasons.CaptureFailed),
+                    _ => null,
+                };
+                if (report is null) return;
+                // Only transitions: a camera that stays away is one report.
+                // Its failed retries must not count as a new state either.
+                var key = report.Kind;
+                if (Interlocked.Exchange(ref reported, key) != key) Write(Format(report));
+                if (report.Kind == WebcamReport.Started) Volatile.Write(ref opened, true);
+                if (report.Kind == WebcamReport.Error) Volatile.Write(ref faulted, true);
+            };
+
+            using var alive = new Timer(_ => Write(AliveLine), null, TimeSpan.Zero, AliveInterval);
+            var failures = 0;
+            try
+            {
+                await capture.StartAsync(stop.Token);
+                while (!stop.IsCancellationRequested && !Volatile.Read(ref faulted))
+                {
+                    WebcamFrame? frame;
+                    using (var wait = CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
+                    {
+                        wait.CancelAfter(TimeSpan.FromSeconds(1)); // then look at `faulted` again
+                        try
+                        {
+                            frame = await capture.WaitForFrameAsync(wait.Token);
+                        }
+                        catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+                        {
+                            continue;
+                        }
+                    }
+                    if (frame is null) break;
+
+                    if (Volatile.Read(ref opened))
+                    {
+                        Volatile.Write(ref opened, false);
+                        stabilizer.Reset(); // nothing carries over from before a reconnect
+                    }
+                    try
+                    {
+                        var found = engine.Detect(new DetectionFrame(frame.Data, frame.Width, frame.Height, frame.Stride, frame.CapturedAtUtc));
+                        failures = 0;
+                        foreach (var c in stabilizer.Update(found, frame.CapturedAtUtc))
+                        {
+                            Write(Format(Report(WebcamReport.Detection) with
+                            {
+                                DetectionClass = c.ClassName,
+                                Confidence = Math.Round(Math.Clamp(c.Detection.Confidence, 0, 1), 4),
+                            }));
+                        }
+                    }
+                    catch (Exception ex) when (ex is DetectionInferenceException or InvalidFrameException)
+                    {
+                        if (++failures >= MaxConsecutiveInferenceFailures)
+                        {
+                            Write(Format(Report(WebcamReport.Error, WebcamReasons.InferenceFailed)));
+                            return ExitFailed;
+                        }
+                    }
+                    await Task.Delay(interval, stop.Token);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+            }
+            return Volatile.Read(ref faulted) ? ExitFailed : ExitStopped;
+        }
+    }
+}

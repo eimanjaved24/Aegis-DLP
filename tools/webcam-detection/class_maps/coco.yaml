@@ -1,0 +1,5 @@
+# COCO-pretrained YOLOv8n (80 classes). Only "cell phone" maps to our classes;
+# COCO has no generic "camera" class, so camera needs fine-tuning data.
+mapping:
+  67: phone        # COCO "cell phone"
+unmapped: drop

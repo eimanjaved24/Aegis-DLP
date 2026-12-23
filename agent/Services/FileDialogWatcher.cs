@@ -44,9 +44,9 @@ namespace EndpointDlp.Agent.Services;
 ///  - Only handles dialogs that raise a standard Window-opened UIA event; a
 ///    browser could in principle draw a fully custom in-page file picker
 ///    that never uses any OS dialog -- invisible to this.
-///  - For multi-file selection, Windows sometimes puts quoted filenames
-///    only (no directory) in the edit control; SelectedFilePath may be a
-///    filename without a full path in that case.
+///  - The edit control usually holds names only: no folder, and no extension
+///    either while Explorer hides them (the default). FileDialogPathResolver
+///    looks the full path up; if it can't, SelectedFilePath is the bare name.
 ///
 /// Verified against a live prototype build on Windows 11 / Edge before
 /// being ported into this agent -- see the root README's "8. Browser
@@ -60,6 +60,11 @@ public sealed class FileDialogWatcher : IDisposable
     // Whether a selected file (by extension, without the dot; null if it
     // has none) is in scope -- see BrowserUploadPolicySnapshot.IsInScope.
     private readonly Func<string?, bool> _isInScope;
+    private readonly FileDialogPathResolver _paths = new();
+
+    internal const string DetectionNotes =
+        "A filename in scope was present in a browser file-picker dialog when it closed. " +
+        "Cannot distinguish Open-confirmed from Cancelled -- see docs/browser-upload-security.md.";
 
     private AutomationEventHandler? _windowOpenedHandler;
 
@@ -285,7 +290,7 @@ public sealed class FileDialogWatcher : IDisposable
 
     private void EmitDetectionsForRawValue(string rawValue, int processId, string browserName, long ownerWindowHandle)
     {
-        foreach (var path in ParseSelectedFilePaths(rawValue))
+        foreach (var path in _paths.Resolve(ParseSelectedFilePaths(rawValue).ToList()))
         {
             var extensionWithDot = SafeGetExtension(path);
             var extensionWithoutDot = string.IsNullOrEmpty(extensionWithDot)
@@ -306,15 +311,14 @@ public sealed class FileDialogWatcher : IDisposable
                 SelectedFilePath = path,
                 SelectedFileExtension = extensionWithoutDot,
                 Confidence = BrowserUploadConfidence.Medium,
-                Notes = "A filename in scope was present in a browser file-picker dialog when it closed. " +
-                        "Cannot distinguish Open-confirmed from Cancelled -- see docs/browser-upload-security.md."
+                Notes = DetectionNotes
             };
 
             _onDetection(detection);
         }
     }
 
-    private static string? SafeGetExtension(string path)
+    internal static string? SafeGetExtension(string path)
     {
         try { return Path.GetExtension(path); }
         catch (ArgumentException) { return null; }

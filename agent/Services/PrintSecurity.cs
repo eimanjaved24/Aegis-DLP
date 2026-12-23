@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using EndpointDlp.Agent.Models;
+using EndpointDlp.Agent.Services.Policy;
 
 namespace EndpointDlp.Agent.Services;
 
@@ -292,7 +293,11 @@ public sealed record PrintPolicySnapshot(
     string? PolicyHash,
     string? MonitorPolicyId,
     string? BlockPolicyId,
-    string? LegacyPolicyId)
+    string? LegacyPolicyId,
+    // Version and content hash of each policy (0059), for decision provenance.
+    PolicyProvenance? MonitorProvenance = null,
+    PolicyProvenance? BlockProvenance = null,
+    PolicyProvenance? LegacyProvenance = null)
 {
     public static readonly PrintPolicySnapshot Off = new(false, false, false, PrintSecuritySettings.Default, null, null, null, null);
 
@@ -315,6 +320,13 @@ public sealed record PrintPolicySnapshot(
             ? (LegacyBlockPrinting ? LegacyPolicyId : BlockPolicyId) ?? MonitorPolicyId
             : MonitorPolicyId ?? BlockPolicyId ?? LegacyPolicyId;
 
+    // The provenance of the policy PolicyIdFor(action) names.
+    public PolicyProvenance ProvenanceFor(string action) =>
+        (action == PrintActions.Block
+            ? (LegacyBlockPrinting ? LegacyProvenance : BlockProvenance) ?? MonitorProvenance
+            : MonitorProvenance ?? BlockProvenance ?? LegacyProvenance)
+        ?? PolicyProvenance.None with { ResolvedHash = PolicyHash };
+
     public string PolicySource =>
         LegacyBlockPrinting ? PrintPolicyTypes.LegacyBlockPrinting
         : BlockSensitivePrinting ? PrintPolicyTypes.BlockSensitivePrinting
@@ -328,7 +340,10 @@ public sealed record PrintPolicySnapshot(
         var legacy = Enabled(PrintPolicyTypes.LegacyBlockPrinting);
         var settings = PrintSecuritySettings.From(block?.PrintConfig, monitor?.PrintConfig, inspectDefault: block is not null);
         return new PrintPolicySnapshot(monitor is not null, block is not null, legacy is not null, settings, resolvedHash,
-            monitor?.Id, block?.Id, legacy?.Id);
+            monitor?.Id, block?.Id, legacy?.Id,
+            monitor is null ? null : PolicyProvenance.Of(monitor, resolvedHash),
+            block is null ? null : PolicyProvenance.Of(block, resolvedHash),
+            legacy is null ? null : PolicyProvenance.Of(legacy, resolvedHash));
     }
 }
 
@@ -457,6 +472,30 @@ public static class PrintDestinationClassifier
 public sealed record PrintJobFacts(string PrinterName, string? UserName, string? AppName, bool AppAttributionReliable, string DestinationType);
 
 public sealed record PrintDecision(string Action, string Reason, string? MatchedRule, string Verdict);
+
+// What a print decision is made on: the job's facts and the content verdict.
+public sealed record PrintEvaluationInput(PrintJobFacts Facts, string Verdict);
+
+// Print rules as registered with the central evaluator; pure delegation to
+// PrintPolicyEvaluator.
+public sealed class PrintPolicyRuleSet : IPolicyRuleSet<PrintPolicySnapshot, PrintEvaluationInput, PrintDecision>
+{
+    public static readonly PrintPolicyRuleSet Instance = new();
+    public string Module => "print";
+    // Attributed like the event's policy_id: a block to the block (or legacy)
+    // policy, anything else to the monitor policy.
+    public PolicyProvenance ProvenanceOf(PrintPolicySnapshot s, PrintDecision? d) => s.ProvenanceFor(d?.Action ?? PrintActions.Allow);
+    public bool Applies(PrintPolicySnapshot s) => s.WatchingActive;
+    public string EnforcementModeOf(PrintPolicySnapshot s) => s.EnforcementActive ? PolicyEnforcementModes.Enforced : PolicyEnforcementModes.Observational;
+    public PrintDecision Evaluate(PrintPolicySnapshot s, PrintEvaluationInput i) => PrintPolicyEvaluator.Evaluate(s, i.Facts, i.Verdict);
+    public (string Action, string ModuleAction, string Reason, string Explanation, string? MatchedRule) Describe(PrintDecision d) => (
+        d.Action == PrintActions.Block ? PolicyActions.Block : PolicyActions.Allow,
+        d.Action, d.Reason, $"{d.Action} ({d.Reason}{(d.MatchedRule is null ? "" : ": " + d.MatchedRule)}; verdict {d.Verdict})", d.MatchedRule);
+    // Print has no fail-open/fail-closed setting for its rules. When they
+    // threw before, the job was released unjudged (PrintJobMonitor); the
+    // processor rethrows into that same path.
+    public PrintDecision? OnEvaluationFailure(PrintPolicySnapshot s, PrintEvaluationInput i, Exception e) => null;
+}
 
 public static class PrintPolicyEvaluator
 {

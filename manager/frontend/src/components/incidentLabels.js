@@ -18,6 +18,7 @@ export const SOURCE_LABELS = {
   network: 'Network',
   screenshot: 'Screenshot',
   correlation: 'Correlated activity',
+  webcam: 'Webcam',
 };
 
 export const STATUS_LABELS = {
