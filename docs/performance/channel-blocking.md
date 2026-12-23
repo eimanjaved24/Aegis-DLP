@@ -48,6 +48,48 @@ Pickup-folder email is matched exactly instead, by message hash.
 3. Wait about 2 minutes, then:
    `cd manager\server; node -r dotenv/config ..\..\tools\performance\count-channel-blocking.js ..\..\tools\performance\blocking-run-<id>.json`
 
-## Results
+## Results (2026-12-23)
 
-Not run yet. The numbers go here after the run.
+Two runs on the development machine:
+
+- Run `20261223T093316` covered all six channels.
+- Run `20261223T100719` re-ran email and USB. Before it, the agent was
+  reinstalled with the IBAN fix (commit 56721b2), and USB was switched to the
+  `block_usb_storage` policy.
+
+| Channel | Sensitive attempts blocked | Harmless attempts with an alert | Run |
+|---|---|---|---|
+| Clipboard | 10 / 10 | 0 / 10 | 093316 |
+| Print | 9 / 10 | 0 / 10 | 093316 |
+| Browser upload | 3 / 3 | 1 / 3 | 093316 |
+| Gmail | 2 / 2 | 0 / 2 | 093316 |
+| Email (outbox folder) | 10 / 10 | 0 / 10 | 100719 |
+| USB mass storage | 5 / 5 | (none run) | 100719 |
+| **Total** | **39 / 40 (97.5%)** | **1 / 35** | |
+
+- **Target 1: met.** 97.5% of all sensitive attempts were blocked. Every
+  attempt the agent detected was blocked (39 of 39).
+- **Target 2: met with `block_usb_storage`.** 5 of 5 connections were
+  blocked: no drive letter appeared. This policy stops the USB storage driver
+  before the drive mounts. It raises no incident for the blocked drive, so the
+  script's own check is the measurement here.
+- **Target 5: met.** Run 093316 raised 53 alerts, and 1 was false (1.9%).
+  Run 100719 raised 10 alerts, and none was false.
+
+### What was missed, and why
+
+- **Print, 1 of 10.** The first job reached the temporary printer before the
+  agent had started watching it, so the agent never saw it. The script now
+  waits 30 s after adding the printer.
+- **Browser upload, 1 false alert.** A harmless `.txt` file was reported as
+  "content not fully scanned", and the user cancelled the upload at the
+  prompt.
+- **Email in the first run, 3 of 10 missed.** All three carried a grouped
+  IBAN. The installed agent predated the IBAN fix. After the reinstall all 10
+  were quarantined.
+- **USB with `block_usb_devices`, first run: 0 of 5.** The agent decided
+  "block" every time, but Windows refused to disable the drive ("in use"). By
+  then it was mounted, and Explorer, the indexer and the antivirus held it
+  open. The agent now flushes and dismounts the drive's own volumes, keeps
+  them locked, and retries the disable (`UsbDeviceSource.DismountVolumesOf`).
+  This needs a re-run on real hardware.

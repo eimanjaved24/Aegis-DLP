@@ -12,7 +12,8 @@
 //
 //   #1  sensitive attempt blocked  = a "blocked" incident from its channel
 //       (email: decision quarantined).
-//   #2  USB connection blocked     = a "blocked" usb incident in its window.
+//   #2  USB connection blocked     = a "blocked" usb incident in its window,
+//       or no drive letter appeared (block_usb_storage raises no incident).
 //   #5  alerts = incidents on attempts (+ quarantined/alerted email
 //       events); a false positive is one on a harmless attempt.
 'use strict';
@@ -85,8 +86,12 @@ const ALERTING_EMAIL = new Set(['quarantined', 'alerted', 'blocked']);
         detected: !!ev && ev.decision !== 'clean', db: ev ? ev.decision : 'no_event' });
     } else {
       const own = a.incidents.filter((i) => i.source === a.source);
-      rows.push({ ...a, alerts: a.incidents.length, blocked: own.some((i) => i.action_taken === 'blocked'),
-        detected: own.length > 0, db: a.incidents.map((i) => `${i.source}:${i.action_taken}`).join(' ') || 'no_incident' });
+      // block_usb_storage stops the USB storage driver before the drive
+      // mounts and raises no incident; the script's own check (no drive
+      // letter appeared) then shows the block.
+      const usbLocal = a.channel === 'usb' && a.local_result === 'no_volume';
+      rows.push({ ...a, alerts: a.incidents.length, blocked: own.some((i) => i.action_taken === 'blocked') || usbLocal,
+        detected: own.length > 0 || usbLocal, db: a.incidents.map((i) => `${i.source}:${i.action_taken}`).join(' ') || 'no_incident' });
     }
   }
 
