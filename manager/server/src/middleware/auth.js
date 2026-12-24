@@ -8,6 +8,18 @@ const { supabase } = require('../lib/supabaseClient');
 // same rule at the RLS layer for the frontend's direct Supabase reads.
 const MFA_REQUIRED_ROLES = new Set(['admin', 'super_admin']);
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function lookupRole(userId) {
+  return supabase.from('profiles').select('role').eq('id', userId).maybeSingle();
+}
+
+// The check itself could not be made (network, rate limit, Supabase down), as
+// opposed to Supabase refusing the token. Either way the request is refused.
+function authUnavailable(error) {
+  return error?.name === 'AuthRetryableFetchError' || error?.status === 429 || error?.status >= 500;
+}
+
 // Verifies the Supabase Auth JWT sent as "Authorization: Bearer <token>"
 // and attaches { id, email, aal } to req.user. Does not check role --
 // that's requireRole's job, since not every route needs the same one.
@@ -17,9 +29,14 @@ const MFA_REQUIRED_ROLES = new Set(['admin', 'super_admin']);
 // secret: Supabase projects can sign tokens with either a legacy HS256
 // shared secret or newer asymmetric keys (ES256/RS256), and hardcoding one
 // algorithm breaks the other. getUser() works for both, at the cost of a
-// network round-trip per request -- fine for this console's traffic
-// volume. Once genuine, the token's own payload is trustworthy, so `aal`
+// network round-trip per request. It also refuses a revoked session at once,
+// so no answer is ever reused for a later request, not even briefly.
+// Once genuine, the token's own payload is trustworthy, so `aal`
 // is read via jwt.decode() (parses the payload, doesn't re-verify).
+//
+// The role lookup requireRole needs is a second round trip. It is started here,
+// alongside getUser(), from the token's unverified `sub`; requireRole uses it
+// only if getUser() confirmed that very user, and looks the role up itself if not.
 async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
@@ -28,13 +45,22 @@ async function requireAuth(req, res, next) {
   }
   const token = match[1].trim();
 
+  const payload = jwt.decode(token) || {};
+  const early = UUID_RE.test(payload.sub)
+    ? { userId: payload.sub, result: Promise.resolve(lookupRole(payload.sub)).catch((err) => ({ data: null, error: err })) }
+    : null;
+
   const { data, error } = await supabase.auth.getUser(token);
+  if (error && authUnavailable(error)) {
+    console.error('[auth] session check unavailable:', error.message);
+    return res.status(503).json({ error: 'the session could not be checked, try again' });
+  }
   if (error || !data.user) {
     return res.status(401).json({ error: `invalid session: ${error?.message || 'unknown user'}` });
   }
 
-  const payload = jwt.decode(token) || {};
   req.user = { id: data.user.id, email: data.user.email, aal: payload.aal };
+  if (early?.userId === data.user.id) req.roleLookup = early.result;
   return next();
 }
 
@@ -47,11 +73,7 @@ function requireRole(allowedRoles) {
       return res.status(401).json({ error: 'missing bearer token' });
     }
 
-    const { data: profile, error } = await supabase
-      .from('profiles')
-      .select('role')
-      .eq('id', req.user.id)
-      .maybeSingle();
+    const { data: profile, error } = await (req.roleLookup || lookupRole(req.user.id));
 
     if (error) {
       console.error('[auth] profile lookup failed:', error.message);

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchPrintEvents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { PRINT_DESTINATIONS } from '../lib/printConfig';
 
@@ -68,11 +69,11 @@ export default function PrintActivityPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchPrintEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchPrintEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

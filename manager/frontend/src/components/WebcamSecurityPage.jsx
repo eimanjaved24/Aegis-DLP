@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { fetchWebcamEvent, fetchWebcamEvents, fetchWebcamStatus } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { WC_EMPTY_FILTERS, WC_EVENT_LABELS, WC_PRIVACY_NOTE, WC_REASON_LABELS, WC_STATE_LABELS, webcamQuery } from '../lib/webcamConfig';
 
@@ -24,8 +25,7 @@ function useLoaded(fetcher, arg, reload) {
   useEffect(() => {
     let cancelled = false;
     setState((s) => ({ ...s, loading: true, error: null }));
-    fetcher(JSON.parse(key))
-      .then((data) => !cancelled && setState({ data, error: null, loading: false }))
+    cachedFirst(fetcher(JSON.parse(key)), (data) => !cancelled && setState({ data, error: null, loading: false }))
       .catch((err) => !cancelled && setState({ data: null, error: err.message, loading: false }));
     return () => {
       cancelled = true;

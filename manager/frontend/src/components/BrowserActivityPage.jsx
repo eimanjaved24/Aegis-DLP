@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchBrowserExtensionStatus, fetchBrowserUploadEvents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 
 const PAGE_SIZE = 50;
@@ -111,11 +112,11 @@ export default function BrowserActivityPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchBrowserUploadEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchBrowserUploadEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data || []);
         setTotal(result.total || 0);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

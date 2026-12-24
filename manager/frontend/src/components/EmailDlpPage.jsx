@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchEmailDlpEvents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { ED_CHANNEL_LABELS, ED_DECISION_LABELS, ED_DETECTION_LABELS, ED_EMPTY_FILTERS, ED_HOW_IT_WORKS } from '../lib/emailDlpConfig';
 
 const PAGE_SIZE = 50;
@@ -25,8 +26,7 @@ export default function EmailDlpPage() {
     setState((s) => ({ ...s, loading: true, error: null }));
     const query = { page, pageSize: PAGE_SIZE };
     for (const [k, v] of Object.entries(applied)) if (v) query[k] = k === 'from' || k === 'to' ? new Date(v).toISOString() : v;
-    fetchEmailDlpEvents(query)
-      .then((r) => live && setState({ loading: false, rows: r.data, total: r.total }))
+    cachedFirst(fetchEmailDlpEvents(query), (r) => live && setState({ loading: false, rows: r.data, total: r.total }))
       .catch((e) => live && setState({ loading: false, rows: [], total: 0, error: e.message }));
     return () => { live = false; };
   }, [applied, page]);

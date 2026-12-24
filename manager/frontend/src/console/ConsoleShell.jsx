@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Activity, BarChart3, Bell, Bluetooth, Camera, ClipboardCheck, Circle, FileText, Globe, History,
   LayoutDashboard, Lock, MapPin, MessageSquare, Monitor, Network, Printer, ScrollText, ShieldAlert, TriangleAlert, Usb, Users,
 } from 'lucide-react';
 import AegisLogo from '../components/AegisLogo';
+import { isReading, onReadingChange } from '../lib/api';
 import { supabase } from '../supabaseClient';
 import './console.css';
 import './legacy.css';
@@ -89,6 +90,7 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, assi
   const [assistant, setAssistant] = useState({ used: false, open: false });
   const assistantButton = useRef(null);
   const openIncidents = useOpenIncidents();
+  const updating = useSyncExternalStore(onReadingChange, isReading);
 
   // Ctrl/Cmd+K focuses the jump box; Escape closes the drawer.
   useEffect(() => {
@@ -134,6 +136,7 @@ export default function ConsoleShell({ tabs, tab, onTab, onSignOut, extras, assi
         <span className="ac-bg-orb o1" />
         <span className="ac-bg-orb o2" />
       </div>
+      {updating && <div className="ac-updating" role="status" aria-label={t('Updating…')} />}
       <div className="ac-app">
         <aside className="ac-side" aria-label="Main navigation">
           <div className="ac-brand">

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useEndpoints } from '../hooks/useEndpoints';
 import UebaRiskExplain from './UebaRiskExplain';
 import { fetchUebaCompositeRisk, fetchUebaDeviceRisk, fetchUebaRanking } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 
 const TONE = { low: 'text-slate-900', medium: 'text-amber-700', high: 'text-orange-700', critical: 'text-red-700' };
 
@@ -69,9 +70,8 @@ function Ranking({ onUser, onDevice, onExplain, endpoints }) {
   useEffect(() => {
     let live = true;
     setState({ loading: true });
-    fetchUebaRanking({ kind, days, limit: '10', ...(source ? { source } : {}), ...(level ? { level } : {}), ...(trend && (kind === 'users' || kind === 'devices') ? { trend } : {}),
-      ...(device ? { endpoint_id: device } : {}), ...(who.trim() && kind !== 'devices' ? { user_id: who.trim() } : {}) })
-      .then((data) => live && setState({ data }))
+    cachedFirst(fetchUebaRanking({ kind, days, limit: '10', ...(source ? { source } : {}), ...(level ? { level } : {}), ...(trend && (kind === 'users' || kind === 'devices') ? { trend } : {}),
+      ...(device ? { endpoint_id: device } : {}), ...(who.trim() && kind !== 'devices' ? { user_id: who.trim() } : {}) }), (data) => live && setState({ data }))
       .catch((e) => live && setState({ error: e.message }));
     return () => { live = false; };
   }, [kind, source, days, level, trend, device, who]);

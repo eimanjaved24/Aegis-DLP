@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { cachedFirst } from '../../lib/cache';
 
 // Small shared pieces for the Security Intelligence screens.
 export function Badge({ className = '', title, children }) {
@@ -54,8 +55,7 @@ export function useLoad(fetcher, deps) {
   useEffect(() => {
     let alive = true;
     setState((s) => ({ ...s, loading: true, error: null }));
-    fetcher()
-      .then((data) => alive && setState({ data, loading: false, error: null }))
+    cachedFirst(fetcher(), (data) => alive && setState({ data, loading: false, error: null }))
       .catch((e) => alive && setState({ data: null, loading: false, error: e.message }));
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -70,17 +70,17 @@ export function usePaged(fetcher, query) {
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let alive = true;
-    setState((s) => ({ ...s, loading: true, error: null }));
-    fetcher(JSON.parse(key))
-      .then((r) => alive && setState({ rows: r.data || [], next: r.next_cursor || null, loading: false, error: null }))
+    setState((s) => ({ ...s, loading: true, extended: false, error: null }));
+    // `extended`: more pages were added while this was loading; keep them.
+    cachedFirst(fetcher(JSON.parse(key)), (r) => alive && setState((s) => (s.extended ? s : { rows: r.data || [], next: r.next_cursor || null, loading: false, error: null })))
       .catch((e) => alive && setState({ rows: [], next: null, loading: false, error: e.message }));
     return () => { alive = false; };
   }, [fetcher, key, reload]);
   const more = useCallback(() => {
     if (!state.next) return;
-    setState((s) => ({ ...s, loading: true }));
+    setState((s) => ({ ...s, loading: true, extended: true }));
     fetcher({ ...JSON.parse(key), cursor: state.next })
-      .then((r) => setState((s) => ({ rows: [...s.rows, ...(r.data || [])], next: r.next_cursor || null, loading: false, error: null })))
+      .then((r) => setState((s) => ({ rows: [...s.rows, ...(r.data || [])], next: r.next_cursor || null, loading: false, error: null, extended: true })))
       .catch((e) => setState((s) => ({ ...s, loading: false, error: e.message })));
   }, [fetcher, key, state.next]);
   return { ...state, more, retry: () => setReload((n) => n + 1) };

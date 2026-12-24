@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchUsbDeviceEvents, fetchUsbDevices } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { USB_CLASS_OPTIONS } from '../lib/usbConfig';
 
@@ -79,11 +80,11 @@ export default function UsbDevicesPage() {
     const request = view === 'devices'
       ? fetchUsbDevices({ ...common, present, page, pageSize: PAGE_SIZE })
       : fetchUsbDeviceEvents({ ...common, event_type: eventType, page, pageSize: PAGE_SIZE });
-    request
-      .then((result) => {
+    cachedFirst(request, (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
