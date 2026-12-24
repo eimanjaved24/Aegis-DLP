@@ -5,6 +5,7 @@
 // Supabase Auth access token as a bearer token for the server's
 // requireAuth/requireRole middleware to verify.
 import { supabase } from '../supabaseClient';
+import { cacheGeneration, clearCache, recall, remember } from './cache';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -12,7 +13,53 @@ if (!API_URL) {
   throw new Error('VITE_API_URL must be set (see .env.example).');
 }
 
-async function request(path, options = {}) {
+// Reads: the same read already on its way is shared, not sent twice, and the
+// promise carries the last answer as `.cached` (see cachedFirst in cache.js).
+// Anything else can change what the reads return, so it clears the cache.
+const inFlight = new Map();
+
+// Number of reads on their way, for the loading bar in ConsoleShell.
+let reading = 0;
+const readingListeners = new Set();
+function countReading(change) {
+  reading += change;
+  readingListeners.forEach((notify) => notify());
+}
+export const isReading = () => reading > 0;
+export function onReadingChange(notify) {
+  readingListeners.add(notify);
+  return () => readingListeners.delete(notify);
+}
+
+export function resetReads() {
+  inFlight.clear();
+  clearCache();
+}
+
+export function request(path, options = {}) {
+  if (options.method && options.method !== 'GET') {
+    resetReads();
+    return send(path, options).finally(resetReads);
+  }
+  const running = inFlight.get(path);
+  if (running) return running;
+  const since = cacheGeneration();
+  countReading(1);
+  const read = send(path, options)
+    .then((body) => {
+      remember(path, body, since);
+      return body;
+    })
+    .finally(() => {
+      countReading(-1);
+      if (inFlight.get(path) === read) inFlight.delete(path);
+    });
+  read.cached = recall(path);
+  inFlight.set(path, read);
+  return read;
+}
+
+async function send(path, options) {
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -28,6 +75,14 @@ async function request(path, options = {}) {
   });
 
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) resetReads(); // access was taken away: forget what was loaded
+    // The server refused this session (revoked, expired, account removed): back to
+    // the login page. A check that could not be made is a 503, not a 401. Skipped
+    // if the session has changed since this request was sent.
+    if (res.status === 401 && session) {
+      const { data: now } = await supabase.auth.getSession();
+      if (now.session?.access_token === session.access_token) await supabase.auth.signOut({ scope: 'local' });
+    }
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `request failed (${res.status})`);
   }

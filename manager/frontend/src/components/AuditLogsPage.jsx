@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchAuditLogIntegrity, fetchAuditLogs } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 
 const PAGE_SIZE = 50;
 
@@ -51,11 +52,11 @@ export default function AuditLogsPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchAuditLogs({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchAuditLogs({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

@@ -8,6 +8,7 @@ import {
   fetchUebaAlerts, fetchUebaAnomalies, fetchUebaEvents, fetchUebaOverview, fetchUebaRiskHistory, fetchUebaRiskUsers,
   fetchUebaSessions, fetchUebaUserSummary, transitionUebaAlert,
 } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import {
   ACTIVITY_CATEGORIES, ALERT_RESOLUTIONS, ALERT_SEVERITIES, ALERT_STATUSES, ANOMALY_LEVELS, CATEGORY_LABELS, CONFIDENCE_HINT,
   CONFIDENCE_STYLE, EMPTY_TIMELINE_FILTERS, END_STATUS_LABELS, RISK_LEVELS, RISK_LEVEL_STYLE, compactQuery, dayToIso, eventLabel,
@@ -35,17 +36,17 @@ function usePaged(fetcher, query) {
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let alive = true;
-    setState((s) => ({ ...s, loading: true, error: null }));
-    fetcher(JSON.parse(key))
-      .then((r) => alive && setState({ rows: r.data || [], next: r.next_cursor || null, loading: false, error: null }))
+    setState((s) => ({ ...s, loading: true, extended: false, error: null }));
+    // `extended`: more pages were added while this was loading; keep them.
+    cachedFirst(fetcher(JSON.parse(key)), (r) => alive && setState((s) => (s.extended ? s : { rows: r.data || [], next: r.next_cursor || null, loading: false, error: null })))
       .catch((e) => alive && setState({ rows: [], next: null, loading: false, error: e.message }));
     return () => { alive = false; };
   }, [fetcher, key, reload]);
   const more = useCallback(() => {
     if (!state.next) return;
-    setState((s) => ({ ...s, loading: true }));
+    setState((s) => ({ ...s, loading: true, extended: true }));
     fetcher({ ...JSON.parse(key), cursor: state.next })
-      .then((r) => setState((s) => ({ rows: [...s.rows, ...(r.data || [])], next: r.next_cursor || null, loading: false, error: null })))
+      .then((r) => setState((s) => ({ rows: [...s.rows, ...(r.data || [])], next: r.next_cursor || null, loading: false, error: null, extended: true })))
       .catch((e) => setState((s) => ({ ...s, loading: false, error: e.message })));
   }, [fetcher, key, state.next]);
   return { ...state, more, retry: () => setReload((n) => n + 1) };
@@ -93,7 +94,7 @@ function Overview({ onUser }) {
   useEffect(() => {
     let alive = true;
     setError(null);
-    fetchUebaOverview({ trend_days: 30 }).then((d) => alive && setData(d)).catch((e) => alive && setError(e.message));
+    cachedFirst(fetchUebaOverview({ trend_days: 30 }), (d) => alive && setData(d)).catch((e) => alive && setError(e.message));
     return () => { alive = false; };
   }, [reload]);
   if (error) return <ErrorLine what="the UEBA overview" error={error} onRetry={() => setReload((n) => n + 1)} />;

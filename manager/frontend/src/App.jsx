@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
+import { useTab } from './hooks/useTab';
 import ConsoleShell from './console/ConsoleShell';
 import EndpointsTable from './components/EndpointsTable';
 import LoginPage from './components/LoginPage';
@@ -61,7 +62,7 @@ const ENFORCEMENT_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
     useAuth();
-  const [tab, setTab] = useState('dashboard');
+  const [openedTab, setTab] = useTab();
   // The login page holds itself on screen while it plays its unlock animation
   // (a session already exists by then), and for its own MFA step.
   const [loginHold, setLoginHold] = useState(false);
@@ -117,6 +118,9 @@ function AppShell() {
     { id: 'security', label: 'Security' },
   ];
 
+  // An address naming a page that does not exist, or that this role cannot open.
+  const tab = tabs.some((x) => x.id === openedTab) ? openedTab : 'dashboard';
+
   // The console shell (sidebar, top bar, themes) renders the Dashboard and
   // Charts pages itself; every other tab is passed in as children and shown
   // on a light panel until it is restyled.
@@ -125,7 +129,10 @@ function AppShell() {
       tabs={tabs}
       tab={tab}
       onTab={setTab}
-      onSignOut={signOut}
+      onSignOut={() => {
+        setTab('dashboard'); // the next person to sign in starts on the dashboard
+        return signOut();
+      }}
       assistant={INCIDENTS_ROLES.has(role) ? TriageAssistant : null}
       extras={
         <>

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchScreenshotEvents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import {
   screenshotQuery, SS_APP_LABELS, SS_DECISION_LABELS, SS_EMPTY_FILTERS, SS_ENFORCEMENT_LABELS, SS_EVENT_LABELS, SS_FAILURE_LABELS,
@@ -30,11 +31,11 @@ export default function ScreenshotActivityPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchScreenshotEvents(screenshotQuery(applied, page, PAGE_SIZE))
-      .then((result) => {
+    cachedFirst(fetchScreenshotEvents(screenshotQuery(applied, page, PAGE_SIZE)), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

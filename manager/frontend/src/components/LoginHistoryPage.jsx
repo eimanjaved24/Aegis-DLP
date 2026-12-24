@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchLoginHistory } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 
 const PAGE_SIZE = 50;
 
@@ -14,11 +15,11 @@ export default function LoginHistoryPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchLoginHistory(page, PAGE_SIZE)
-      .then((result) => {
+    cachedFirst(fetchLoginHistory(page, PAGE_SIZE), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

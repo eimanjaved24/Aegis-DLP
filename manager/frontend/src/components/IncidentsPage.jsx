@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchIncidents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import IncidentDetailModal from './IncidentDetailModal';
 import { SOURCE_LABELS, STATUS_LABELS, ACTION_LABELS } from './incidentLabels';
@@ -42,11 +43,11 @@ export default function IncidentsPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchIncidents({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchIncidents({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setIncidents(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -85,10 +86,9 @@ export default function IncidentsPage() {
         <h2 className="text-lg font-semibold text-slate-900">Incidents</h2>
       </div>
       <p className="text-xs text-slate-400">
-        Violation records aggregated from the enforcement/detection event streams. v1 sources:
-        printing (blocked or attempted print jobs) and browser upload (medium-confidence detections
-        and above). USB, file copy, and clipboard sources are schema-valid but dormant until those
-        channels report events.
+        Policy violations reported by the agents and the analysis engine, newest first: USB, file copy,
+        clipboard, printing, browser upload, email, phishing, sensitive data, screen, webcam, Bluetooth and
+        network. &quot;Correlated activity&quot; links related events into one incident. Select a row to review it.
       </p>
 
       <form onSubmit={applyFilters} className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-3">
