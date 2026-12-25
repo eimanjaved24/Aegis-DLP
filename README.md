@@ -617,16 +617,21 @@ Documentation: [`architecture`](docs/WEBCAM_INTEGRATION_ARCHITECTURE.md),
 [`policy guide`](docs/WEBCAM_POLICY_GUIDE.md),
 [`installation`](docs/WEBCAM_INSTALLATION_AND_CONFIGURATION.md).
 
-* Reports a phone seen by the webcam. **Log-only**: it never blanks, locks or
-  blocks anything, and is off until a policy enables it.
+* Reports a phone or a camera seen by the webcam. Off until a policy enables it.
+* Two modes. **Log only** (the default) records detections and never covers the
+  screen. **Blackout** also covers every monitor while the object is in view.
+  It lasts at most `blackout_seconds` (30 by default) before a short pause.
+  The user can always close it (Ctrl+Shift+R, Esc), and any overlay error
+  leaves the screen visible, so it is a deterrent and not a guarantee.
 * The image is analysed in memory in the signed-in user's session and
   discarded. No image, frame or video is stored or sent.
 * Runs only for the active, unlocked console session.
-* Cameras are reported only by the fine-tuned model, which is not included.
-  **Not yet validated with a real webcam**
-  ([checklist](docs/WEBCAM_HARDWARE_VALIDATION.md)).
-* Migration `0067_webcam_security.sql`; console: Policies (Webcam security)
-  and the Webcam Security page.
+* The fine-tuned model (phone and camera) is included. It is AGPL-3.0, see its
+  [licence notice](WebcamPrivacy/LiveDemo/Model/fine-tuned/LICENSE-NOTICE.md).
+* Tried live on one laptop only. Phones held at an angle and reaction speed
+  still need testing ([open checks](docs/PHASE_3_FUTURE_WORK.md)).
+* Migrations `0067_webcam_security.sql` and `0071_webcam_blackout_mode.sql`;
+  console: Policies (Webcam security) and the Webcam Security page.
 
 ### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 
