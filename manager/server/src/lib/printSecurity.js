@@ -11,6 +11,8 @@
 // Findings are masked values only; document text, spool data, raw secrets
 // and file paths are refused.
 
+const { maskTitle } = require('./printTitle');
+
 const PRINT_POLICY_TYPES = ['monitor_printing', 'block_sensitive_printing'];
 
 const PRINT_DETECTORS = [
@@ -380,7 +382,7 @@ function toPrintRow(endpointId, item) {
   const row = {
     endpoint_id: endpointId,
     outcome: item.outcome,
-    document_name: item.document_name || null,
+    document_name: maskTitle(item.document_name) || null,
     printer_name: item.printer_name,
     user_name: item.user_name || null,
     page_count: item.page_count ?? null,

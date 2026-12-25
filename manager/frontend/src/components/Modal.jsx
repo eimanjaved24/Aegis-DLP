@@ -1,4 +1,4 @@
-export default function Modal({ title, onClose, children }) {
+export default function Modal({ title, onClose, children, wide = false }) {
   function handleClose(e) {
     e.preventDefault();
     e.stopPropagation();
@@ -24,7 +24,7 @@ export default function Modal({ title, onClose, children }) {
       onMouseDown={handleBackdropMouseDown}
     >
       <div
-        className="relative flex max-h-[90vh] w-full max-w-md flex-col rounded-lg bg-white shadow-xl"
+        className={`relative flex max-h-[90vh] w-full flex-col rounded-lg bg-white shadow-xl ${wide ? 'max-w-4xl' : 'max-w-md'}`}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Header */}

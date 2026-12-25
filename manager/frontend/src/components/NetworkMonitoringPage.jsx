@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchNetworkAnomalies, fetchNetworkConnections, fetchNetworkEvents, fetchNetworkHealth, fetchNetworkSummary } from '../lib/api';
+import { allReads, cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { NET_RULE_LABELS, formatBytes } from '../lib/networkConfig';
 
@@ -96,16 +97,18 @@ export default function NetworkMonitoringPage() {
     const f = Object.fromEntries(Object.entries(applied).filter(([, v]) => v !== ''));
     let request;
     if (view === 'behaviour') {
-      request = fetchNetworkAnomalies({ page, pageSize: PAGE_SIZE }).then((result) => {
+      request = cachedFirst(fetchNetworkAnomalies({ page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       });
     } else if (view === 'overview') {
-      request = Promise.all([fetchNetworkSummary(), fetchNetworkHealth()]).then(([s, h]) => {
+      request = cachedFirst(allReads([fetchNetworkSummary(), fetchNetworkHealth()]), ([s, h]) => {
         if (cancelled) return;
         setSummary(s);
         setHealth(h.data);
+        setLoading(false);
       });
     } else {
       const { status, ...eventFilters } = f;
@@ -115,10 +118,11 @@ export default function NetworkMonitoringPage() {
         : view === 'dns' ? fetchNetworkEvents({ ...eventFilters, event_type: 'dns_query', ...page_ })
           : view === 'alerts' ? fetchNetworkEvents({ ...eventFilters, alerts_only: 'true', ...page_ })
             : fetchNetworkEvents({ ...eventFilters, ...page_ });
-      request = call.then((result) => {
+      request = cachedFirst(call, (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       });
     }
     request

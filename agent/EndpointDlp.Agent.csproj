@@ -14,6 +14,10 @@
     <RootNamespace>EndpointDlp.Agent</RootNamespace>
     <AssemblyName>EndpointDlp.Agent</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- install.ps1 publishes into .\publish inside this folder. The Worker SDK
+         treats every *.json under the project as content, so without this a
+         second publish copies the first one's output (publish\publish\...). -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish\**;publish-output\**</DefaultItemExcludes>
     <!-- This agent's real, compiled version — see UpdateWorker.BuildVersion,
          which mirrors this by hand (no CI version-bumping in this project
          yet; bump both together at each real release). Format matches the
@@ -91,7 +95,7 @@
 
   <!-- Webcam security (Services/Webcam): the existing capture and detection
        libraries. WebcamPrivacy/Enforcement (screen blackout) is deliberately
-       not referenced. The model files are not in git; only the ones pinned in
+       not referenced. The fine-tuned model is in git, the pretrained fallback is not; only the ones pinned in
        WebcamModelCatalog are accepted, and without one the module reports
        model_unavailable and never opens the camera. -->
   <PropertyGroup>
@@ -100,6 +104,8 @@
   <ItemGroup>
     <ProjectReference Include="..\WebcamPrivacy\WebcamPrivacy\Capture\EndpointDlp.WebcamCapture.csproj" />
     <ProjectReference Include="..\webcam-privacy\Detection\EndpointDlp.WebcamPrivacy.Detection.csproj" />
+    <!-- monitor_webcam blackout mode: the overlay runs in the session helper (WebcamBlackout.cs). -->
+    <ProjectReference Include="..\WebcamPrivacy\Enforcement\src\EndpointDlp.WebcamPrivacy.Enforcement\EndpointDlp.WebcamPrivacy.Enforcement.csproj" />
     <None Include="$(WebcamModelSource)\**\webcam-detector-*.onnx;$(WebcamModelSource)\**\model-manifest.json"
           Link="WebcamModel\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

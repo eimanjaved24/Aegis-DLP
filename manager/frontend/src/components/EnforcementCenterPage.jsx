@@ -3,6 +3,7 @@ import {
   cancelCommand, fetchEnforcementCommands, fetchEnforcementResult, fetchEnforcementResults, fetchEnforcementSummary,
   issueEnforcementCommand,
 } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { useAuth } from '../hooks/useAuth';
 
@@ -60,7 +61,7 @@ function Overview({ days, setDays, reload }) {
   const [error, setError] = useState(null);
   useEffect(() => {
     let alive = true;
-    fetchEnforcementSummary(days).then((r) => alive && setS(r)).catch((e) => alive && setError(e.message));
+    cachedFirst(fetchEnforcementSummary(days), (r) => alive && setS(r)).catch((e) => alive && setError(e.message));
     return () => { alive = false; };
   }, [days, reload]);
   const tile = (name, value, tone = 'text-slate-900') => (
@@ -214,7 +215,7 @@ function Commands({ endpointName, canAct, reload, onChanged }) {
   const [error, setError] = useState(null);
   useEffect(() => {
     let alive = true;
-    fetchEnforcementCommands().then((r) => alive && setRows(r.commands)).catch((e) => alive && setError(e.message));
+    cachedFirst(fetchEnforcementCommands(), (r) => alive && setRows(r.commands)).catch((e) => alive && setError(e.message));
     return () => { alive = false; };
   }, [reload]);
   const cancel = async (c) => {
@@ -267,8 +268,11 @@ export default function EnforcementCenterPage() {
     let alive = true;
     setLoading(true);
     setError(null);
-    fetchEnforcementResults({ ...filters, page, pageSize: PAGE_SIZE })
-      .then((r) => alive && setData(r))
+    cachedFirst(fetchEnforcementResults({ ...filters, page, pageSize: PAGE_SIZE }), (r) => {
+      if (!alive) return;
+      setData(r);
+      setLoading(false);
+    })
       .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false));
     return () => { alive = false; };

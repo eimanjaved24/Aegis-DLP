@@ -11,6 +11,12 @@ export const MECHANISMS = ['file_input', 'drag_drop', 'paste'];
 export const OUTCOMES = ['withheld', 'released', 'user_proceeded', 'user_cancelled', 'superseded', 'release_failed', 'withhold_failed'];
 export const FALLBACK_REASONS = ['host_unavailable', 'agent_unavailable', 'decision_timeout'];
 export const FALLBACK_MODES = ['fail_open', 'fail_closed'];
+// Webmail pre-send check (BxEmailCheck / BxEmailVerdict on the agent).
+export const GMAIL_ORIGIN = 'https://mail.google.com';
+export const MAX_RECIPIENTS = 100;
+export const MAX_ADDRESS_CHARS = 320;
+export const MAX_SUBJECT_CHARS = 998;
+export const MAX_EMAIL_BODY_CHARS = 40000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
@@ -88,6 +94,14 @@ const HOST_VALIDATORS = {
   ack: (m) => (onlyKeys(m, ['v', 'type', 'id', 'status']) && isUuid(m.id) && m.status === 'recorded' ? null : 'ack'),
   error: (m) => (onlyKeys(m, ['v', 'type', 'id', 'code', 'message']) && (m.id === undefined || isUuid(m.id)) && str(m.code, 40) && str(m.message, 200) ? null : 'error'),
   pong: (m) => (onlyKeys(m, ['v', 'type', 'agent_status']) && ['connected', 'unavailable'].includes(m.agent_status) ? null : 'pong'),
+  email_verdict: (m) => {
+    if (!onlyKeys(m, ['v', 'type', 'id', 'decision', 'message', 'types'])) return 'fields';
+    if (!isUuid(m.id)) return 'id';
+    if (!['allow', 'block'].includes(m.decision)) return 'decision';
+    if (!str(m.message, 300)) return 'message';
+    if (!Array.isArray(m.types) || m.types.length > 8 || !m.types.every((t) => str(t, 40) && t.length > 0)) return 'types';
+    return null;
+  },
 };
 
 // Returns the message, or null when it is not an acceptable host message.
@@ -129,5 +143,24 @@ export function validateContentMessage(m) {
     return null;
   }
   if (m.kind === 'status') return onlyKeys(m, ['kind']) ? null : 'fields';
+  if (m.kind === 'email_check') {
+    if (!onlyKeys(m, ['kind', 'mail'])) return 'fields';
+    return validateMail(m.mail);
+  }
   return 'kind';
+}
+
+// The message a Gmail compose window is about to send, as gmail.js reads it.
+// Body text may hold line breaks and tabs; nothing else may hold controls.
+export function validateMail(mail) {
+  if (!isObj(mail) || !onlyKeys(mail, ['id', 'recipients', 'subject', 'body', 'attachment_count', 'observed_at'])) return 'mail';
+  if (!isUuid(mail.id)) return 'id';
+  if (!Array.isArray(mail.recipients) || mail.recipients.length > MAX_RECIPIENTS
+      || !mail.recipients.every((a) => str(a, MAX_ADDRESS_CHARS) && a.length > 0)) return 'recipients';
+  if (!str(mail.subject, MAX_SUBJECT_CHARS)) return 'subject';
+  // eslint-disable-next-line no-control-regex
+  if (typeof mail.body !== 'string' || mail.body.length > MAX_EMAIL_BODY_CHARS || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(mail.body)) return 'body';
+  if (!int(mail.attachment_count, 0, 1000)) return 'attachment_count';
+  if (Number.isNaN(Date.parse(mail.observed_at))) return 'observed_at';
+  return null;
 }

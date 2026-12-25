@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { fetchFileEventFilters, fetchFileEvents } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 
 const PAGE_SIZE = 50;
@@ -120,12 +121,12 @@ export default function FileActivityPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchFileEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchFileEvents({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
         setClassificationsUnavailable(Boolean(result.classifications_unavailable));
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

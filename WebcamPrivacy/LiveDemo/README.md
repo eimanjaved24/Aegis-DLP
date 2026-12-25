@@ -8,7 +8,7 @@ It is a separate program in the signed-in user's session. It is **not** part of 
 has no policy, and sends nothing to the manager, so detections do not appear on the dashboard.
 Frames stay in memory: none are saved, logged or sent.
 
-## Model files (not in git)
+## Model files (only the fine-tuned one is in git)
 
 | Folder | Files | Finds |
 |---|---|---|

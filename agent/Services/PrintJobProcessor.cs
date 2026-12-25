@@ -260,7 +260,7 @@ public sealed class PrintJobProcessor
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(timeout);
         return PrintContentInspector.Inspect(
-            () => _spooler.OpenSpoolFile(pending.Printer.Name, job.JobId),
+            () => _spooler.OpenSpoolFile(pending.Printer.Name, job.JobId, snapshot.Settings.MaxInspectBytes),
             new PrintInspectionLimits(MaxSpoolBytes: snapshot.Settings.MaxInspectBytes, TimeBudget: timeout),
             budget.Token);
     }
@@ -364,7 +364,7 @@ public sealed class PrintJobProcessor
         var snapshot = p.Snapshot;
         return new PrintEventItem(
             Outcome: outcome,
-            DocumentName: Truncate(job.Document, 260),
+            DocumentName: Truncate(PrintTitleMasker.Mask(job.Document), 260),
             PrinterName: Truncate(printer.Name, 260)!,
             UserName: Truncate(job.UserName, 256),
             PageCount: job.TotalPages > 0 ? (int)job.TotalPages : null,

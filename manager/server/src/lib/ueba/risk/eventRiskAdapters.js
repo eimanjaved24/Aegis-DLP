@@ -11,7 +11,8 @@ function printRule(r) {
   const sensitive = r.decision_reason === 'sensitive_content';
   if (r.outcome === 'blocked') return { severity: sensitive ? 'high' : 'medium', confidence: 'confirmed' };
   if (r.outcome === 'attempted') return { severity: sensitive ? 'critical' : 'high', confidence: 'confirmed' };
-  return { severity: 'informational' };
+  // allowed only because nothing enforces it: same as USB
+  return { severity: r.would_block === true ? 'medium' : 'informational' };
 }
 const fileSeverity = (r) => {
   if (!['create', 'modify', 'move'].includes(r.event_type)) return 'informational';
@@ -46,7 +47,8 @@ const networkRule = (r) => (r.baseline === true || !(r.risk_score >= 25) ? null 
 const RULES = {
   pii: textFinding,
   clipboard: textFinding,
-  phishing: (r) => ({ severity: r.match_type === 'blocklist' ? 'high' : 'medium' }), // typosquat is weaker evidence
+  // Typosquat is weaker evidence than a blocklist. A suspicious address is a warning, not a detection: no score.
+  phishing: (r) => (r.match_type === 'ml_suspicious' ? null : { severity: r.match_type === 'blocklist' ? 'high' : 'medium' }),
   screenshot: screenshotRule,
   network: networkRule,
   print: printRule,

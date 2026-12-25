@@ -93,6 +93,10 @@ public sealed class ProcessWebcamWorker : IWebcamWorker
 // running while the policy part is present and none otherwise, and forwards
 // its reports to the service. A worker that fails is restarted with a growing
 // delay, and the same problem is reported once, not on every attempt.
+// Blackout mode: each confirmed detection also drives IWebcamBlackout, and
+// the screen is uncovered once nothing has been seen for ClearAfter (or the
+// camera stops). Any blackout failure leaves the screen visible and the
+// detection is still reported.
 public sealed class WebcamHelperSensors : IAsyncDisposable
 {
     public static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(10);
@@ -104,14 +108,21 @@ public sealed class WebcamHelperSensors : IAsyncDisposable
     private readonly Func<HelperWebcamPolicy, IWebcamWorker> _start;
     private readonly TimeSpan _minBackoff;
     private readonly TimeSpan _stallTimeout;
+    private readonly Func<HelperWebcamPolicy, IWebcamBlackout> _blackout;
+    private readonly Func<DateTimeOffset> _now;
+    private readonly TimeSpan _clearPoll;
     private readonly object _lock = new();
     private HelperWebcamPolicy? _policy;
     private CancellationTokenSource? _loop;
     private Task _task = Task.CompletedTask;
 
     public WebcamHelperSensors(ISessionHelperChannel channel, Func<HelperWebcamPolicy, IWebcamWorker>? start = null,
-        TimeSpan? minBackoff = null, TimeSpan? stallTimeout = null)
+        TimeSpan? minBackoff = null, TimeSpan? stallTimeout = null,
+        Func<HelperWebcamPolicy, IWebcamBlackout>? blackout = null, Func<DateTimeOffset>? now = null, TimeSpan? clearPoll = null)
     {
+        _blackout = blackout ?? (p => new OverlayWebcamBlackout(p));
+        _now = now ?? (() => DateTimeOffset.UtcNow);
+        _clearPoll = clearPoll ?? TimeSpan.FromSeconds(1);
         _channel = channel;
         _start = start ?? ProcessWebcamWorker.Start;
         _minBackoff = minBackoff ?? MinBackoff;
@@ -139,14 +150,98 @@ public sealed class WebcamHelperSensors : IAsyncDisposable
         }
     }
 
+    // How long without a sighting before the screen is uncovered. Blackout
+    // analyses every frame, so a short gap is enough; otherwise longer than
+    // two detection intervals, so one missed frame does not flicker it.
+    internal static TimeSpan ClearAfter(HelperWebcamPolicy policy) => policy.Blackout
+        ? WebcamBlackoutTuning.ClearAfter
+        : TimeSpan.FromSeconds(Math.Max(3, 2 * policy.DetectionIntervalSeconds + 1));
+
     private async Task RunAsync(HelperWebcamPolicy policy, CancellationToken ct)
     {
         var failures = 0;
         var monitoring = false;
         string? problem = null;
+        IWebcamBlackout? blackout = null;
+        if (policy.Blackout)
+        {
+            try
+            {
+                blackout = _blackout(policy);
+            }
+            catch (Exception)
+            {
+                blackout = null; // fail open: detections are still reported
+            }
+        }
+        var gate = new object();
+        var covered = false;
+        var lastSeen = DateTimeOffset.MinValue;
+        var clearAfter = ClearAfter(policy);
+
+        async Task Uncover()
+        {
+            if (blackout is null) return;
+            lock (gate)
+            {
+                if (!covered) return;
+                covered = false;
+            }
+            try
+            {
+                await blackout.ClearAsync(CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // the overlay closes itself at its own deadline
+            }
+        }
+
+        using var clearLoop = new CancellationTokenSource();
+        var clearTask = blackout is null ? Task.CompletedTask : Task.Run(async () =>
+        {
+            try
+            {
+                while (!clearLoop.IsCancellationRequested)
+                {
+                    await Task.Delay(_clearPoll, clearLoop.Token);
+                    bool due;
+                    lock (gate) due = covered && _now() - lastSeen >= clearAfter;
+                    if (due) await Uncover();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
 
         async Task Forward(WebcamReport report)
         {
+            if (blackout is not null)
+            {
+                if (report.Kind == WebcamReport.Detection)
+                {
+                    bool now;
+                    try
+                    {
+                        now = await blackout.OnDetectionAsync(report, CancellationToken.None);
+                    }
+                    catch (Exception)
+                    {
+                        now = false;
+                    }
+                    lock (gate)
+                    {
+                        lastSeen = _now();
+                        covered = now;
+                    }
+                    report = report with { Blackout = now };
+                }
+                else if (report.Kind is WebcamReport.Unavailable or WebcamReport.Error or WebcamReport.Stopped)
+                {
+                    await Uncover(); // the camera is not watching: never leave the screen black
+                }
+            }
             if (report.Kind is WebcamReport.Unavailable or WebcamReport.Error)
             {
                 monitoring = false;
@@ -179,6 +274,21 @@ public sealed class WebcamHelperSensors : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or SessionHelperProtocolException)
         {
             return; // the service is gone; the helper is about to exit
+        }
+        finally
+        {
+            clearLoop.Cancel();
+            await clearTask;
+            if (blackout is not null)
+            {
+                try
+                {
+                    await blackout.DisposeAsync(); // uncovers the screen
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
 
         if (!monitoring) return;

@@ -20,7 +20,7 @@ namespace EndpointDlp.WebcamPrivacy.Capture;
 public sealed record WebcamCaptureOptions
 {
     public const int MinFps = 2;
-    public const int MaxFps = 5;
+    public const int MaxFps = 10;
     public const int DefaultFps = 3;
 
     public const int MinFrameWidth = 160;

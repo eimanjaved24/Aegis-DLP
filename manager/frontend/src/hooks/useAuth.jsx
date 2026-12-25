@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { resetReads } from '../lib/api';
 
 const AuthContext = createContext(null);
 
@@ -17,8 +18,15 @@ export function AuthProvider({ children }) {
   // normal login/dashboard flow.
   const [passwordRecovery, setPasswordRecovery] = useState(false);
 
+  const lastUser = useRef(null);
+
   const refresh = useCallback(async (activeSession) => {
     const userId = activeSession?.user?.id;
+    // Another account (or none) must never see what this one loaded.
+    if (lastUser.current !== (userId ?? null)) {
+      lastUser.current = userId ?? null;
+      resetReads();
+    }
     if (!userId) {
       setRole(null);
       setAal({ currentLevel: null, nextLevel: null });
@@ -45,6 +53,7 @@ export function AuthProvider({ children }) {
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+      if (event === 'INITIAL_SESSION') return; // getSession() above already loads it
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       setSession(newSession);
       await refresh(newSession);

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
+import { useTab } from './hooks/useTab';
 import ConsoleShell from './console/ConsoleShell';
 import EndpointsTable from './components/EndpointsTable';
 import LoginPage from './components/LoginPage';
@@ -16,14 +17,17 @@ import UsbDevicesPage from './components/UsbDevicesPage';
 import BluetoothDevicesPage from './components/BluetoothDevicesPage';
 import ScreenshotActivityPage from './components/ScreenshotActivityPage';
 import WebcamSecurityPage from './components/WebcamSecurityPage';
+import EmailDlpPage from './components/EmailDlpPage';
 import NetworkMonitoringPage from './components/NetworkMonitoringPage';
 import IncidentsPage from './components/IncidentsPage';
+import TriageAssistant from './components/TriageAssistant';
 import AlertCenter from './components/AlertCenter';
 import DesktopNotifier from './components/DesktopNotifier';
 import ReportsPage from './components/ReportsPage';
 import NotificationsPage from './components/NotificationsPage';
 import AuditLogsPage from './components/AuditLogsPage';
 import UebaPage from './components/UebaPage';
+import CentralSecurityPage from './components/CentralSecurityPage';
 import EnforcementCenterPage from './components/EnforcementCenterPage';
 
 const LOGIN_HISTORY_ROLES = new Set(['admin', 'auditor', 'super_admin']);
@@ -58,7 +62,7 @@ const ENFORCEMENT_ROLES = new Set(['admin', 'auditor', 'super_admin']);
 function AppShell() {
   const { session, role, loading, mfaRequired, mfaEnrolled, isFullyAuthenticated, passwordRecovery, signOut, refresh } =
     useAuth();
-  const [tab, setTab] = useState('dashboard');
+  const [openedTab, setTab] = useTab();
   // The login page holds itself on screen while it plays its unlock animation
   // (a session already exists by then), and for its own MFA step.
   const [loginHold, setLoginHold] = useState(false);
@@ -100,10 +104,12 @@ function AppShell() {
     { id: 'bluetooth-devices', label: 'Bluetooth Devices' },
     { id: 'screenshot-activity', label: 'Screenshot Activity' },
     ...(WEBCAM_ROLES.has(role) ? [{ id: 'webcam-security', label: 'Webcam Security' }] : []),
+    ...(WEBCAM_ROLES.has(role) ? [{ id: 'email-dlp', label: 'Email DLP' }] : []),
     { id: 'network', label: 'Network Monitoring' },
     ...(ENFORCEMENT_ROLES.has(role) ? [{ id: 'enforcement', label: 'Enforcement Center' }] : []),
     ...(INCIDENTS_ROLES.has(role) ? [{ id: 'incidents', label: 'Incidents' }] : []),
     ...(UEBA_ROLES.has(role) ? [{ id: 'ueba', label: 'User Behaviour (UEBA)' }] : []),
+    ...(UEBA_ROLES.has(role) ? [{ id: 'central-security', label: 'Security Intelligence' }] : []),
     ...(REPORTS_ROLES.has(role) ? [{ id: 'reports', label: 'Reports' }] : []),
     ...(NOTIFICATIONS_ROLES.has(role) ? [{ id: 'notifications', label: 'Update Notification' }] : []),
     ...(LOGIN_HISTORY_ROLES.has(role) ? [{ id: 'login-history', label: 'Login History' }] : []),
@@ -111,6 +117,9 @@ function AppShell() {
     ...(role === 'super_admin' ? [{ id: 'users', label: 'Users' }] : []),
     { id: 'security', label: 'Security' },
   ];
+
+  // An address naming a page that does not exist, or that this role cannot open.
+  const tab = tabs.some((x) => x.id === openedTab) ? openedTab : 'dashboard';
 
   // The console shell (sidebar, top bar, themes) renders the Dashboard and
   // Charts pages itself; every other tab is passed in as children and shown
@@ -120,7 +129,11 @@ function AppShell() {
       tabs={tabs}
       tab={tab}
       onTab={setTab}
-      onSignOut={signOut}
+      onSignOut={() => {
+        setTab('dashboard'); // the next person to sign in starts on the dashboard
+        return signOut();
+      }}
+      assistant={INCIDENTS_ROLES.has(role) ? TriageAssistant : null}
       extras={
         <>
           <AlertCenter />
@@ -137,10 +150,12 @@ function AppShell() {
       {tab === 'bluetooth-devices' && <BluetoothDevicesPage />}
       {tab === 'screenshot-activity' && <ScreenshotActivityPage />}
       {tab === 'webcam-security' && WEBCAM_ROLES.has(role) && <WebcamSecurityPage />}
+      {tab === 'email-dlp' && WEBCAM_ROLES.has(role) && <EmailDlpPage />}
       {tab === 'network' && <NetworkMonitoringPage />}
       {tab === 'enforcement' && ENFORCEMENT_ROLES.has(role) && <EnforcementCenterPage />}
       {tab === 'incidents' && <IncidentsPage />}
       {tab === 'ueba' && UEBA_ROLES.has(role) && <UebaPage />}
+      {tab === 'central-security' && UEBA_ROLES.has(role) && <CentralSecurityPage />}
       {tab === 'reports' && <ReportsPage />}
       {tab === 'notifications' && <NotificationsPage />}
       {tab === 'login-history' && <LoginHistoryPage />}

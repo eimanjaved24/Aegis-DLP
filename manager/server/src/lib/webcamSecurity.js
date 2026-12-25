@@ -3,8 +3,10 @@
 // and the console query.
 //
 // Metadata only. Unknown fields are refused, so an image, frame, thumbnail or
-// bounding box can never be stored, even by a modified agent. Log-only: any
-// other mode is refused. The table enforces the same rules.
+// bounding box can never be stored, even by a modified agent. Modes: log_only
+// and blackout (migration 0071: the agent covers the screen while a phone or
+// camera is in view; detections then say whether it did, screen_blackout).
+// The table enforces the same rules.
 
 'use strict';
 
@@ -31,8 +33,9 @@ const CLASSES = Object.freeze(Object.values(DETECTION_TYPES));
 const EVENT_KEYS = Object.freeze([
   'event_id', 'schema_version', 'event_type', 'occurred_at', 'windows_session_id', 'user_name', 'user_sid', 'user_attribution',
   'webcam_device_id', 'detection_class', 'confidence', 'model_name', 'model_version', 'supported_classes', 'detection_source',
-  'status_reason', 'recurrence_count', 'first_seen_at', 'last_seen_at', 'mode', 'policy_id',
+  'status_reason', 'recurrence_count', 'first_seen_at', 'last_seen_at', 'mode', 'policy_id', 'screen_blackout',
 ]);
+const MODES = Object.freeze(['log_only', 'blackout']);
 const DETECTION_ONLY = ['detection_class', 'confidence', 'recurrence_count', 'first_seen_at', 'last_seen_at'];
 
 const MAX_EVENTS_PER_BATCH = 500;
@@ -58,7 +61,11 @@ function validateWebcamEventItem(e, index, now = Date.now()) {
   if (!matches(e.event_id, UUID_RE)) return `${at}.event_id must be a UUID`;
   if (e.schema_version !== 1) return `${at}.schema_version must be 1`;
   if (!oneOf(e.event_type, EVENT_TYPES)) return `${at}.event_type must be one of: ${EVENT_TYPES.join(', ')}`;
-  if (e.mode !== 'log_only') return `${at}.mode must be log_only`;
+  if (!oneOf(e.mode, MODES)) return `${at}.mode must be log_only or blackout`;
+  if (!isNull(e.screen_blackout)) {
+    if (typeof e.screen_blackout !== 'boolean') return `${at}.screen_blackout must be true or false`;
+    if (e.mode !== 'blackout' || !DETECTION_TYPES[e.event_type]) return `${at}.screen_blackout is only for detections in blackout mode`;
+  }
   const latest = now + MAX_FUTURE_SKEW_MS;
   const occurred = instant(e.occurred_at);
   if (occurred === null) return `${at}.occurred_at must be a valid timestamp`;
@@ -125,6 +132,7 @@ function toWebcamRow(endpointId, e) {
 
 const CONFIG_INTEGERS = Object.freeze({
   camera_id: [0, 15], capture_fps: [2, 5], detection_interval_seconds: [1, 10], throttle_seconds: [10, 3600], incident_window_minutes: [1, 1440],
+  blackout_seconds: [5, 600],
 });
 const CONFIG_DEFAULTS = Object.freeze({
   mode: 'log_only',
@@ -139,6 +147,8 @@ const CONFIG_DEFAULTS = Object.freeze({
   raise_incidents: true,
   incident_severity: 'warning',
   incident_window_minutes: 15,
+  // blackout mode: the longest one blackout lasts (it ends sooner once nothing is seen)
+  blackout_seconds: 30,
 });
 const SEVERITIES = ['info', 'warning', 'critical'];
 
@@ -150,7 +160,7 @@ function validateWebcamConfig(cfg) {
   for (const [k, v] of Object.entries(cfg)) {
     const at = `webcam_config.${k}`;
     if (k === 'mode') {
-      if (v !== 'log_only') return { error: `${at} must be log_only (blackout and other enforcement are not available)` };
+      if (!oneOf(v, MODES)) return { error: `${at} must be log_only or blackout` };
       out[k] = v;
     } else if (Object.hasOwn(CONFIG_INTEGERS, k)) {
       const [min, max] = CONFIG_INTEGERS[k];

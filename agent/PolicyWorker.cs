@@ -2,6 +2,7 @@ using System.Net;
 using EndpointDlp.Agent.Models;
 using EndpointDlp.Agent.Options;
 using EndpointDlp.Agent.Services;
+using EndpointDlp.Agent.Services.EmailDlp;
 using Microsoft.Extensions.Options;
 
 namespace EndpointDlp.Agent;
@@ -37,6 +38,7 @@ public class PolicyWorker : BackgroundService
     private readonly UserActivityPolicyState? _userActivityPolicyState;
     private readonly BrowserSensingPolicyState? _browserSensingState;
     private readonly WebcamPolicyState? _webcamPolicyState;
+    private readonly EmailDlpPolicyState? _emailDlpPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
     private readonly IPolicyCapabilities? _capabilities;
     // With a capability filter, the first poll after a start always
@@ -61,11 +63,13 @@ public class PolicyWorker : BackgroundService
         UserActivityPolicyState? userActivityPolicyState = null,
         BrowserSensingPolicyState? browserSensingState = null,
         WebcamPolicyState? webcamPolicyState = null,
+        EmailDlpPolicyState? emailDlpPolicyState = null,
         IPolicyCapabilities? capabilities = null)
     {
         _capabilities = capabilities;
         _reapplyOnce = capabilities is not null;
         _webcamPolicyState = webcamPolicyState;
+        _emailDlpPolicyState = emailDlpPolicyState;
         _browserSensingState = browserSensingState;
         _screenshotPolicyState = screenshotPolicyState;
         _userActivityPolicyState = userActivityPolicyState;
@@ -449,14 +453,23 @@ public class PolicyWorker : BackgroundService
             "[POLICY] monitor_user_activity = {Active} (sessions {Sessions}, idle {Idle} after {Threshold}s, applications {Apps}; {Excluded} excluded user(s)).",
             userActivity.Active, ua.TrackSessions, ua.TrackIdle, ua.IdleThresholdSeconds, ua.TrackApplications, ua.ExcludedUsers.Count);
 
-        // Webcam security: log only. The camera is opened by the session
+        // Webcam security: log only, or blackout. The camera is opened by the session
         // helper's worker, and only in the active, unlocked console session.
         var webcam = WebcamPolicySnapshot.FromPolicies(policy.Policies, policy.ResolvedHash);
         _webcamPolicyState?.Apply(webcam);
         _logger.LogInformation(
-            "[POLICY] monitor_webcam = {Active} (log only; camera {Camera}, every {Interval}s, throttle {Throttle}s; {Monitored} monitored / {Excluded} excluded user(s)).",
-            webcam.Active, webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
+            "[POLICY] monitor_webcam = {Active} ({Mode}; camera {Camera}, every {Interval}s, throttle {Throttle}s; {Monitored} monitored / {Excluded} excluded user(s)).",
+            webcam.Active, webcam.Settings.Blackout ? $"blackout {webcam.Settings.BlackoutSeconds}s" : "log only", webcam.Settings.CameraId, webcam.Settings.DetectionIntervalSeconds, webcam.Settings.ThrottleSeconds,
             webcam.Settings.MonitoredUsers.Count, webcam.Settings.ExcludedUsers.Count);
+
+        // Outbound email DLP over the pickup folder (EmailDlpWorker).
+        var emailDlp = EmailDlpPolicySnapshot.FromPolicies(policy.Policies);
+        _emailDlpPolicyState?.Apply(emailDlp);
+        _logger.LogInformation(
+            "[POLICY] email_dlp = {Active} ({Action}; {Types}; {Internal} internal / {Trusted} trusted domain(s), learn after {Learn}, notify sender {Notify}).",
+            emailDlp.Enabled, emailDlp.Settings.Quarantine ? "quarantine" : "alert", string.Join(",", emailDlp.Settings.DetectionTypes),
+            emailDlp.Settings.InternalDomains.Count, emailDlp.Settings.TrustedDomains.Count, emailDlp.Settings.LearnTrustedAfter,
+            emailDlp.Settings.NotifySender);
 
         foreach (var item in policy.Policies)
         {
@@ -472,7 +485,8 @@ public class PolicyWorker : BackgroundService
                 && item.Type != NetworkPolicyTypes.MonitorNetwork
                 && item.Type != ScreenshotPolicyTypes.Monitor && item.Type != ScreenshotPolicyTypes.Block
                 && item.Type != "monitor_user_activity"
-                && item.Type != WebcamPolicyTypes.MonitorWebcam)
+                && item.Type != WebcamPolicyTypes.MonitorWebcam
+                && item.Type != EmailDlpPolicyTypes.EmailDlp)
             {
                 _logger.LogInformation(
                     "[POLICY] {Type} = {Enabled} (no enforcement implemented for this type yet).",

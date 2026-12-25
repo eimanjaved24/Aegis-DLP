@@ -110,6 +110,14 @@ describe('phishing event validation (API)', () => {
       /confidence is required/);
   });
 
+  test('a suspicious address is accepted from the browser only, always with a confidence', () => {
+    const warn = (o) => phishingEvent({ match_type: 'ml_suspicious', blocklist_source: null, confidence: 0.3, risk_score: 20, ...o });
+    assert.equal(v(warn(), 0), null);
+    assert.match(v(warn({ blocklist_source: 'urlhaus' }), 0), /blocklist_source/);
+    assert.match(v(warn({ confidence: null, risk_score: null, risk_band: null }), 0), /confidence is required/);
+    assert.match(v(warn({ source: 'email', browser_process_name: null, browser_process_id: null, email_message_hash: 'a'.repeat(64) }), 0), /only for browser events/);
+  });
+
   test('evidence is bounded structured data, not free text', () => {
     assert.match(v(phishingEvent({ evidence: 'url=https://x' }), 0), /evidence/);
     assert.match(v(phishingEvent({ evidence: [{ code: 'Bad Code', weight: 0.2 }] }), 0), /evidence/);
@@ -237,6 +245,19 @@ describe('migration 0035 in PostgreSQL', () => {
     assert.equal((await alerts()).length, 3);
   });
 
+  test('a suspicious address is stored without an incident or alert; the migration can run again', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    await db.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'supabase', 'migrations', '0089_phishing_suspicious_level.sql'), 'utf8'));
+    const res = await post('phishing-url-events', [
+      phishingEvent({ match_type: 'ml_suspicious', blocklist_source: null, confidence: 0.3, risk_score: 20 }),
+      phishingEvent({ match_type: 'ml', blocklist_source: null, confidence: 0.9, risk_score: 70 }),
+    ]);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(Number((await db.query('select count(*) from public.phishing_url_events')).rows[0].count), 2);
+    assert.equal((await alerts()).length, 1, 'only the detection alerts');
+  });
+
   test('min_alert_risk: below it the event is stored without an incident; at or above it alerts', async () => {
     const policyId = await phishingPolicy({ min_alert_risk: 50 });
     const res = await post('phishing-url-events', [
@@ -261,6 +282,8 @@ describe('migration 0035 in PostgreSQL', () => {
     assert.equal(await ok('ml', null, null, 0.9, 70, 'high'), true);
     assert.equal(await ok('ml', null, null, null, null, null), false); // ml always scored
     assert.equal(await ok('ml', 'urlhaus', null, 0.9, 70, 'high'), false);
+    assert.equal(await ok('ml_suspicious', null, null, 0.3, 20, 'low'), true);
+    assert.equal(await ok('ml_suspicious', null, null, null, null, null), false);
     assert.equal(await ok('blocklist', 'urlhaus', null, 0.9, 70, 'critical'), false); // wrong band
     assert.equal(await ok('blocklist', 'urlhaus', null, 0.9, null, null), false); // half-scored
     assert.equal(await ok('blocklist', 'urlhaus', null, 1.5, 70, 'high'), false);

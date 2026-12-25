@@ -20,7 +20,7 @@ Windows agent.
 | `uebaRiskEscalation.test.js` | Open once, no repeat, acknowledge, repeated acknowledge refused, lower, recover, reopen, audit order |
 | `uebaBluetoothRisk.test.js` | Allowlisted, blocklisted, weak identity, never user-attributed, missing score, repeated connections |
 | `uebaRiskAccess.test.js` | Database access on the four new risk tables: read_only sees nothing, auditor reads, no writes, state functions server-only |
-| `uebaRiskRanking.test.js` | Ranking order, filters, formula-version dedupe, option validation |
+| `uebaRiskRanking.test.js` | Ranking order, filters, formula-version dedupe, option validation; behaviour included in user ranking (behaviour rows stubbed) |
 
 ## Live check (manual, not automated)
 With the installed Windows agent pointed at a local server and the team Supabase:

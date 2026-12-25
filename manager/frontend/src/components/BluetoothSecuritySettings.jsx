@@ -140,6 +140,17 @@ export default function BluetoothSecuritySettings({ type, state, onChange }) {
             <span className="block text-slate-400">Devices must match an allowed device or category.</span>
           </span>
         </label>
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bt-spoofed-action">Spoofed input devices</label>
+          <select id="bt-spoofed-action" value={state.spoofedDeviceAction} onChange={(e) => set({ spoofedDeviceAction: e.target.value })}
+            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm">
+            <option value="block">Block (default)</option>
+            <option value="alert">Allow and alert</option>
+          </select>
+          <span className="mt-1 block max-w-xs text-xs text-slate-400">
+            Claims to be a keyboard, mouse or other input device but also offers file transfer, serial or networking.
+          </span>
+        </div>
         {state.requireApproval && (
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700" htmlFor="bt-unapproved-action">Unapproved devices</label>

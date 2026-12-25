@@ -72,6 +72,7 @@ default) are counted. When the window ends, one event carries that count in `rec
 * Event risk: `recordRisk('webcam')`. Severity follows the detection: **medium** for a phone or camera, since it shows an opportunity and not a leak. Confidence maps from the model score (0.80 and above is high, 0.50 and above medium, otherwise low). Status events are not scored.
 * A user is attributed only when the console user is known. Detections of one class in one session and hour count as one activity, like one print job.
 * Scores feed the existing user, device and session risk. The values are uncalibrated, like the other event-risk weights.
+* Central engine: with migration 0085, webcam events reach the Security Intelligence timeline and can be part of a correlated incident. A detection is **medium** there too.
 * **Not done:** webcam events are not a UEBA *behaviour baseline* source. That needs `webcam_events` in `ueba_source_batch()`, in `ueba_events_source_check`, in `lib/ueba/constants.js` and a mapper in `normalize.js`. A detection is a finding, not a habit, so a per-user baseline of it has little meaning.
 
 ## Blackout boundary

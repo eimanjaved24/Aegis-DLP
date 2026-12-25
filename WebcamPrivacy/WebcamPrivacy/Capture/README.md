@@ -59,7 +59,7 @@ JSON keys match `docs/webcam-privacy-contract.md` style (snake_case). Parse with
 |---|---|---|---|
 | `enabled` | `false` | true/false | When false the camera is **never** opened |
 | `preferred_camera_id` | `0` | 0-15 | OpenCV device index |
-| `capture_fps` | `3` | 2-5 | |
+| `capture_fps` | `3` | 2-10 | |
 | `frame_width` | `640` | 160-1920 | frames are resized to this if the camera ignores the request |
 | `frame_height` | `480` | 120-1080 | |
 | `reconnect_enabled` | `true` | true/false | |
@@ -68,7 +68,7 @@ JSON keys match `docs/webcam-privacy-contract.md` style (snake_case). Parse with
 
 Invalid values are handled safely: `Validate()` lists every problem, and the
 service always runs on `Normalize()`d settings (values clamped into range, e.g.
-`capture_fps: 30` becomes `5`). Unparseable JSON gives the safe defaults
+`capture_fps: 30` becomes `10`). Unparseable JSON gives the safe defaults
 (disabled), never an enabled camera. Settings are fixed once the service is
 created; to apply a policy change, stop and create/start a new service.
 

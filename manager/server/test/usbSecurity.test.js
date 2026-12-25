@@ -341,6 +341,25 @@ describe('migration 0039 in PostgreSQL', () => {
     assert.doesNotMatch(all, new RegExp(SERIAL));
   });
 
+  test('block_usb_storage (0087): a connected drive with the driver off is a blocked incident; discovery and removal are not', async () => {
+    const legacy = (o) => usbEvent({
+      decision_reason: 'legacy_usbstor_driver', matched_rule: 'block_usb_storage', policy_source: 'block_usb_storage',
+      enforcement_status: 'legacy_driver_disabled', enforcement_detail: 'block_usb_storage: the USBSTOR driver is disabled',
+      enforcement_scope: 'driver_wide', mount_prevention: 'pre_enumeration_driver_block',
+      charging_status: 'storage_driver_disabled_device_powered_charging_not_guaranteed', ...o,
+    });
+    const before = (await incidents()).length;
+    const r = await post([
+      legacy({ occurred_at: '2026-10-12T09:00:01.000Z', device_key: 'dev-a00000000000000000000001' }),
+      legacy({ occurred_at: '2026-10-12T09:00:02.000Z', device_key: 'dev-a00000000000000000000002', event_type: 'discovered' }),
+      legacy({ occurred_at: '2026-10-12T09:00:03.000Z', device_key: 'dev-a00000000000000000000001', event_type: 'removed' }),
+    ]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const added = (await incidents()).slice(before);
+    assert.deepEqual(added.map((i) => [i.action_taken, i.severity]), [['blocked', 'warning']]);
+    assert.match(added[0].summary, /was blocked \(USB storage driver off\) \[legacy usbstor driver; block_usb_storage\]/);
+  });
+
   test('the inventory keeps the latest state per device, including removal and out-of-order arrival', async () => {
     const conn = crypto.randomUUID();
     await post([allowedEvent({ occurred_at: '2026-10-11T09:00:01.000Z', connection_id: conn, event_type: 'discovered' })]);

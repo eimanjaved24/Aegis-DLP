@@ -91,6 +91,15 @@ async function syncSource(source, options = {}) {
       afterId = last.id;
       if (rows.length < o.batchSize) break;
     }
+    // A source with nothing to read never reaches ueba_ingest_batch above, so an error recorded
+    // earlier (for example a dropped connection) would stay on its state row for ever, and
+    // sync coverage would keep every user's detection blocked. A clean pass clears it.
+    if (result.read === 0) {
+      const clear = await client.rpc('ueba_ingest_batch', {
+        p_source: source, p_events: [], p_cursor_ts: null, p_cursor_id: null, p_rejected: 0, p_error: null,
+      });
+      if (clear.error) throw new Error(`ingest: ${clear.error.message}`);
+    }
   } catch (err) {
     result.error = err.message;
     console.error(`[ueba-sync] ${source} failed:`, err.message);

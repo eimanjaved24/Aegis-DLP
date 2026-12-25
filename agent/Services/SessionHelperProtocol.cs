@@ -478,7 +478,11 @@ public sealed record HelperPolicy(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperBrowserPolicy? Browser = null,
     // monitor_webcam (absent = off, and always absent for a session that may
     // not be captured -- see WebcamSessionGate). See WebcamHelperSensors.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperWebcamPolicy? Webcam = null) : HelperMessage
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HelperWebcamPolicy? Webcam = null,
+    // disable_clipboard (ClipboardLockdownState): block every keyboard paste,
+    // whatever the content, until the service clears it. Needs no clipboard
+    // watching -- nothing is read; the paste hook refuses the keystroke.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PasteLockdown = false) : HelperMessage
 {
     public const string TypeName = "policy";
     [JsonIgnore] public override string Type => TypeName;

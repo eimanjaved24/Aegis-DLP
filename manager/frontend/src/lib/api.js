@@ -5,6 +5,7 @@
 // Supabase Auth access token as a bearer token for the server's
 // requireAuth/requireRole middleware to verify.
 import { supabase } from '../supabaseClient';
+import { cacheGeneration, clearCache, recall, remember } from './cache';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -12,7 +13,53 @@ if (!API_URL) {
   throw new Error('VITE_API_URL must be set (see .env.example).');
 }
 
-async function request(path, options = {}) {
+// Reads: the same read already on its way is shared, not sent twice, and the
+// promise carries the last answer as `.cached` (see cachedFirst in cache.js).
+// Anything else can change what the reads return, so it clears the cache.
+const inFlight = new Map();
+
+// Number of reads on their way, for the loading bar in ConsoleShell.
+let reading = 0;
+const readingListeners = new Set();
+function countReading(change) {
+  reading += change;
+  readingListeners.forEach((notify) => notify());
+}
+export const isReading = () => reading > 0;
+export function onReadingChange(notify) {
+  readingListeners.add(notify);
+  return () => readingListeners.delete(notify);
+}
+
+export function resetReads() {
+  inFlight.clear();
+  clearCache();
+}
+
+export function request(path, options = {}) {
+  if (options.method && options.method !== 'GET') {
+    resetReads();
+    return send(path, options).finally(resetReads);
+  }
+  const running = inFlight.get(path);
+  if (running) return running;
+  const since = cacheGeneration();
+  countReading(1);
+  const read = send(path, options)
+    .then((body) => {
+      remember(path, body, since);
+      return body;
+    })
+    .finally(() => {
+      countReading(-1);
+      if (inFlight.get(path) === read) inFlight.delete(path);
+    });
+  read.cached = recall(path);
+  inFlight.set(path, read);
+  return read;
+}
+
+async function send(path, options) {
   const {
     data: { session },
   } = await supabase.auth.getSession();
@@ -28,6 +75,14 @@ async function request(path, options = {}) {
   });
 
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) resetReads(); // access was taken away: forget what was loaded
+    // The server refused this session (revoked, expired, account removed): back to
+    // the login page. A check that could not be made is a 503, not a 401. Skipped
+    // if the session has changed since this request was sent.
+    if (res.status === 401 && session) {
+      const { data: now } = await supabase.auth.getSession();
+      if (now.session?.access_token === session.access_token) await supabase.auth.signOut({ scope: 'local' });
+    }
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `request failed (${res.status})`);
   }
@@ -415,6 +470,12 @@ export function fetchAuditLogs(filters = {}) {
   return request(`/api/audit-logs?${params.toString()}`);
 }
 
+// Audit log hash-chain check (migration 0073): { ok, checked, total,
+// firstBadSeq, firstBadId, reason, checkedAt }.
+export function fetchAuditLogIntegrity() {
+  return request('/api/audit-logs/integrity');
+}
+
 function usbQuery(path, filters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
@@ -487,6 +548,11 @@ export function fetchWebcamStatus() {
   return usbQuery('/api/webcam-security/status');
 }
 
+// Outbound email DLP (migration 0074; admin / auditor / super_admin).
+export function fetchEmailDlpEvents(filters = {}) {
+  return usbQuery('/api/email-dlp-events', filters);
+}
+
 // UEBA (admin / auditor / super_admin; read_only gets 403). Lists are keyset
 // paginated: { data, limit, next_cursor } -- pass next_cursor back as cursor.
 function uebaGet(path, query = {}) {
@@ -504,11 +570,17 @@ export const fetchUebaUserSummary = (userId) => uebaGet(`/api/ueba/users/${encod
 export const fetchUebaRiskHistory = (userId, query) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/history`, query);
 export const fetchUebaRanking = (params) => uebaGet(`/api/ueba/risk/ranking?${new URLSearchParams(params)}`);
 export const fetchUebaRiskSettings = () => uebaGet('/api/ueba/risk/settings');
+export const fetchUebaAutoEnforcements = (limit = 20) => uebaGet('/api/ueba/risk/auto-enforcements', { limit });
 export const saveUebaRiskSettings = (settings, note) => request('/api/ueba/risk/settings', { method: 'PUT', body: JSON.stringify({ settings, note }) });
-export const fetchUebaEscalations = (status) => uebaGet('/api/ueba/risk/escalations', { status });
+export const fetchUebaEscalations = (status, filters = {}) => uebaGet('/api/ueba/risk/escalations', { status, ...filters });
+export const fetchUebaExplain = (kind, id) => uebaGet(`/api/ueba/risk/explain/${kind}/${String(id).split('/').map(encodeURIComponent).join('/')}`);
+export const fetchUebaEventRisk = (source, id) => uebaGet(`/api/ueba/risk/events/${encodeURIComponent(source)}/${encodeURIComponent(id)}`);
+export const fetchUebaRiskMetrics = () => uebaGet('/api/ueba/risk/metrics');
+export const previewUebaRiskSettings = (settings) => request('/api/ueba/risk/settings/preview', { method: 'POST', body: JSON.stringify({ settings }) });
 export const evaluateUebaEscalations = () => request('/api/ueba/risk/escalations/evaluate', { method: 'POST' });
 export const actUebaEscalation = (id, action, note) => request(`/api/ueba/risk/escalations/${id}/${action}`, { method: 'POST', body: JSON.stringify({ note }) });
 export const fetchUebaCompositeRisk = (userId) => uebaGet(`/api/ueba/risk/users/${encodeURIComponent(userId)}/composite`);
+export const saveUebaDeviceContext = (id, body) => request(`/api/ueba/risk/devices/${encodeURIComponent(id)}/context`, { method: 'PUT', body: JSON.stringify(body) });
 export const fetchUebaDeviceRisk = (id) => uebaGet(`/api/ueba/risk/devices/${encodeURIComponent(id)}`);
 export const fetchUebaAnomalies = (query) => uebaGet('/api/ueba/anomalies', query);
 export const fetchUebaEpisodes = (query) => uebaGet('/api/ueba/persistent-anomalies', query);

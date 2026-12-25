@@ -1,6 +1,7 @@
 // Adapter for a central security event engine. The canonical event shape below is the
-// contract in UNIFIED_RISK_ENGINE_ARCHITECTURE.md; no such engine exists in this
-// repository yet, so this is exercised by tests only. It maps canonical fields to
+// contract in UNIFIED_RISK_ENGINE_ARCHITECTURE.md. Not used in production: events are
+// scored at ingest from the source rows, and the engine that now exists feeds risk
+// through its correlated incidents (incidentInput.js). It maps canonical fields to
 // the risk engine input and never invents missing ones.
 'use strict';
 const { SOURCES } = require('./eventRisk');

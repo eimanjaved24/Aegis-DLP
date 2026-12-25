@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { cacheGeneration, recall, remember } from '../lib/cache';
 
 // Aggregates for the console charts, read straight from Supabase. Incidents
 // and alerts have authenticated-read RLS for every role (migration 0013, the
@@ -30,11 +31,12 @@ const startOfDaysAgo = (n) => {
 };
 
 export function useConsoleData(range = 'auto') {
-  const [raw, setRaw] = useState(null);
+  const [raw, setRaw] = useState(() => recall('console-data') ?? null);
   const [error, setError] = useState(null);
   const alive = useRef(true);
 
   const load = useCallback(async () => {
+    const since = cacheGeneration();
     const alertSince = startOfDaysAgo(ALERT_DAYS - 1).toISOString();
     const count = (status) =>
       supabase.from('incidents').select('id', { count: 'exact', head: true }).eq('status', status);
@@ -50,13 +52,15 @@ export function useConsoleData(range = 'auto') {
     if (!alive.current) return;
     const firstError = [all, recent, alerts, open, investigating].find((r) => r.error)?.error?.message ?? null;
     setError(firstError);
-    setRaw({
+    const next = {
       incidents: all.data || [],
       recent: recent.data || [],
       alerts: alerts.data || [],
       open: open.count ?? 0,
       investigating: investigating.count ?? 0,
-    });
+    };
+    setRaw(next);
+    if (!firstError) remember('console-data', next, since);
   }, []);
 
   useEffect(() => {

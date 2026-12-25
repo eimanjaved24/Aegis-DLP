@@ -24,7 +24,7 @@ export const BT_CATEGORIES = BT_CATEGORY_OPTIONS.map((c) => c.value);
 export const BT_PROTECTED_CATEGORIES = BT_CATEGORY_OPTIONS.filter((c) => c.protected).map((c) => c.value);
 export const BT_BLOCKABLE_CATEGORIES = BT_CATEGORIES.filter((c) => !BT_PROTECTED_CATEGORIES.includes(c));
 
-export const BT_DEFAULTS = { unknownDeviceAction: 'alert', unapprovedDeviceAction: 'alert', remediation: 'disable_device', alertMinRisk: 50 };
+export const BT_DEFAULTS = { unknownDeviceAction: 'alert', unapprovedDeviceAction: 'alert', spoofedDeviceAction: 'block', remediation: 'disable_device', alertMinRisk: 50 };
 
 const RULE_RE = /^(?:bt-[0-9a-f]{24}|vendor:(?:sig|usb):[0-9a-f]{4}(?::[0-9a-f]{4})?)$/;
 const ADDRESS_RE = /^address=([0-9a-f]{2}([:-]?)(?:[0-9a-f]{2}\2){4}[0-9a-f]{2})$/i;
@@ -62,6 +62,7 @@ export function bluetoothFormState(config) {
     unknownDeviceAction: c.unknown_device_action || BT_DEFAULTS.unknownDeviceAction,
     requireApproval: c.require_approval ?? false,
     unapprovedDeviceAction: c.unapproved_device_action || BT_DEFAULTS.unapprovedDeviceAction,
+    spoofedDeviceAction: c.spoofed_device_action || BT_DEFAULTS.spoofedDeviceAction,
     remediation: c.remediation || BT_DEFAULTS.remediation,
     alertMinRisk: String(c.alert_min_risk ?? BT_DEFAULTS.alertMinRisk),
     applyToPaired: c.apply_to_paired_devices ?? true,
@@ -87,6 +88,7 @@ export function buildBluetoothConfig(state, type) {
   if (state.unknownDeviceAction !== BT_DEFAULTS.unknownDeviceAction) config.unknown_device_action = state.unknownDeviceAction;
   if (state.requireApproval) config.require_approval = true;
   if (state.unapprovedDeviceAction !== BT_DEFAULTS.unapprovedDeviceAction) config.unapproved_device_action = state.unapprovedDeviceAction;
+  if ((state.spoofedDeviceAction || BT_DEFAULTS.spoofedDeviceAction) !== BT_DEFAULTS.spoofedDeviceAction) config.spoofed_device_action = state.spoofedDeviceAction;
   if (type === 'block_bluetooth_devices' && state.remediation !== BT_DEFAULTS.remediation) config.remediation = state.remediation;
   if (risk !== BT_DEFAULTS.alertMinRisk) config.alert_min_risk = risk;
   if (!state.applyToPaired) config.apply_to_paired_devices = false;
@@ -117,10 +119,13 @@ export function bluetoothImpactWarnings(state, type) {
     w.push(`every device not on the approved list is remediated${state.allowedDevices.length + state.allowedCategories.length === 0 ? ' -- and nothing is approved yet' : ''}`);
   }
   if (state.unknownDeviceAction === 'block') w.push('devices that cannot be classified are blocked (they are only remediated if their address is known)');
+  if ((state.spoofedDeviceAction || BT_DEFAULTS.spoofedDeviceAction) === 'block') {
+    w.push('a device that claims to be a keyboard, mouse or other input device but also offers file transfer, serial or networking is treated as spoofed and remediated');
+  }
   const vendors = state.blockedDevices.filter((r) => r.startsWith('vendor:'));
   if (vendors.length > 0) w.push(`every product of ${vendors.join(', ')} is remediated`);
   if (w.length > 0 || state.blockedDevices.length > 0) {
-    w.push('this happens after pairing (Windows does not let the agent stop a pairing before it completes); keyboards, mice and other input devices are never remediated');
+    w.push('this happens after pairing (Windows does not let the agent stop a pairing before it completes); genuine keyboards, mice and other input devices are never remediated');
   }
   return w;
 }

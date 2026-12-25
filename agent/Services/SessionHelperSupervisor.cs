@@ -110,6 +110,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
     private readonly UserActivityPolicyState? _userActivityPolicy;
     private readonly BrowserSensingPolicyState? _browserPolicy;
     private readonly WebcamSessionGate? _webcam;
+    private readonly ClipboardLockdownState? _lockdown;
 
     internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
@@ -130,8 +131,15 @@ public sealed class SessionHelperSupervisor : BackgroundService
         // detect_phishing_url / monitor_browser_uploads: browser sensing in the helper.
         BrowserSensingPolicyState? browserPolicy = null,
         // monitor_webcam: which session, if any, may use the camera.
-        WebcamSessionGate? webcam = null)
+        WebcamSessionGate? webcam = null,
+        // disable_clipboard: a timed paste lockdown for every session.
+        ClipboardLockdownState? lockdown = null)
     {
+        _lockdown = lockdown;
+        if (_lockdown is not null)
+        {
+            _lockdown.Changed += () => _wake.Release(); // apply a lockdown without waiting for the poll
+        }
         _webcam = webcam;
         if (_webcam is not null)
         {
@@ -173,7 +181,8 @@ public sealed class SessionHelperSupervisor : BackgroundService
             Paste: clipboard.BlockingActive ? clipboard.EffectiveSettings.ToHelperPastePolicy() : null,
             Screenshot: _screenshotPolicy?.Current.ToHelperPolicy(),
             UserActivity: _userActivityPolicy?.Current.HelperPolicy,
-            Browser: _browserPolicy?.ToHelperPolicy(_options.CurrentValue.PhishingUrlPollIntervalSeconds));
+            Browser: _browserPolicy?.ToHelperPolicy(_options.CurrentValue.PhishingUrlPollIntervalSeconds),
+            PasteLockdown: _lockdown?.IsActive(new DateTimeOffset(DateTime.SpecifyKind(UtcNow(), DateTimeKind.Utc))) == true);
     }
 
     // The same for every session, except the webcam part: at most one session
@@ -241,6 +250,7 @@ public sealed class SessionHelperSupervisor : BackgroundService
         var wanted = policy.WatchClipboard || policy.CaptureScreenText || policy.Screenshot is not null || policy.UserActivity is not null
             || policy.Browser is not null
             || _webcam is { PolicyActive: true }
+            || policy.PasteLockdown
             || _options.CurrentValue.KeepSessionHelperForNotifications;
         var now = UtcNow();
 

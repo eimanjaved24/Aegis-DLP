@@ -22,7 +22,9 @@ const STATUSES = ['pending', 'accepted', 'executing', 'succeeded', 'failed', 'un
   'partially_succeeded'];
 
 const ENFORCEMENT_COMMANDS = ['quarantine_file', 'restore_quarantined_file', 'kill_process', 'disable_device', 'enable_device', 'notify_user'];
-const ADMIN_COMMANDS = ['restart_agent', 'refresh_policy', 'collect_logs', 'force_scan', 'lock_workstation', 'restart_endpoint', 'shutdown_endpoint'];
+const ADMIN_COMMANDS = ['restart_agent', 'refresh_policy', 'collect_logs', 'force_scan', 'lock_workstation', 'restart_endpoint', 'shutdown_endpoint',
+  // timed paste lockdown on the agent (default 30 minutes); also sent by automatic risk enforcement
+  'disable_clipboard'];
 // Destructive or disruptive: the request must repeat the exact target.
 const CONFIRM_REQUIRED = new Set(['quarantine_file', 'kill_process', 'disable_device']);
 const COMMAND_STATUSES = ['pending', 'acknowledged', 'accepted', 'executing', 'completed', 'failed', 'partially_succeeded', 'expired', 'cancelled'];

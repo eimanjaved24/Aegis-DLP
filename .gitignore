@@ -19,5 +19,9 @@ tools/PiiClassifierTrainer/training_data.csv
 email-dlp/venv/
 
 .claude/
+
+# Email DLP Google sign-in files (secrets)
+email-dlp/credentials.json
+email-dlp/token.json
 # --- Build output (agent-linux/packaging/build.sh) ---
 artifacts/

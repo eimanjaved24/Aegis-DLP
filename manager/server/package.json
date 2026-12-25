@@ -10,6 +10,7 @@
     "test": "node --test \"test/**/*.test.js\""
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@supabase/supabase-js": "^2.112.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -18,11 +19,14 @@
     "express-rate-limit": "^8.7.0",
     "helmet": "^7.1.0",
     "jsonwebtoken": "^9.0.3",
+    "ldapts": "^9.3.11",
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^9.0.5",
     "pdfkit": "^0.15.0",
-    "pg": "^8.23.0"
+    "pg": "^8.23.0",
+    "undici": "^7.30.5",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "qs": "^6.16.0"

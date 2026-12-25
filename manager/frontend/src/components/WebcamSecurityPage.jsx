@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { fetchWebcamEvent, fetchWebcamEvents, fetchWebcamStatus } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { WC_EMPTY_FILTERS, WC_EVENT_LABELS, WC_PRIVACY_NOTE, WC_REASON_LABELS, WC_STATE_LABELS, webcamQuery } from '../lib/webcamConfig';
 
@@ -24,8 +25,7 @@ function useLoaded(fetcher, arg, reload) {
   useEffect(() => {
     let cancelled = false;
     setState((s) => ({ ...s, loading: true, error: null }));
-    fetcher(JSON.parse(key))
-      .then((data) => !cancelled && setState({ data, error: null, loading: false }))
+    cachedFirst(fetcher(JSON.parse(key)), (data) => !cancelled && setState({ data, error: null, loading: false }))
       .catch((err) => !cancelled && setState({ data: null, error: err.message, loading: false }));
     return () => {
       cancelled = true;
@@ -134,11 +134,12 @@ export default function WebcamSecurityPage() {
                   <td className="px-4 py-3">
                     <Pill style={EVENT_STYLE[e.event_type]}>{WC_EVENT_LABELS[e.event_type] || e.event_type}</Pill>
                     {e.recurrence_count > 1 && <div className="mt-0.5 text-xs text-slate-500">seen {e.recurrence_count} times</div>}
+                    {e.screen_blackout && <div className="mt-0.5 text-xs font-medium text-amber-700">screen blacked out</div>}
                     {e.status_reason && <div className="mt-0.5 text-xs text-slate-500">{WC_REASON_LABELS[e.status_reason] || e.status_reason}</div>}
                   </td>
                   <td className="px-4 py-3 text-slate-700">{percent(e.confidence) || '—'}</td>
                   <td className="px-4 py-3 text-xs text-slate-700">{e.model_name || '—'}</td>
-                  <td className="px-4 py-3 text-xs text-slate-700">log only{e.policy_version ? ` · v${e.policy_version}` : ''}</td>
+                  <td className="px-4 py-3 text-xs text-slate-700">{e.mode === 'blackout' ? 'blackout' : 'log only'}{e.policy_version ? ` · v${e.policy_version}` : ''}</td>
                   <td className="px-4 py-3 text-xs text-slate-700">{e.incident_id ? 'incident raised' : 'logged'}</td>
                 </tr>
                 {expanded === e.id && <tr className="bg-slate-50"><td colSpan={8} className="px-4 py-3"><EventDetail id={e.id} /></td></tr>}
@@ -206,7 +207,7 @@ function Overview({ data }) {
                   {e.policy ? (
                     <>
                       <div>{e.policy.name} · v{e.policy.version}</div>
-                      <div className="text-slate-500">{e.policy.enabled ? 'enabled, log only' : 'disabled'}{e.policy.acknowledged_at ? '' : ' · not yet acknowledged by the agent'}</div>
+                      <div className="text-slate-500">{e.policy.enabled ? `enabled, ${e.policy.settings?.mode === 'blackout' ? 'blackout' : 'log only'}` : 'disabled'}{e.policy.acknowledged_at ? '' : ' · not yet acknowledged by the agent'}</div>
                     </>
                   ) : 'none'}
                 </td>
@@ -249,7 +250,8 @@ function EventDetail({ id }) {
         <Row k="Model detects" v={e.supported_classes?.join(', ')} />
       </Detail>
       <Detail title="Policy, incident and risk">
-        <Row k="Mode" v="log only" />
+        <Row k="Mode" v={e.mode === 'blackout' ? 'blackout' : 'log only'} />
+        {e.screen_blackout !== null && e.screen_blackout !== undefined && <Row k="Screen covered" v={e.screen_blackout ? 'yes' : 'no (overlay unavailable or closed)'} />}
         <Row k="Policy version" v={e.policy_version} />
         <Row k="Policy content" v={e.policy_content_hash && `${e.policy_content_hash.slice(0, 12)}…`} />
         <Row k="Incident" v={incident ? `${incident.summary} (${incident.status.replaceAll('_', ' ')})` : 'none'} />

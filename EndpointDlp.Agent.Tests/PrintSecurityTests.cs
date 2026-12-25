@@ -20,6 +20,52 @@ public class PrintSecurityTests
     // Snapshot / settings
     // ------------------------------------------------------------------
 
+    [Theory]
+    [InlineData(null, false, true)]   // blocking left it at its default: monitoring can't switch the hold off
+    [InlineData(false, true, false)]  // blocking says so itself
+    [InlineData(true, false, true)]
+    public void HoldForInspection_IsDecidedByTheBlockingPolicy(bool? blocking, bool? monitoring, bool expected)
+    {
+        var s = PrintSecuritySettings.From(new PrintConfig(HoldJobsForInspection: blocking), new PrintConfig(HoldJobsForInspection: monitoring), true);
+        Assert.Equal(expected, s.HoldJobsForInspection);
+    }
+
+    [Fact]
+    public void BlockingPolicySavedWithDefaults_HoldsAndBlocks_DespiteMonitoringThatDoesNotHold()
+    {
+        // An all-default policy is stored with no print_config at all.
+        var snapshot = PrintPolicySnapshot.FromPolicies(new List<PolicyItem>
+        {
+            new("m", PrintPolicyTypes.MonitorPrinting, true, "2026-10-10T00:00:00Z", PrintConfig: new PrintConfig(HoldJobsForInspection: false)),
+            new("b", PrintPolicyTypes.BlockSensitivePrinting, true, "2026-10-10T00:00:00Z", PrintConfig: null),
+        }, "h");
+        Assert.True(snapshot.Settings.HoldJobsForInspection);
+
+        var spooler = new FakeSpooler();
+        var job = Job();
+        spooler.Add(job, Xps(FixedPage("Card on file: " + CardGrouped)));
+        var e = PrintHarness.Run(spooler, new ListSink(), Printer(), job, snapshot)!;
+        Assert.Equal(new[] { PrintJobCommand.Pause, PrintJobCommand.Delete }, spooler.CommandsFor(job.JobId));
+        Assert.Equal((PrintOutcomes.Blocked, PrintHoldResults.Deleted), (e.Outcome, e.HoldResult));
+    }
+
+    [Theory]
+    [InlineData("*4111 1111 1111 1111 - Notepad", "***** 1111 - Notepad")]
+    [InlineData("Card 4532-0151-1283-0366.docx", "Card **** 0366.docx")]
+    [InlineData("4532015112830366, 378282246310005", "**** 0366, **** 0005")]
+    [InlineData("Invoice 4532015112830367.pdf", "Invoice 4532015112830367.pdf")] // not Luhn-valid
+    [InlineData("12345678901234567890123", "12345678901234567890123")]
+    [InlineData("Report 2026-12-23 v2", "Report 2026-12-23 v2")]
+    [InlineData("*Hello, please use card 4532 0151 12 - Notepad", "*Hello, please use card **** - Notepad")]
+    [InlineData("*Hi, my card number is 4532 0151 128 - Notepad", "*Hi, my card number is **** - Notepad")]
+    [InlineData("Card 453201511283", "Card ****")]
+    [InlineData("Card 4532-0151-1283-03… - Notepad", "Card ****… - Notepad")]
+    [InlineData("Report 2026-12-23 1030", "Report 2026-12-23 1030")]
+    [InlineData("Order 1234567890 - Notepad", "Order 1234567890 - Notepad")]
+    [InlineData("Scan 453201511283.pdf", "Scan 453201511283.pdf")]
+    [InlineData(null, null)]
+    public void Titles_KeepOnlyTheLastFourDigitsOfACard(string? title, string? expected) => Assert.Equal(expected, PrintTitleMasker.Mask(title));
+
     [Fact]
     public void NoPrintPolicy_MeansNothingWatchedInspectedOrEnforced()
     {

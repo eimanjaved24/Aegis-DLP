@@ -36,6 +36,8 @@ public class RemoteCommandWorker : BackgroundService
     internal RemoteDisabledDevices RemoteDisabled { get; set; } = new();
     internal UsbDisabledDeviceStore PolicyDisabled { get; set; } = new();
     internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+    // disable_clipboard; null in harnesses without session helpers.
+    internal ClipboardLockdownState? ClipboardLockdown { get; set; }
 
     public RemoteCommandWorker(
         ILogger<RemoteCommandWorker> logger,
@@ -47,8 +49,10 @@ public class RemoteCommandWorker : BackgroundService
         // that construct this worker without file monitoring.
         FileActivityWatcher? fileActivityWatcher = null,
         IEnforcementEngine? enforcement = null,
-        IUsbDeviceSource? usbSource = null)
+        IUsbDeviceSource? usbSource = null,
+        ClipboardLockdownState? clipboardLockdown = null)
     {
+        ClipboardLockdown = clipboardLockdown;
         Enforcement = enforcement;
         UsbSource = usbSource;
         _logger = logger;
@@ -275,6 +279,7 @@ public class RemoteCommandWorker : BackgroundService
                 "collect_logs" => ExecuteCollectLogs(),
                 "restart_agent" => ExecuteRestartAgent(),
                 "lock_workstation" => await ExecuteLockWorkstationAsync(ct),
+                "disable_clipboard" => ExecuteDisableClipboard(command),
                 "restart_endpoint" => ExecuteRestartEndpoint(),
                 "shutdown_endpoint" => ExecuteShutdownEndpoint(),
                 "force_scan" => ForceScanNotStarted(),
@@ -415,6 +420,25 @@ private (bool, string) ExecuteRestartAgent()
         {
             return (false, $"Failed to lock workstation: {ex.Message}");
         }
+    }
+
+    // disable_clipboard: a timed paste lockdown in every user session (see
+    // ClipboardLockdownState). Sent by an administrator, or by the manager's
+    // automatic risk enforcement together with lock_workstation.
+    internal (bool, string) ExecuteDisableClipboard(RemoteCommandItem command)
+    {
+        if (ClipboardLockdown is null)
+        {
+            return (false, "Clipboard lockdown is not available in this agent process.");
+        }
+        var (minutes, error) = ClipboardLockdownState.ParseMinutes(command.Parameters);
+        if (minutes is null)
+        {
+            return (false, $"Invalid disable_clipboard parameters: {error}.");
+        }
+        var until = ClipboardLockdown.Activate(TimeSpan.FromMinutes(minutes.Value), Clock());
+        _logger.LogWarning("[COMMAND] Clipboard paste disabled in all user sessions until {Until:o}.", until);
+        return (true, $"Clipboard paste disabled in all user sessions until {until:yyyy-MM-dd HH:mm} UTC ({minutes} minutes).");
     }
 
     // Uses shutdown.exe rather than ExitWindowsEx directly: shutdown.exe

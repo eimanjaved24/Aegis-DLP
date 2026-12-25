@@ -136,6 +136,41 @@ public class PhishingDetectorIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task ASuspiciousAddress_IsQueuedOncePerCooldown_AndNeverHidesADetection()
+    {
+        var h = Create();
+        var first = h.Detector.AnalyzeAddress(SuspiciousUrl + "?a=1", "chrome", 1)!;
+        Assert.True(first.IsSuspicious, $"p={first.MlScore}");
+        var e = Assert.Single(h.Queue.PeekBatch(10));
+        Assert.Equal((PhishingUrlMatchType.MlSuspicious, "low", null), (e.MatchType, e.RiskBand, e.BlocklistSource));
+        Assert.Contains("\"match_type\":\"ml_suspicious\"", JsonSerializer.Serialize(e));
+
+        // Another page on the host is still analyzed, but not reported again.
+        Assert.True(h.Detector.AnalyzeAddress(SuspiciousUrl + "?a=2", "chrome", 1)!.IsSuspicious);
+        Assert.Single(h.Queue.PeekBatch(10));
+
+        // The host turns up on a live list: reported at once, not as a repeat.
+        h.Manager.UrlhausBody = SuspiciousUrl + "\n";
+        await LoadUrlhaus(h);
+        var listed = h.Detector.AnalyzeAddress(SuspiciousUrl + "?a=3", "chrome", 1)!;
+        Assert.Equal((true, PhishingUrlMatchType.Blocklist), (listed.IsDetection, listed.MatchType!.Value));
+        Assert.Equal(2, h.Queue.PeekBatch(10).Count);
+    }
+
+    [Fact]
+    public void ASuspiciousAddress_IsReportedAgainAfterTheCooldown()
+    {
+        var h = Create();
+        h.Detector.AnalyzeAddress(SuspiciousUrl, "chrome", 1);
+        h.Now += PhishingUrlDetector.ReDetectionCooldown + TimeSpan.FromMinutes(1);
+        h.Detector.AnalyzeAddress(SuspiciousUrl, "chrome", 1);
+        Assert.Equal(2, h.Queue.PeekBatch(10).Count);
+    }
+
+    // The shipped model scores this between 0.5 and its ML-only threshold.
+    private const string SuspiciousUrl = "https://portal-login.example/account";
+
+    [Fact]
     public void ARepeatDetection_RaisesRiskOnTheNextReport()
     {
         var h = Create();

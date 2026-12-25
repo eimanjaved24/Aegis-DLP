@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { fetchAuditLogs } from '../lib/api';
+import { fetchAuditLogIntegrity, fetchAuditLogs } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 
 const PAGE_SIZE = 50;
 
 const ACTION_LABELS = {
   'endpoint.rename': 'Endpoint renamed/regrouped',
+  'endpoint.context_update': 'Device importance or owner changed',
   'endpoint.remove': 'Endpoint removed',
   'group.create': 'Group created',
   'group.rename': 'Group renamed',
@@ -50,11 +52,11 @@ export default function AuditLogsPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fetchAuditLogs({ ...appliedFilters, page, pageSize: PAGE_SIZE })
-      .then((result) => {
+    cachedFirst(fetchAuditLogs({ ...appliedFilters, page, pageSize: PAGE_SIZE }), (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -85,6 +87,7 @@ export default function AuditLogsPage() {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-slate-900">Audit Log</h2>
+        <IntegrityCheck />
       </div>
       <p className="text-xs text-slate-400">
         Every admin console write: who did it, when, what changed, and from where. Agent-side actions
@@ -321,5 +324,49 @@ function Th({ children }) {
     <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
       {children}
     </th>
+  );
+}
+
+// Runs the server's hash-chain walk on demand. The log is append-only; this
+// shows whether any row was changed or removed outside the database's guard.
+function IntegrityCheck() {
+  const [state, setState] = useState({ status: 'idle' });
+
+  function run() {
+    setState({ status: 'running' });
+    fetchAuditLogIntegrity()
+      .then((result) => setState({ status: 'done', result }))
+      .catch((err) => setState({ status: 'error', message: err.message }));
+  }
+
+  let message = null;
+  if (state.status === 'done' && state.result.ok) {
+    message = (
+      <span className="text-xs text-emerald-700">
+        Intact: {state.result.checked} entries verified
+      </span>
+    );
+  } else if (state.status === 'done') {
+    message = (
+      <span className="text-xs font-medium text-red-700">
+        Tampering detected at entry #{state.result.firstBadSeq ?? '?'}: {state.result.reason}
+      </span>
+    );
+  } else if (state.status === 'error') {
+    message = <span className="text-xs text-red-700">Check failed: {state.message}</span>;
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      {message}
+      <button
+        type="button"
+        onClick={run}
+        disabled={state.status === 'running'}
+        className="rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+      >
+        {state.status === 'running' ? 'Verifying…' : 'Verify integrity'}
+      </button>
+    </div>
   );
 }

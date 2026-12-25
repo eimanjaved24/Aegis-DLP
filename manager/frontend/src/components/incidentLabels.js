@@ -1,8 +1,7 @@
 // Shared display labels for incidents columns (source/status/action), used
 // by both IncidentsPage and IncidentDetailModal so the two always agree.
-// The enum values come from migration 0013's check constraints; usb,
-// file_copy, and clipboard are valid schema values but are dormant in v1
-// (no conversion source produces them yet -- see the migration's notes).
+// The source values come from the incidents_source_check constraint (latest
+// restatement: migration 0080).
 
 export const SOURCE_LABELS = {
   usb: 'USB',
@@ -17,6 +16,8 @@ export const SOURCE_LABELS = {
   bluetooth: 'Bluetooth',
   network: 'Network',
   screenshot: 'Screenshot',
+  email_dlp: 'Email DLP',
+  correlation: 'Correlated activity',
   webcam: 'Webcam',
 };
 

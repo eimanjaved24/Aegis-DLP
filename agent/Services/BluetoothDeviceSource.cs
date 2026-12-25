@@ -63,10 +63,9 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
                 if (dm.Success)
                 {
                     var b = Get(devices, dm.Groups["addr"].Value.ToUpperInvariant());
-                    b.InstanceId = n.Id;
-                    b.Transport = dm.Groups["kind"].Value.Equals("BTHLE", StringComparison.OrdinalIgnoreCase) ? BluetoothTransports.LowEnergy : BluetoothTransports.Classic;
+                    var le = dm.Groups["kind"].Value.Equals("BTHLE", StringComparison.OrdinalIgnoreCase);
+                    b.Nodes.Add((n.Id, le, n.Disabled));
                     b.Name ??= n.Name;
-                    b.Disabled = n.Disabled;
                     b.Paired ??= true; // Windows creates these nodes for paired devices
                     b.Sources.Add("device_tree");
                     continue;
@@ -78,6 +77,11 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
                 if (addr is null) continue;
                 var sb = Get(devices, addr);
                 sb.Services.Add(sm.Groups["uuid"].Value.ToLowerInvariant());
+                // Service nodes are siblings of the device node, not children:
+                // disabling the device node leaves e.g. its HID service running.
+                // Only nodes with a running driver (or disabled already, by us)
+                // matter; a driverless one does nothing and cannot be verified.
+                if (n.Started || n.Disabled) sb.ServiceNodes.Add((n.Id, n.Disabled));
                 foreach (var hw in n.HardwareIds.Prepend(n.Id))
                 {
                     var vm = VendorRegex().Match(hw);
@@ -132,23 +136,43 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
 
     private sealed class Builder
     {
-        public string? InstanceId, Transport, Name, VendorId, VendorSource, ProductId;
+        public string? Transport, Name, VendorId, VendorSource, ProductId;
         public uint? Cod;
         public bool? Paired, Connected;
-        public bool Disabled;
+        // Device nodes for this address: a dual-mode device has a Classic and an LE one.
+        public readonly List<(string Id, bool Le, bool Disabled)> Nodes = new();
+        public readonly List<(string Id, bool Disabled)> ServiceNodes = new();
+        // The Classic node when there is one (fixed order, so the device does
+        // not flip between transports from scan to scan), else the LE one.
+        private (string Id, bool Le, bool Disabled)? Primary => Nodes.Count == 0 ? null : Nodes.OrderBy(x => x.Le).ThenBy(x => x.Id, StringComparer.Ordinal).First();
+        public string? InstanceId => Primary?.Id;
         public readonly HashSet<string> Services = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> Sources = new();
 
-        public BluetoothDeviceRecord ToRecord(string addr) => new(
+        public BluetoothDeviceRecord ToRecord(string addr) => ToRecordCore(addr,
+            Primary is { } p ? (p.Le ? BluetoothTransports.LowEnergy : BluetoothTransports.Classic) : Transport);
+
+        private BluetoothDeviceRecord ToRecordCore(string addr, string? Transport) => new(
             InstanceId, BluetoothIdentifiers.NormalizeAddress(addr), Transport ?? BluetoothTransports.Unknown,
             BluetoothIdentifiers.Sanitize(Name, 128), Cod, Services.OrderBy(s => s).Take(64).ToList(), VendorId, VendorSource, ProductId,
-            Paired, Transport == BluetoothTransports.LowEnergy ? null : Connected, Disabled, Sources.OrderBy(s => s).ToList(),
-            Sources.Contains("bluetooth_api") || Transport == BluetoothTransports.LowEnergy ? Array.Empty<string>() : new[] { "not in the Bluetooth API's device list" });
+            Paired, Transport == BluetoothTransports.LowEnergy ? null : Connected,
+            Nodes.Count > 0 && Nodes.All(x => x.Disabled) && ServiceNodes.All(x => x.Disabled), Sources.OrderBy(s => s).ToList(),
+            Sources.Contains("bluetooth_api") || Transport == BluetoothTransports.LowEnergy ? Array.Empty<string>() : new[] { "not in the Bluetooth API's device list" },
+            Companions());
+
+        // The other device node of a dual-mode device, then the running service nodes.
+        private List<string>? Companions()
+        {
+            if (InstanceId is null) return null;
+            var ids = Nodes.Select(x => x.Id).Where(id => id != InstanceId).OrderBy(id => id, StringComparer.Ordinal)
+                .Concat(ServiceNodes.Select(x => x.Id).OrderBy(id => id, StringComparer.Ordinal)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return ids.Count > 0 ? ids : null;
+        }
     }
 
     // --- device tree --------------------------------------------------------------------------
 
-    private sealed record Node(string Id, string? Name, IReadOnlyList<string> HardwareIds, bool Disabled);
+    private sealed record Node(string Id, string? Name, IReadOnlyList<string> HardwareIds, bool Disabled, bool Started);
 
     private static IEnumerable<Node> EnumerateNodes()
     {
@@ -166,7 +190,7 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
                 if (!id.StartsWith("BTH", StringComparison.OrdinalIgnoreCase)) continue;
                 CM_Get_DevNode_Status(out var status, out var problem, info.DevInst, 0);
                 result.Add(new Node(id, Str(set, ref info, SpdrpFriendlyName) ?? Str(set, ref info, SpdrpDeviceDesc),
-                    MultiSz(set, ref info, SpdrpHardwareId), (status & DnHasProblem) != 0 && problem == CmProbDisabled));
+                    MultiSz(set, ref info, SpdrpHardwareId), (status & DnHasProblem) != 0 && problem == CmProbDisabled, (status & DnStarted) != 0));
             }
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
@@ -213,6 +237,7 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
             0x33 => new(false, "access denied: the agent service must run as LocalSystem / administrator"),
             0x17 => new(false, "Windows refused: the device is in use"),
             0x31 => new(false, "Windows reports the device cannot be disabled"),
+            0x28 => new(false, BluetoothControlDetails.NotDisableable),
             _ => new(false, $"CONFIGRET {cr}"),
         };
     }
@@ -319,7 +344,7 @@ public sealed partial class WindowsBluetoothDeviceSource : IBluetoothDeviceSourc
 
     private const uint DigcfPresent = 0x2, DigcfAllClasses = 0x4;
     private const uint SpdrpDeviceDesc = 0x0, SpdrpHardwareId = 0x1, SpdrpFriendlyName = 0xC;
-    private const uint DnHasProblem = 0x400, CmProbDisabled = 22, CmDisableUiNotOk = 0x4;
+    private const uint DnHasProblem = 0x400, DnStarted = 0x8, CmProbDisabled = 22, CmDisableUiNotOk = 0x4;
     private static readonly IntPtr InvalidHandle = new(-1);
     private static readonly Guid GuidBthportDeviceInterface = new("0850302A-B344-4FDA-9BE9-90576B8D46F0");
     private static readonly Guid GuidBluetoothLeDeviceInterface = new("781AEE18-7733-4CE4-ADD0-91F41C67B592");

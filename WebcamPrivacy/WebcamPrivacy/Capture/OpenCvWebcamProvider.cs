@@ -89,7 +89,6 @@ public sealed class OpenCvWebcamProvider : IWebcamProvider
 internal sealed class OpenCvWebcamDevice : IWebcamDevice
 {
     private readonly VideoCapture _capture;
-    private readonly Mat _mat = new();
     private readonly int _width;
     private readonly int _height;
     private bool _disposed;
@@ -111,15 +110,21 @@ internal sealed class OpenCvWebcamDevice : IWebcamDevice
         frame = default;
         if (!IsOpen) return false;
 
+        // A new Mat per read, disposed below, so no picture stays in native
+        // memory between reads. (Mat.Release() disposes the wrapper in
+        // OpenCvSharp 4: reusing one released Mat made every read after the
+        // first throw ObjectDisposedException, and the camera was reported
+        // disconnected after five.)
+        using var mat = new Mat();
         Mat? resized = null;
         try
         {
-            if (!_capture.Read(_mat) || _mat.Empty()) return false;
+            if (!_capture.Read(mat) || mat.Empty()) return false;
 
             // 8-bit, 3 channels = 3 bytes per pixel (BGR, what VideoCapture returns by default).
-            if (_mat.Channels() != 3 || _mat.ElemSize() != 3) return false;
+            if (mat.Channels() != 3 || mat.ElemSize() != 3) return false;
 
-            var source = _mat;
+            var source = mat;
             if (source.Width != _width || source.Height != _height)
             {
                 resized = new Mat();
@@ -146,7 +151,6 @@ internal sealed class OpenCvWebcamDevice : IWebcamDevice
         finally
         {
             resized?.Dispose();
-            _mat.Release(); // do not keep the last picture in native memory between reads
         }
     }
 
@@ -157,6 +161,5 @@ internal sealed class OpenCvWebcamDevice : IWebcamDevice
 
         try { _capture.Release(); } catch { /* releasing a vanished device can throw */ }
         _capture.Dispose();
-        _mat.Dispose();
     }
 }

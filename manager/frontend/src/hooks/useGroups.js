@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../supabaseClient';
+import { cacheGeneration, recall, remember } from '../lib/cache';
 
 // Same fetch + realtime-subscribe shape as useEndpoints, for
 // endpoint_groups (public-safe, anon-readable -- see migration 0004).
 export function useGroups() {
-  const [groups, setGroups] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [groups, setGroups] = useState(() => recall('hook:groups') ?? []);
+  const [loading, setLoading] = useState(() => recall('hook:groups') === undefined);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
 
     async function loadInitial() {
+      const since = cacheGeneration();
       const { data, error: fetchError } = await supabase
         .from('endpoint_groups')
         .select('*')
@@ -22,6 +24,7 @@ export function useGroups() {
         setError(fetchError.message);
       } else {
         setGroups(data || []);
+        remember('hook:groups', data || [], since);
       }
       setLoading(false);
     }

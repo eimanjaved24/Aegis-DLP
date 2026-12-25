@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fetchBluetoothDeviceEvents, fetchBluetoothDevices } from '../lib/api';
+import { cachedFirst } from '../lib/cache';
 import { useEndpoints } from '../hooks/useEndpoints';
 import { BT_CATEGORY_OPTIONS } from '../lib/bluetoothConfig';
 
@@ -60,11 +61,11 @@ export default function BluetoothDevicesPage() {
     const request = view === 'devices'
       ? fetchBluetoothDevices({ ...common, paired, page, pageSize: PAGE_SIZE })
       : fetchBluetoothDeviceEvents({ ...common, event_type: eventType, from, to, page, pageSize: PAGE_SIZE });
-    request
-      .then((result) => {
+    cachedFirst(request, (result) => {
         if (cancelled) return;
         setEntries(result.data);
         setTotal(result.total);
+        setLoading(false);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);

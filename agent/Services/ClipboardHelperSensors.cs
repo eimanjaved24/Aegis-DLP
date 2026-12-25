@@ -62,6 +62,7 @@ public sealed class ClipboardHelperSensors : IHelperSensors
     private (uint Sequence, string Text)? _guardCandidate; // plain text awaiting its verdict (guard only)
 
     private volatile bool _intercept;
+    private volatile bool _lockdown; // disable_clipboard: every keyboard paste is refused
     private volatile HelperPastePolicy _paste = DefaultPastePolicy;
 
     private readonly Func<Func<uint>, Func<uint, uint, PasteDecision>, IPasteHook> _createHook;
@@ -106,6 +107,7 @@ public sealed class ClipboardHelperSensors : IHelperSensors
         var guardOff = !policy.InterceptPaste || !paste.GuardClipboard;
         _paste = paste;
         _intercept = policy.InterceptPaste;
+        _lockdown = policy.PasteLockdown;
         if (guardOff || !policy.WatchClipboard)
         {
             ReleaseGuard();
@@ -151,8 +153,9 @@ public sealed class ClipboardHelperSensors : IHelperSensors
 
         // The hook exists while the clipboard is actually watched: it reports
         // pastes of sensitive content, and blocks only with InterceptPaste.
+        // A paste lockdown also needs it, watched or not.
         string? hookError = null;
-        if (watching)
+        if (watching || policy.PasteLockdown)
         {
             if (_hook is null)
             {
@@ -177,7 +180,7 @@ public sealed class ClipboardHelperSensors : IHelperSensors
         {
             reason = "Could not register the clipboard listener.";
         }
-        else if (policy.InterceptPaste && _hook is null)
+        else if ((policy.InterceptPaste || policy.PasteLockdown) && _hook is null)
         {
             reason = "Could not install the paste hook" + (hookError is null ? "." : $": {hookError}");
         }
@@ -212,6 +215,10 @@ public sealed class ClipboardHelperSensors : IHelperSensors
     // name query for a sensitive paste, a lock-free enqueue.
     internal PasteDecision DecideKeyboardPaste(uint sequence, uint processId)
     {
+        if (_lockdown)
+        {
+            return PasteDecision.Block; // nothing is read or reported: the remote command's result records the lockdown
+        }
         if (!_tracker.TryGetNow(sequence, out var report, out var block))
         {
             return PasteDecision.Ignore;

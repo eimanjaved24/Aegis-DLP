@@ -1013,3 +1013,307 @@
       grid-template-columns: 1fr
    }
 }
+
+/* ---------------------------------------------------------------------------
+   Glass card, glowing text, field icons, trust badges and the animated
+   security look: grid lines and a radar on the sign-in side.
+   ------------------------------------------------------------------------- */
+.al {
+   position: relative;
+   overflow: hidden;
+   isolation: isolate
+}
+
+.al .wrap {
+   position: relative;
+   z-index: 1
+}
+
+/* sign-in side: grid lines, soft green glow and a radar in the bottom-right corner */
+.al .auth {
+   position: relative;
+   overflow: hidden;
+   border-left: 0;
+   background: radial-gradient(70% 45% at 85% 0%, rgba(62, 230, 168, .1), transparent 65%), linear-gradient(rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px fixed, linear-gradient(90deg, rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px fixed, var(--bg)
+}
+
+/* same grid anchored to the window on the brand side, so the lines run straight across the seam */
+.al .brand {
+   background: linear-gradient(rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px fixed, linear-gradient(90deg, rgba(31, 59, 46, .55) 1px, transparent 1px) 0 0/48px 48px fixed, var(--bg)
+}
+
+/* soft fade where the two sides meet instead of a hard edge */
+.al .auth::before {
+   content: "";
+   position: absolute;
+   left: 0;
+   top: 0;
+   bottom: 0;
+   width: 120px;
+   background: linear-gradient(90deg, var(--bg), transparent);
+   pointer-events: none;
+   z-index: 0
+}
+
+.al .auth .orb {
+   position: absolute;
+   border-radius: 50%;
+   filter: blur(70px);
+   opacity: .3;
+   pointer-events: none;
+   animation: al-orb 14s ease-in-out infinite alternate
+}
+
+.al .auth .o1 {
+   left: -100px;
+   top: 12%;
+   width: 380px;
+   height: 380px;
+   background: #3EE6A8
+}
+
+.al .auth .o2 {
+   right: 6%;
+   top: -90px;
+   width: 340px;
+   height: 340px;
+   background: #0EA571;
+   animation-delay: -5s
+}
+
+.al .auth .radar {
+   position: absolute;
+   right: -170px;
+   bottom: -170px;
+   width: 560px;
+   height: 560px;
+   border-radius: 50%;
+   border: 1px solid rgba(62, 230, 168, .25);
+   background: repeating-radial-gradient(circle, transparent 0 62px, rgba(62, 230, 168, .16) 63px 64px);
+   pointer-events: none
+}
+
+.al .auth .radar::before {
+   content: "";
+   position: absolute;
+   inset: 0;
+   border-radius: 50%;
+   background: conic-gradient(from 0deg, rgba(62, 230, 168, .34), transparent 26%);
+   animation: al-spin 7s linear infinite
+}
+
+.al .auth .card {
+   z-index: 1
+}
+
+.al .card {
+   position: relative;
+   overflow: hidden;
+   width: min(430px, 100%);
+   padding: 30px 30px 22px;
+   border-radius: 16px;
+   border: 1px solid rgba(255, 255, 255, .11);
+   background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .02)), rgba(15, 33, 24, .5);
+   -webkit-backdrop-filter: blur(18px) saturate(150%);
+   backdrop-filter: blur(18px) saturate(150%);
+   box-shadow: 0 24px 60px -30px rgba(62, 230, 168, .55), inset 0 1px 0 rgba(255, 255, 255, .12)
+}
+
+.al .card::before {
+   content: "";
+   position: absolute;
+   left: 0;
+   right: 0;
+   top: 0;
+   height: 2px;
+   background: linear-gradient(90deg, transparent, #3EE6A8, transparent);
+   background-size: 200% 100%;
+   animation: al-cardline 3.5s linear infinite
+}
+
+.al .chips li,
+.al .feed {
+   -webkit-backdrop-filter: blur(10px);
+   backdrop-filter: blur(10px)
+}
+
+/* glowing text */
+.al .word {
+   text-shadow: 0 0 14px rgba(234, 247, 239, .55), 0 0 40px rgba(62, 230, 168, .4);
+   animation: al-textglow 3.6s ease-in-out infinite alternate
+}
+
+.al .word span {
+   text-shadow: 0 0 12px rgba(62, 230, 168, .95), 0 0 36px rgba(62, 230, 168, .6)
+}
+
+.al .tag {
+   text-shadow: 0 0 10px rgba(62, 230, 168, .7)
+}
+
+.al h2 {
+   text-shadow: 0 0 14px rgba(62, 230, 168, .5), 0 0 30px rgba(62, 230, 168, .25)
+}
+
+.al .points b {
+   text-shadow: 0 0 9px rgba(62, 230, 168, .4)
+}
+
+.al .sub,
+.al .desc,
+.al label,
+.al .note {
+   text-shadow: 0 0 10px rgba(62, 230, 168, .2)
+}
+
+/* field icons */
+.al .field.ic>input {
+   padding-left: 44px
+}
+
+.al .field.plain>input {
+   padding-right: 14px
+}
+
+.al .field .lead {
+   position: absolute;
+   left: 14px;
+   top: 14px;
+   width: 18px;
+   height: 18px;
+   color: var(--muted);
+   pointer-events: none;
+   transition: color .2s, transform .2s
+}
+
+.al .field:focus-within .lead {
+   color: var(--accent);
+   transform: scale(1.12)
+}
+
+.al .toggle {
+   display: grid;
+   place-items: center;
+   width: 36px;
+   padding: 0
+}
+
+.al .toggle svg {
+   width: 18px;
+   height: 18px
+}
+
+.al .toggle:hover {
+   color: var(--accent);
+   background: rgba(62, 230, 168, .1)
+}
+
+.al .btn .bi {
+   width: 17px;
+   height: 17px;
+   transition: transform .3s
+}
+
+.al .btn:hover .bi {
+   transform: translateX(3px) rotate(-8deg)
+}
+
+.al .sso {
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   gap: 9px
+}
+
+.al .sso svg {
+   width: 17px;
+   height: 17px;
+   color: var(--accent)
+}
+
+.al .note {
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   gap: 7px
+}
+
+.al .note svg {
+   width: 14px;
+   height: 14px;
+   flex: none;
+   color: var(--accent)
+}
+
+/* trust badges */
+.al .trust {
+   display: grid;
+   grid-template-columns: repeat(3, 1fr);
+   gap: 8px;
+   margin: 20px 0 0;
+   padding: 0;
+   list-style: none
+}
+
+.al .trust li {
+   display: flex;
+   flex-direction: column;
+   align-items: center;
+   gap: 6px;
+   padding: 10px 4px;
+   text-align: center;
+   font-size: 11px;
+   color: var(--muted);
+   border: 1px solid rgba(255, 255, 255, .1);
+   border-radius: 10px;
+   background: rgba(255, 255, 255, .04);
+   transition: border-color .2s, transform .2s, color .2s
+}
+
+.al .trust li:hover {
+   border-color: var(--accent);
+   color: var(--text);
+   transform: translateY(-2px)
+}
+
+.al .trust svg {
+   width: 18px;
+   height: 18px;
+   color: var(--accent)
+}
+
+@keyframes al-orb {
+   to {
+      transform: translate(70px, 50px) scale(1.18)
+   }
+}
+
+@keyframes al-cardline {
+   from {
+      background-position: 200% 0
+   }
+
+   to {
+      background-position: -200% 0
+   }
+}
+
+@keyframes al-textglow {
+   from {
+      text-shadow: 0 0 10px rgba(234, 247, 239, .4), 0 0 30px rgba(62, 230, 168, .3)
+   }
+
+   to {
+      text-shadow: 0 0 18px rgba(234, 247, 239, .75), 0 0 54px rgba(62, 230, 168, .6)
+   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+   .al .auth .radar::before,
+   .al .auth .orb,
+   .al .word,
+   .al .card::before {
+      animation: none !important
+   }
+}

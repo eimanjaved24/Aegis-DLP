@@ -256,7 +256,7 @@ internal sealed class FakeSpooler : IPrintSpooler
         }
     }
 
-    public Stream OpenSpoolFile(string printerName, uint jobId)
+    public Stream OpenSpoolFile(string printerName, uint jobId, long maxBytes)
     {
         lock (_lock)
         {

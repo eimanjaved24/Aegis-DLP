@@ -20,29 +20,11 @@ import UserActivitySettings from './UserActivitySettings';
 import { buildUserActivityConfig, userActivityFormState } from '../lib/uebaView';
 import WebcamSecuritySettings from './WebcamSecuritySettings';
 import { buildWebcamConfig, webcamFormState } from '../lib/webcamConfig';
+import EmailDlpSettings from './EmailDlpSettings';
+import { buildEmailDlpConfig, emailDlpFormState } from '../lib/emailDlpConfig';
 import { BU_BLOCKING_NOTICE, browserUploadFormState, browserUploadNotices, buildBrowserUploadConfig } from '../lib/browserUploadConfig';
-
-const POLICY_TYPES = [
-  { value: 'block_usb_storage', label: 'Block USB storage (legacy: USBSTOR driver for every drive; not UASP drives)' },
-  { value: 'monitor_usb_devices', label: 'USB device security: monitor devices (inventory and events, never blocks)' },
-  { value: 'block_usb_devices', label: 'USB device security: block devices (per device / class; essential devices protected)' },
-  { value: 'monitor_bluetooth_devices', label: 'Bluetooth security: monitor paired devices (inventory, events, risk; never acts)' },
-  { value: 'block_bluetooth_devices', label: 'Bluetooth security: remediate devices after pairing (not pre-pairing; input devices protected)' },
-  { value: 'block_file_copy', label: 'Block file copy (USB, by extension)' },
-  { value: 'monitor_browser_uploads', label: 'Browser upload security: analyze uploads; blocks only with browser-extension enforcement' },
-  { value: 'monitor_network', label: 'Network monitoring: connections, DNS, alerts (metadata only; never blocks traffic)' },
-  { value: 'monitor_screenshots', label: 'Screenshot security: detect shortcuts, tools and clipboard images (never blocks)' },
-  { value: 'monitor_user_activity', label: 'User activity: Windows sessions, idle time and application usage for UEBA (metadata only; never blocks)' },
-  { value: 'block_screenshots', label: 'Screenshot security: detect, plus opt-in shortcut suppression / clipboard clearing (best effort)' },
-  { value: 'monitor_webcam', label: 'Webcam security: detect a phone in front of the screen (log only; no images leave the endpoint)' },
-  { value: 'block_printing', label: 'Block all printing (legacy: deletes every job, no inspection)' },
-  { value: 'monitor_printing', label: 'Print security: monitor print jobs (never blocks)' },
-  { value: 'block_sensitive_printing', label: 'Print security: block sensitive printing (per-job decisions)' },
-  { value: 'pii_discovery', label: 'PII / sensitive data discovery' },
-  { value: 'detect_phishing_url', label: 'Detect phishing (browser URLs, optional email)' },
-  { value: 'monitor_clipboard', label: 'Clipboard security: monitor (independent of PII discovery)' },
-  { value: 'block_sensitive_clipboard', label: 'Clipboard security: block pasting sensitive data (best effort; also monitors)' },
-];
+import PolicyTypeSelect from './PolicyTypeSelect';
+import { DEFAULT_POLICY_TYPE } from '../lib/policyTypes';
 
 // Types the API and database accept but the agent does not implement yet
 // (detect_screen_text: no screen capture/OCR in this build). Not offered
@@ -100,7 +82,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   const [name, setName] = useState(policy?.name || '');
   // Optional reason, kept on the policy version this save creates (0059).
   const [changeNote, setChangeNote] = useState('');
-  const [type, setType] = useState(policy?.type || POLICY_TYPES[0].value);
+  const [type, setType] = useState(policy?.type || DEFAULT_POLICY_TYPE);
   const [enabled, setEnabled] = useState(policy ? policy.enabled : true);
   const unavailable = Object.prototype.hasOwnProperty.call(UNAVAILABLE_TYPES, type);
   const [targetType, setTargetType] = useState(policy?.target_type || 'all');
@@ -186,6 +168,9 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
   // Webcam security settings (migration 0067).
   const [wcState, setWcState] = useState(() => webcamFormState(policy?.webcam_config));
   const isWebcamType = type === 'monitor_webcam';
+  // Outbound email DLP settings (migration 0074).
+  const [edState, setEdState] = useState(() => emailDlpFormState(policy?.email_dlp_config));
+  const isEmailDlpType = type === 'email_dlp';
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -495,6 +480,16 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       webcamConfig = built.config;
     }
 
+    let emailDlpConfig = null;
+    if (isEmailDlpType) {
+      const built = buildEmailDlpConfig(edState);
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+      emailDlpConfig = built.config;
+    }
+
     setSubmitting(true);
     setError(null);
 
@@ -517,6 +512,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
       screenshot_config: screenshotConfig,
       user_activity_config: userActivityConfig,
       webcam_config: webcamConfig,
+      email_dlp_config: emailDlpConfig,
     };
     if (changeNote.trim()) payload.change_note = changeNote.trim();
 
@@ -551,22 +547,11 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
 
         <div>
           <label className="mb-1 block text-sm font-medium text-slate-700">Type</label>
-          <select
+          <PolicyTypeSelect
             value={type}
-            onChange={(e) => setType(e.target.value)}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-          >
-            {POLICY_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-            {unavailable && (
-              <option value={type} disabled>
-                {UNAVAILABLE_TYPES[type]}
-              </option>
-            )}
-          </select>
+            onChange={setType}
+            unavailableLabel={unavailable ? UNAVAILABLE_TYPES[type] : undefined}
+          />
           {unavailable && (
             <p className="mt-1 text-xs text-slate-500">
               This policy type is not implemented by the agent yet, so it can only be kept disabled.
@@ -625,6 +610,7 @@ export default function PolicyFormModal({ policy, onClose, onSaved }) {
         {isScreenshotType && <ScreenshotSecuritySettings type={type} state={ssState} onChange={setSsState} />}
         {isUserActivityType && <UserActivitySettings state={uaState} onChange={setUaState} />}
         {isWebcamType && <WebcamSecuritySettings state={wcState} onChange={setWcState} />}
+        {isEmailDlpType && <EmailDlpSettings state={edState} onChange={setEdState} />}
 
         {isBrowserUploadType && (
           <BrowserUploadSecuritySettings state={buState} onChange={setBuState} version={isEdit && policy?.type === type ? policy.updated_at : null} />

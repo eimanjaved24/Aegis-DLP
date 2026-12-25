@@ -2537,7 +2537,9 @@ clipboard/on-screen text -- goes through one pipeline,
 A URL is reported when a rule fires (as before), or -- with no rule --
 when the classifier's score is above the model's high-precision ML-only
 threshold on a public host that isn't a known brand's own domain.
-Lexical indicators alone never make a detection.
+Lexical indicators alone never make a detection. A lower score (from 0.5)
+together with a concrete sign in the address is recorded as a low-risk
+warning (`ml_suspicious`) that raises no incident.
 
 **Policy settings** (`detect_phishing_url` -> `phishing_config`, all
 optional; defaults keep every rule-based detection and alert):
