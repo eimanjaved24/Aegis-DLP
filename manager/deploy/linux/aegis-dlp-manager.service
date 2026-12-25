@@ -1,0 +1,40 @@
+[Unit]
+Description=Aegis DLP manager API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=aegis-manager
+Group=aegis-manager
+WorkingDirectory=/opt/aegis-manager/server
+Environment=NODE_ENV=production
+# Root-only file; systemd reads it before dropping to the service account.
+EnvironmentFile=/etc/aegis-manager/manager.env
+ExecStart=/usr/bin/env node src/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=aegis-dlp-manager
+
+[Install]
+WantedBy=multi-user.target

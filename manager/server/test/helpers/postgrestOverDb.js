@@ -4,7 +4,7 @@
 // lte / gt / gte / is(null) / order / limit / range and maybeSingle / single, plus
 // rpc(name, args). Embedded relations in a select ("endpoints(hostname)")
 // are ignored (the base row is returned); { count: 'exact' } returns the
-// row count of the page. Errors carry the PostgreSQL
+// number of rows that match, whatever the page. Errors carry the PostgreSQL
 // SQLSTATE in `code`, as PostgREST does. Enough for routes that write through
 // supabase-js (routes/policies.js); not a general PostgREST emulation.
 
@@ -107,7 +107,9 @@ function postgrestOverDb(db) {
       }
       const r = await run(sql, state.params);
       if (r.error) return { data: null, error: r.error };
-      return state.count ? { data: r.rows, error: null, count: r.rows.length } : { data: r.rows, error: null };
+      if (!state.count) return { data: r.rows, error: null };
+      const total = await run(`select count(*)::int as n from public.${ident(table)}${where}`, state.params);
+      return total.error ? { data: null, error: total.error } : { data: r.rows, error: null, count: total.rows[0].n };
     }
     return b;
   }

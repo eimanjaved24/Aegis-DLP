@@ -196,7 +196,7 @@ function validateDevice(d, at) {
   if (typeof d.protected !== 'boolean') return `${at}.device.protected must be a boolean`;
   if (d.protected !== d.categories.some((c) => BT_PROTECTED_CATEGORIES.includes(c))) return `${at}.device.protected must match its categories`;
   for (const k of ['first_seen_at', 'last_seen_at', 'last_changed_at']) if (!ts(d[k])) return `${at}.device.${k} must be a valid timestamp`;
-  if (!Array.isArray(d.metadata_sources) || !d.metadata_sources.every((s) => ['device_tree', 'bluetooth_api'].includes(s))) {
+  if (!Array.isArray(d.metadata_sources) || !d.metadata_sources.every((s) => ['device_tree', 'bluetooth_api', 'bluez_dbus'].includes(s))) {
     return `${at}.device.metadata_sources contains an unknown source`;
   }
   if (!['complete', 'partial', 'unavailable'].includes(d.metadata_status)) return `${at}.device.metadata_status is not known`;

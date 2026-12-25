@@ -1,0 +1,13 @@
+Aegis DLP agent for Linux (Ubuntu 22.04 / 24.04, x86_64)
+
+Install     sudo ./install.sh --manager-url https://manager.example.com
+            (asks for the enrollment code: console > Endpoints > Add computer)
+Upgrade     sudo ./install.sh        with the new aegis-dlp-agent.deb next to it
+Remove      sudo ./uninstall.sh      add --purge to delete key, identity and data
+Status      systemctl status aegis-dlp-agent
+Logs        journalctl -u aegis-dlp-agent
+Settings    /etc/aegis-dlp/agent.json, then: systemctl restart aegis-dlp-agent
+Rotate key  sudo aegis-dlp-rotate-key
+
+What is and is not supported on Linux: docs/LINUX_MODULE_SUPPORT_MATRIX.md in
+the source repository, and the endpoint's details in the console.

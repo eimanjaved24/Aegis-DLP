@@ -2,6 +2,7 @@ const express = require('express');
 const { supabase } = require('../lib/supabaseClient');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
+const { unsupportedIds } = require('../lib/endpointPlatform');
 const { createAlert } = require('../lib/alerts');
 const { logAuditAction } = require('../lib/auditLog');
 const { BUILT_IN_DETECTORS, MIN_CONFIDENCE_RANGE } = require('../lib/piiDetectionTypes');
@@ -1066,7 +1067,8 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
     await Promise.all([
       supabase.from('policies').select('*').eq('id', id).maybeSingle(),
       supabase.from('policies').select('*'),
-      supabase.from('endpoints').select('id, hostname, display_name, group_id'),
+      // '*': unsupported_policies exists only once migration 0091 is applied.
+      supabase.from('endpoints').select('*'),
     ]);
 
   if (policyError || allPoliciesError || endpointsError) {
@@ -1095,7 +1097,7 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
   }
 
   const ackByEndpoint = new Map((acks || []).map((a) => [a.endpoint_id, a]));
-  const summary = { synced: 0, pending: 0, never_synced: 0, overridden: 0, excluded: 0, total: targets.length };
+  const summary = { synced: 0, pending: 0, never_synced: 0, overridden: 0, excluded: 0, unsupported: 0, total: targets.length };
 
   const endpointStatuses = targets.map((endpoint) => {
     let status;
@@ -1105,7 +1107,8 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
     if (winner && winner.id === policy.id) {
       const resolvedHash = computeResolvedHash(winners);
       const ack = ackByEndpoint.get(endpoint.id);
-      if (!ack) status = 'never_synced';
+      if (policy.enabled && unsupportedIds(endpoint).has(policy.id)) status = 'unsupported';
+      else if (!ack) status = 'never_synced';
       else if (ack.applied_hash === resolvedHash) status = 'synced';
       else status = 'pending';
     } else if (!winner) {
@@ -1119,7 +1122,7 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
       endpoint_id: endpoint.id,
       hostname: endpoint.display_name || endpoint.hostname,
       status,
-      acknowledged_at: status === 'excluded' ? null : ackByEndpoint.get(endpoint.id)?.acknowledged_at || null,
+      acknowledged_at: status === 'excluded' || status === 'unsupported' ? null : ackByEndpoint.get(endpoint.id)?.acknowledged_at || null,
     };
   });
 
@@ -1130,7 +1133,7 @@ router.get('/policies/:id/sync-status', requireRole(null), async (req, res) => {
 router.get('/endpoints/sync-status', requireRole(null), async (req, res) => {
   const [{ data: allEndpoints, error: endpointsError }, { data: allPolicies, error: policiesError }, { data: allAcks, error: acksError }] =
     await Promise.all([
-      supabase.from('endpoints').select('id, group_id'),
+      supabase.from('endpoints').select('*'),
       supabase.from('policies').select('*'),
       supabase.from('policy_acknowledgments').select('endpoint_id, policy_id, applied_hash'),
     ]);
@@ -1151,12 +1154,15 @@ router.get('/endpoints/sync-status', requireRole(null), async (req, res) => {
       return { endpoint_id: endpoint.id, status: 'no_policies' };
     }
     const resolvedHash = computeResolvedHash(winners);
-    const ackEntries = winners.map((w) => ackByKey.get(`${endpoint.id}:${w.id}`));
+    const unsupported = unsupportedIds(endpoint);
+    const possible = winners.filter((w) => !(w.enabled && unsupported.has(w.id)));
+    if (possible.length === 0) return { endpoint_id: endpoint.id, status: 'unsupported' };
+    const ackEntries = possible.map((w) => ackByKey.get(`${endpoint.id}:${w.id}`));
     const allSynced = ackEntries.every((a) => a && a.applied_hash === resolvedHash);
     const anyAcked = ackEntries.some((a) => a !== undefined);
 
     let status;
-    if (allSynced) status = 'synced';
+    if (allSynced) status = possible.length < winners.length ? 'partly_unsupported' : 'synced';
     else if (anyAcked) status = 'pending';
     else status = 'never_synced';
 

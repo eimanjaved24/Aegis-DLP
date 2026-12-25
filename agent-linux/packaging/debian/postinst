@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+case "$1" in
+configure)
+    if ! getent passwd aegis-dlp >/dev/null; then
+        adduser --system --group --home /var/lib/aegis-dlp --no-create-home --shell /usr/sbin/nologin --quiet aegis-dlp
+    fi
+    install -d -o root -g aegis-dlp -m 0750 /etc/aegis-dlp
+    install -d -o aegis-dlp -g aegis-dlp -m 0700 /var/lib/aegis-dlp
+
+    # Never overwritten: the key opens the data already stored.
+    if [ ! -e /etc/aegis-dlp/agent.key ]; then
+        (umask 077; head -c 32 /dev/urandom | base64 > /etc/aegis-dlp/agent.key)
+    fi
+    chown root:root /etc/aegis-dlp/agent.key
+    chmod 0400 /etc/aegis-dlp/agent.key
+    [ -e /etc/aegis-dlp/enrollment-code ] || (umask 077; : > /etc/aegis-dlp/enrollment-code)
+    chown root:root /etc/aegis-dlp/enrollment-code
+    chmod 0600 /etc/aegis-dlp/enrollment-code
+    [ -e /etc/aegis-dlp/agent.json ] || cp /usr/share/aegis-dlp/agent.json.template /etc/aegis-dlp/agent.json
+    chown root:aegis-dlp /etc/aegis-dlp/agent.json
+    chmod 0640 /etc/aegis-dlp/agent.json
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if grep -q 'manager\.example\.invalid' /etc/aegis-dlp/agent.json; then
+            echo "aegis-dlp-agent: not configured yet. Set ManagerBaseUrl in /etc/aegis-dlp/agent.json and the"
+            echo "enrollment code in /etc/aegis-dlp/enrollment-code, then: systemctl enable --now aegis-dlp-agent"
+        elif [ -n "$2" ] && systemctl is-enabled --quiet aegis-dlp-agent; then
+            systemctl restart aegis-dlp-agent || true
+        fi
+    fi
+    ;;
+esac
+exit 0

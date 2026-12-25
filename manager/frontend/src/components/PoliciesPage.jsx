@@ -17,6 +17,7 @@ const STATUS_LABELS = {
   never_synced: 'Never synced',
   overridden: 'Overridden',
   excluded: 'Excluded',
+  unsupported: 'Unsupported on this platform',
 };
 
 const STATUS_CLASSES = {
@@ -25,6 +26,7 @@ const STATUS_CLASSES = {
   never_synced: 'text-slate-500',
   overridden: 'text-slate-400',
   excluded: 'text-slate-400',
+  unsupported: 'text-amber-700',
 };
 
 export default function PoliciesPage() {
@@ -259,7 +261,7 @@ function SyncStatusDetail({ loading, data }) {
   }
 
   const { summary, endpoints } = data;
-  const syncable = summary.total - summary.overridden - (summary.excluded || 0);
+  const syncable = summary.total - summary.overridden - (summary.excluded || 0) - (summary.unsupported || 0);
 
   return (
     <div className="space-y-2">
@@ -267,6 +269,7 @@ function SyncStatusDetail({ loading, data }) {
         {summary.synced}/{syncable} endpoints synced
         {summary.overridden > 0 && ` (${summary.overridden} overridden by a more specific policy)`}
         {summary.excluded > 0 && ` (${summary.excluded} excluded)`}
+        {summary.unsupported > 0 && ` (${summary.unsupported} on a platform that cannot apply it)`}
       </p>
       <p className="text-xs text-slate-400">
         "Synced" means the agent has already applied real enforcement, not just fetched the policy. A USB

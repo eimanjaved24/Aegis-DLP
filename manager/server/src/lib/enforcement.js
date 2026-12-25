@@ -154,7 +154,8 @@ function validateEnforcementCommand(commandType, body, now = new Date()) {
       break;
     case 'kill_process':
       if (!/^[1-9][0-9]{0,9}$/.test(parameters.pid) || Number(parameters.pid) > 4294967295 || ['4'].includes(parameters.pid)) return { error: 'pid must be a process id' };
-      if (!/^[A-Za-z]:\\/.test(parameters.image_path)) return { error: 'image_path must be the full executable path' };
+      // Windows drive path, or an absolute Linux path without relative segments.
+      if (!/^[A-Za-z]:\\/.test(parameters.image_path) && !(/^\/[^/]/.test(parameters.image_path) && !/(^|\/)\.\.?(\/|$)/.test(parameters.image_path))) return { error: 'image_path must be the full executable path' };
       if (parameters.start_time !== undefined && !isTime(parameters.start_time)) return { error: 'start_time must be a timestamp' };
       break;
     case 'disable_device':

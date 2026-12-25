@@ -19,3 +19,5 @@ tools/PiiClassifierTrainer/training_data.csv
 email-dlp/venv/
 
 .claude/
+# --- Build output (agent-linux/packaging/build.sh) ---
+artifacts/

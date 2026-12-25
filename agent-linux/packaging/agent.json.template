@@ -1,0 +1,16 @@
+{
+  "Agent": {
+    "ManagerBaseUrl": "https://manager.example.invalid",
+    "HeartbeatIntervalSeconds": 30,
+    "PolicyPollIntervalSeconds": 60,
+    "AllowInsecureHttp": false,
+    "Linux": {
+      "WatchedDirectories": [],
+      "ExcludedDirectoryNames": [],
+      "MaxWatchesPerRoot": 8192,
+      "ProcessMonitorLocalLog": false,
+      "AllowUsbAuthorization": false,
+      "AllowProcessTermination": false
+    }
+  }
+}

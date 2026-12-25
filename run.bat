@@ -40,17 +40,18 @@ if not exist "%ROOT%manager\server\.env" (
   echo     SUPABASE_SERVICE_ROLE_KEY
   exit /b 1
 )
-for %%K in (SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY) do (
+for %%K in (SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY AGENT_UPDATE_SIGNING_PRIVATE_KEY) do (
   findstr /r /b "%%K=." "%ROOT%manager\server\.env" >nul 2>nul
   if errorlevel 1 (
     echo [ERROR] manager\server\.env is missing a value for %%K.
     echo   Copy manager\server\.env.example to manager\server\.env and fill in:
     echo     SUPABASE_URL
     echo     SUPABASE_SERVICE_ROLE_KEY
+    echo     AGENT_UPDATE_SIGNING_PRIVATE_KEY ^(node scripts\generate-update-signing-key.js^)
     exit /b 1
   )
 )
-echo   [OK] manager\server\.env present with SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.
+echo   [OK] manager\server\.env present with its required keys.
 
 if not exist "%ROOT%manager\frontend\.env" (
   echo [ERROR] manager\frontend\.env not found.
@@ -73,33 +74,12 @@ for %%K in (VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY VITE_API_URL) do (
 )
 echo   [OK] manager\frontend\.env present with VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY and VITE_API_URL.
 
-REM -- 3. dependencies (auto-install on first run) -------------------------------
-if not exist "%ROOT%manager\server\node_modules" (
-  echo   [INFO] manager\server\node_modules missing -- running npm install...
-  pushd "%ROOT%manager\server"
-  call npm install
-  if errorlevel 1 (
-    popd
-    echo [ERROR] npm install failed in manager\server. See the output above.
-    exit /b 1
-  )
-  popd
-) else (
-  echo   [OK] manager\server\node_modules present.
-)
-if not exist "%ROOT%manager\frontend\node_modules" (
-  echo   [INFO] manager\frontend\node_modules missing -- running npm install...
-  pushd "%ROOT%manager\frontend"
-  call npm install
-  if errorlevel 1 (
-    popd
-    echo [ERROR] npm install failed in manager\frontend. See the output above.
-    exit /b 1
-  )
-  popd
-) else (
-  echo   [OK] manager\frontend\node_modules present.
-)
+REM -- 3. dependencies (installed on first run, and again whenever a pull
+REM    changed package-lock.json: a stale node_modules stops the backend) -----
+call :deps manager\server
+if errorlevel 1 exit /b 1
+call :deps manager\frontend
+if errorlevel 1 exit /b 1
 
 echo.
 echo [2/6] Starting the manager backend on :4000...
@@ -138,4 +118,28 @@ echo   run agent\install.ps1 or `dotnet run` from the agent\ folder.
 echo   ------------------------------------------------------------------
 echo.
 echo   Stop everything later with: stop.bat
+exit /b 0
+
+REM %1 = package folder. npm writes node_modules\.package-lock.json on every
+REM install; "npm ls" fails when a package from package.json is missing or old.
+:deps
+if exist "%ROOT%%1\node_modules\.package-lock.json" (
+  pushd "%ROOT%%1"
+  call npm ls --depth=0 >nul 2>nul
+  if not errorlevel 1 (
+    popd
+    echo   [OK] %1\node_modules is up to date.
+    exit /b 0
+  )
+  popd
+)
+echo   [INFO] %1\node_modules is missing or out of date -- running npm install...
+pushd "%ROOT%%1"
+call npm install
+if errorlevel 1 (
+  popd
+  echo [ERROR] npm install failed in %1. See the output above.
+  exit /b 1
+)
+popd
 exit /b 0

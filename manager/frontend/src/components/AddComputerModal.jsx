@@ -61,7 +61,7 @@ export default function AddComputerModal({ onClose }) {
       {!loading && !error && code && (
         <div className="space-y-4">
           <p className="text-sm text-slate-600">
-            Run <code className="rounded bg-slate-100 px-1 py-0.5">install.ps1</code> on the target
+            Windows: run <code className="rounded bg-slate-100 px-1 py-0.5">install.ps1</code> on the target
             machine with this code:
           </p>
 
@@ -74,6 +74,13 @@ export default function AddComputerModal({ onClose }) {
 
           <pre className="overflow-x-auto rounded-md bg-slate-900 p-3 text-xs text-slate-100">
             {`.\\install.ps1 -EnrollmentCode ${code}`}
+          </pre>
+
+          <p className="text-sm text-slate-600">
+            Linux (Ubuntu): run the installer and type the code when it asks, so it stays out of the shell history:
+          </p>
+          <pre className="overflow-x-auto rounded-md bg-slate-900 p-3 text-xs text-slate-100">
+            {'sudo ./install.sh --manager-url https://YOUR_MANAGER'}
           </pre>
 
           <div className="flex gap-2">

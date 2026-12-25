@@ -202,7 +202,7 @@ function validateDevice(d, at) {
   }
   if (d.essential !== d.essential_reasons.length > 0) return `${at}.device.essential must match essential_reasons`;
   if (!Number.isInteger(d.problem_code) || d.problem_code < 0 || d.problem_code > 1000) return `${at}.device.problem_code must be 0-1000`;
-  if (d.metadata_source !== 'windows_device_record') return `${at}.device.metadata_source must be windows_device_record`;
+  if (!oneOf(d.metadata_source, ['windows_device_record', 'linux_sysfs'])) return `${at}.device.metadata_source must be windows_device_record or linux_sysfs`;
   if (d.descriptor_access !== 'not_attempted') return `${at}.device.descriptor_access must be not_attempted (descriptors are not read)`;
   if (!oneOf(d.metadata_status, METADATA_STATUSES)) return `${at}.device.metadata_status is not known`;
   if (!Array.isArray(d.metadata_errors) || d.metadata_errors.length > 8 || !d.metadata_errors.every((e) => typeof e === 'string' && text(e, 160))) {

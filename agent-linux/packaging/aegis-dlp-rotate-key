@@ -1,0 +1,15 @@
+#!/bin/sh
+# Puts a new encryption key in front of the existing ones and restarts the
+# agent. New data is written with the new key; the old keys stay in the file
+# because stored data (the identity, queued events) may still need them.
+set -eu
+[ "$(id -u)" = 0 ] || { echo "Run as root." >&2; exit 1; }
+key=/etc/aegis-dlp/agent.key
+new=$(mktemp /etc/aegis-dlp/.agent.key.XXXXXX)
+trap 'rm -f "$new"' EXIT
+{ head -c 32 /dev/urandom | base64; cat "$key"; } > "$new"
+chown root:root "$new"
+chmod 0400 "$new"
+mv "$new" "$key"
+systemctl try-restart aegis-dlp-agent
+echo "Key rotated; $(grep -c . "$key") key(s) in $key."

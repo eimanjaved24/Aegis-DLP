@@ -38,6 +38,10 @@ public class PolicyWorker : BackgroundService
     private readonly BrowserSensingPolicyState? _browserSensingState;
     private readonly WebcamPolicyState? _webcamPolicyState;
     private readonly IOptionsMonitor<AgentOptions> _options;
+    private readonly IPolicyCapabilities? _capabilities;
+    // With a capability filter, the first poll after a start always
+    // re-applies: an upgrade can add support without the hash changing.
+    private bool _reapplyOnce;
 
     public PolicyWorker(
         ILogger<PolicyWorker> logger,
@@ -56,8 +60,11 @@ public class PolicyWorker : BackgroundService
         ScreenshotPolicyState? screenshotPolicyState = null,
         UserActivityPolicyState? userActivityPolicyState = null,
         BrowserSensingPolicyState? browserSensingState = null,
-        WebcamPolicyState? webcamPolicyState = null)
+        WebcamPolicyState? webcamPolicyState = null,
+        IPolicyCapabilities? capabilities = null)
     {
+        _capabilities = capabilities;
+        _reapplyOnce = capabilities is not null;
         _webcamPolicyState = webcamPolicyState;
         _browserSensingState = browserSensingState;
         _screenshotPolicyState = screenshotPolicyState;
@@ -165,12 +172,13 @@ public class PolicyWorker : BackgroundService
     {
         var response = await _api.GetPolicyAsync(identity.ApiToken, ct);
 
-        if (cached is not null && cached.ResolvedHash == response.ResolvedHash)
+        if (cached is not null && cached.ResolvedHash == response.ResolvedHash && !_reapplyOnce)
         {
             return cached;
         }
 
         _logger.LogInformation("Policy set changed (resolved_hash={Hash}). Applying.", response.ResolvedHash);
+        response = WithoutUnsupported(response, out var unsupported);
         var applied = ApplyEffectivePolicies(response);
 
         if (!applied)
@@ -187,10 +195,36 @@ public class PolicyWorker : BackgroundService
 
         await _api.AckPolicyAsync(
             identity.ApiToken,
-            new PolicyAckRequest(response.Policies.ConvertAll(p => p.Id), response.ResolvedHash),
+            new PolicyAckRequest(response.Policies.ConvertAll(p => p.Id), response.ResolvedHash) { UnsupportedPolicies = unsupported },
             ct);
 
+        _reapplyOnce = false;
         return response;
+    }
+
+    // Splits off the enabled policies this platform cannot carry out. They
+    // are never applied, cached or acknowledged as applied; the manager is
+    // told each one and why. Without a filter (Windows) nothing changes and
+    // the ack has no such field.
+    private PolicyResponse WithoutUnsupported(PolicyResponse response, out List<UnsupportedPolicyItem>? unsupported)
+    {
+        unsupported = null;
+        if (_capabilities is null) return response;
+        var keep = new List<PolicyItem>();
+        unsupported = new List<UnsupportedPolicyItem>();
+        foreach (var p in response.Policies)
+        {
+            if (p.Enabled && _capabilities.WhyUnsupported(p) is { } why)
+            {
+                _logger.LogWarning("[POLICY] {Type} is NOT in effect on this endpoint: {Reason}", p.Type, why);
+                unsupported.Add(new UnsupportedPolicyItem(p.Id, p.Type, why));
+            }
+            else
+            {
+                keep.Add(p);
+            }
+        }
+        return response with { Policies = keep };
     }
 
     // Applies real enforcement for every policy type this agent knows how
@@ -469,6 +503,7 @@ public class PolicyWorker : BackgroundService
             var response = await _api.GetPolicyAsync(identity.ApiToken, ct);
             _logger.LogInformation("[refresh_policy] Forcing immediate policy refresh (resolved_hash={Hash}).", response.ResolvedHash);
 
+            response = WithoutUnsupported(response, out var unsupported);
             var applied = ApplyEffectivePolicies(response);
             if (!applied)
             {
@@ -479,7 +514,7 @@ public class PolicyWorker : BackgroundService
             _policyStore.Save(response);
             await _api.AckPolicyAsync(
                 identity.ApiToken,
-                new PolicyAckRequest(response.Policies.ConvertAll(p => p.Id), response.ResolvedHash),
+                new PolicyAckRequest(response.Policies.ConvertAll(p => p.Id), response.ResolvedHash) { UnsupportedPolicies = unsupported },
                 ct);
 
             return true;

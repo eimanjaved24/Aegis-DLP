@@ -264,7 +264,8 @@ public class RemoteCommandWorker : BackgroundService
         }
     }
 
-    private async Task<(bool success, string result)> ExecuteCommandAsync(RemoteCommandItem command, CancellationToken ct)
+    // virtual: the Linux agent refuses the commands it cannot carry out.
+    protected virtual async Task<(bool success, string result)> ExecuteCommandAsync(RemoteCommandItem command, CancellationToken ct)
     {
         try
         {

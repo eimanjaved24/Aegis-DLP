@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+#if !AEGIS_LINUX
 using System.Management;
+#endif
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -397,6 +399,7 @@ public interface IProcessStartSource
     IEnumerable<ProcessStart> Snapshot();
 }
 
+#if !AEGIS_LINUX // WMI exists only on Windows
 // Win32_ProcessStartTrace (WMI, kernel process-start trace): needs
 // Administrator/LocalSystem, which the service has. Delivers name, pid and
 // session id; identity is resolved separately from the image.
@@ -482,3 +485,4 @@ public sealed class WmiProcessStartSource : IProcessStartSource, IDisposable
 
     public void Dispose() => Stop();
 }
+#endif

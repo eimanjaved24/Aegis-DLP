@@ -1,7 +1,9 @@
 using System.Net;
 using System.Runtime.Versioning;
+#if !AEGIS_LINUX
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Session;
+#endif
 
 namespace EndpointDlp.Agent.Services;
 
@@ -50,6 +52,7 @@ public interface INetworkEtwSource : IDisposable
     long EventsLost { get; }
 }
 
+#if !AEGIS_LINUX // ETW exists only on Windows; the Linux agent has its own INetworkEtwSource
 // One real-time session as the source uses it (a seam for tests).
 internal interface IEtwSession : IDisposable
 {
@@ -337,3 +340,4 @@ public sealed class WindowsNetworkEtwSource : INetworkEtwSource
         return list;
     }
 }
+#endif

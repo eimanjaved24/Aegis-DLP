@@ -117,7 +117,7 @@ export default function PolicyVersionsModal({ policy, canWrite, onClose, onRolle
             </p>
             {sync && !sync.error && (
               <p className="mt-1 text-xs">
-                {sync.summary.synced}/{sync.summary.total - sync.summary.overridden - (sync.summary.excluded || 0)} endpoints synced so far.
+                {sync.summary.synced}/{sync.summary.total - sync.summary.overridden - (sync.summary.excluded || 0) - (sync.summary.unsupported || 0)} endpoints synced so far.
               </p>
             )}
             {sync?.error && <p className="mt-1 text-xs text-red-700">Sync status unavailable: {sync.error}</p>}

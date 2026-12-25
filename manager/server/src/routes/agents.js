@@ -8,6 +8,7 @@ const { getClientIp } = require('../lib/ip');
 const { resolveEffectivePolicies, computeResolvedHash } = require('../lib/policyResolver');
 const { contentHashOf, RESOLVED_HASH_VERSION } = require('../lib/policyHash');
 const { PROVENANCE_KEYS, validatePolicyProvenance, provenanceColumns } = require('../lib/policyProvenance');
+const { recordPlatform, recordUnsupportedPolicies } = require('../lib/endpointPlatform');
 const { recordHeartbeat: recordUebaLiveness } = require('../lib/ueba/liveness');
 const { PII_DETECTION_TYPES, CUSTOM_RULE_DETECTION_TYPES } = require('../lib/piiDetectionTypes');
 const { registerLimiter, uninstallVerifyLimiter, tamperAlertLimiter } = require('../middleware/rateLimit');
@@ -188,6 +189,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   }
 
   const endpoint = Array.isArray(data) ? data[0] : data;
+  await recordPlatform(endpoint.id, req.body);
 
   return res.status(200).json({
     token,
@@ -275,6 +277,9 @@ router.post('/heartbeat', async (req, res) => {
       console.error('[heartbeat] health upsert failed:', healthError.message);
     }
   }
+
+  // Platform and capabilities (migration 0091); written only when they change.
+  await recordPlatform(secret.endpoint_id, req.body);
 
   // Evidence the agent was running (one row per endpoint per hour). Not awaited:
   // it can never delay or fail a heartbeat, and it swallows its own errors.
@@ -364,19 +369,21 @@ router.get('/policy', async (req, res) => {
   });
 });
 
-// POST /api/agents/policy/ack -- UNCHANGED from main.
+// POST /api/agents/policy/ack. unsupported_policies (optional) lists the
+// effective policies the agent cannot carry out on its platform; they are
+// recorded on the endpoint and never count as acknowledged.
 router.post('/policy/ack', async (req, res) => {
   const endpoint = await authenticateAgent(req, res);
   if (!endpoint) return;
 
-  const { policy_ids: policyIds, resolved_hash: resolvedHash } = req.body || {};
+  const { policy_ids: policyIds, resolved_hash: resolvedHash, unsupported_policies: unsupportedPolicies } = req.body || {};
   if (!Array.isArray(policyIds) || policyIds.some((id) => typeof id !== 'string' || !UUID_RE.test(id))) {
     return res.status(400).json({ error: 'policy_ids must be an array of policy id strings' });
   }
   if (!resolvedHash || typeof resolvedHash !== 'string') {
     return res.status(400).json({ error: 'resolved_hash is required' });
   }
-  if (policyIds.length === 0) {
+  if (policyIds.length === 0 && !Array.isArray(unsupportedPolicies)) {
     return res.status(200).json({ ok: true, acknowledged: 0 });
   }
 
@@ -393,6 +400,11 @@ router.post('/policy/ack', async (req, res) => {
     return res.status(409).json({
       error: `policy ${bogusId} is not currently effective for this endpoint -- fetch GET /api/agents/policy again`,
     });
+  }
+
+  await recordUnsupportedPolicies(endpoint.id, unsupportedPolicies, winners);
+  if (policyIds.length === 0) {
+    return res.status(200).json({ ok: true, acknowledged: 0 });
   }
 
   const rows = policyIds.map((policyId) => ({

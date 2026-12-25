@@ -1,0 +1,13 @@
+Package: aegis-dlp-agent
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Aegis DLP <root@localhost>
+Installed-Size: @SIZE@
+Depends: adduser, ca-certificates, libc6 (>= 2.35), libgcc-s1, libssl3 | libssl3t64, libstdc++6, systemd (>= 249), zlib1g
+Suggests: bluez
+Section: admin
+Priority: optional
+Description: Aegis DLP endpoint agent for Linux
+ Reports file activity, sensitive data in files, USB and Bluetooth devices,
+ network connections and user sessions to an Aegis DLP manager, according to
+ the policies set there. Runs as its own unprivileged account under systemd.

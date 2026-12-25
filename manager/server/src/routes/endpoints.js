@@ -25,7 +25,7 @@ router.use(requireAuth);
 router.get('/endpoints', requireRole(null), async (req, res) => {
   const { data, error } = await supabase
     .from('endpoints')
-    .select('id, hostname, display_name, group_id, os_version, agent_version, device_guid, ip_address, logged_in_user, status, first_registered_at, last_seen_at')
+    .select('*') // every column is safe to return; the platform ones exist from migration 0091
     .order('hostname', { ascending: true });
 
   if (error) {

@@ -81,7 +81,25 @@ if ($existing) {
 try {
     Write-Host "Installing to $InstallDir ..."
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item "$publishDir\*" $InstallDir -Recurse -Force
+    # The SCM reports "Stopped" before the old process has fully exited, and
+    # until then its DLLs stay locked. A session helper or a browser's
+    # native-messaging host (same exe) holds them too.
+    $deadline = (Get-Date).AddSeconds(60)
+    while (($holders = @(Get-Process -Name 'EndpointDlp.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath })) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 1
+    }
+    if ($holders) {
+        throw "Agent process(es) $($holders.Id -join ', ') still running from $InstallDir after 60 s. Close Chrome and Edge, then run install.ps1 again."
+    }
+    # A virus scanner can hold a file for a moment as well: retry briefly.
+    for ($attempt = 1; ; $attempt++) {
+        try { Copy-Item "$publishDir\*" $InstallDir -Recurse -Force; break }
+        catch [System.IO.IOException] {
+            if ($attempt -ge 10) { throw }
+            Write-Host "  A file is still in use; retrying ($attempt/10)..."
+            Start-Sleep -Seconds 3
+        }
+    }
 
     if ($existing) {
         # Win32_Service.Change, not "sc.exe config binPath= ...": Windows

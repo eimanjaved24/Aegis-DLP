@@ -5,7 +5,7 @@ import RangePicker from './RangePicker';
 import { useReveal } from './useReveal';
 import { useConsoleData } from './useConsoleData';
 
-const SHORT = { usb: 'USB', file_copy: 'Files', clipboard: 'Clipboard', printing: 'Print', browser_upload: 'Upload', phishing_url: 'Phish URL', phishing_email: 'Phish mail', pii_discovery: 'PII', screen_text: 'Screen', bluetooth: 'Bluetooth', network: 'Network' };
+const SHORT = { usb: 'USB', file_copy: 'Files', clipboard: 'Clipboard', printing: 'Print', browser_upload: 'Upload', phishing_url: 'Phish URL', phishing_email: 'Phish mail', pii_discovery: 'PII', screen_text: 'Screen', bluetooth: 'Bluetooth', network: 'Network', screenshot: 'Screenshot', webcam: 'Webcam' };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function Card({ cls, title, desc, children }) {

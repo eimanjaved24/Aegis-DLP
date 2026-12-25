@@ -10,6 +10,8 @@ import AddComputerModal from './AddComputerModal';
 import EditEndpointModal from './EditEndpointModal';
 import GroupManagerModal from './GroupManagerModal';
 import UninstallTokenModal from './UninstallTokenModal';
+import EndpointDetailsModal from './EndpointDetailsModal';
+import { PLATFORM_LABELS, commandSupported, platformOf } from '../lib/endpointPlatform';
 
 const CAN_WRITE_ROLES = new Set(['admin', 'super_admin']);
 
@@ -18,6 +20,8 @@ const SYNC_STATUS_LABELS = {
   pending: 'Pending',
   never_synced: 'Never synced',
   no_policies: 'No policies',
+  partly_unsupported: 'Partly unsupported',
+  unsupported: 'Unsupported',
 };
 
 const SYNC_STATUS_CLASSES = {
@@ -25,6 +29,8 @@ const SYNC_STATUS_CLASSES = {
   pending: 'text-amber-700',
   never_synced: 'text-slate-500',
   no_policies: 'text-slate-400',
+  partly_unsupported: 'text-amber-700',
+  unsupported: 'text-amber-700',
 };
 
 // Polled separately from useEndpoints' realtime subscription -- sync status
@@ -113,6 +119,7 @@ export default function EndpointsTable() {
   const [actionError, setActionError] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
   const [pendingCommandEndpointId, setPendingCommandEndpointId] = useState(null);
+  const [detailsEndpointId, setDetailsEndpointId] = useState(null);
   const [uninstallTokenEndpoint, setUninstallTokenEndpoint] = useState(null);
 
   useEffect(() => {
@@ -196,7 +203,7 @@ export default function EndpointsTable() {
     return <p className="p-6 text-red-600">Failed to load endpoints: {error}</p>;
   }
 
-  const columnCount = canWrite ? 12 : 11;
+  const columnCount = canWrite ? 13 : 12;
 
   return (
     <div className="space-y-3">
@@ -250,6 +257,7 @@ export default function EndpointsTable() {
               <Th>Group</Th>
               <Th>Status</Th>
               <Th>Logged-in User</Th>
+              <Th>Platform</Th>
               <Th>OS Version</Th>
               <Th>Agent Version</Th>
               <Th>Last Seen</Th>
@@ -287,6 +295,16 @@ export default function EndpointsTable() {
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                   {endpoint.logged_in_user || '—'}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                  <button
+                    type="button"
+                    onClick={() => setDetailsEndpointId(endpoint.id)}
+                    title="Platform, OS and module support"
+                    className="font-medium text-slate-700 underline decoration-dotted underline-offset-2 hover:text-slate-900"
+                  >
+                    {PLATFORM_LABELS[platformOf(endpoint)]}
+                  </button>
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-slate-600">
                   {endpoint.os_version || '—'}
@@ -332,13 +350,16 @@ export default function EndpointsTable() {
                       >
                         Remove
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setUninstallTokenEndpoint(endpoint)}
-                        className="text-amber-700 hover:text-amber-900"
-                      >
-                        Uninstall Token
-                      </button>
+                      {/* checked by the Windows uninstall script only */}
+                      {platformOf(endpoint) !== 'linux' && (
+                        <button
+                          type="button"
+                          onClick={() => setUninstallTokenEndpoint(endpoint)}
+                          className="text-amber-700 hover:text-amber-900"
+                        >
+                          Uninstall Token
+                        </button>
+                      )}
                       <div className="relative" data-command-menu>
                         <button
                           type="button"
@@ -352,7 +373,7 @@ export default function EndpointsTable() {
                         </button>
                         {openMenuId === endpoint.id && (
                           <div className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
-                            {COMMAND_ITEMS.map((item) => (
+                            {COMMAND_ITEMS.filter((item) => commandSupported(endpoint, item.type)).map((item) => (
                               <button
                                 key={item.type}
                                 type="button"
@@ -383,6 +404,12 @@ export default function EndpointsTable() {
           endpoint={editingEndpoint}
           onClose={() => setEditingEndpoint(null)}
           onSaved={() => {}}
+        />
+      )}
+      {detailsEndpointId && endpoints.some((e) => e.id === detailsEndpointId) && (
+        <EndpointDetailsModal
+          endpoint={endpoints.find((e) => e.id === detailsEndpointId)}
+          onClose={() => setDetailsEndpointId(null)}
         />
       )}
       {uninstallTokenEndpoint && (

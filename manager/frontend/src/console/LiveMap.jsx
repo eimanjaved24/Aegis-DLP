@@ -26,8 +26,8 @@ const AE_R = 44;
 const OUT_HALF = 58;
 const MAX_EP = 9;
 
-const CHANNELS = ['usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'bluetooth', 'network', 'phishing_url', 'phishing_email', 'pii_discovery', 'screen_text'];
-const SHORT = { usb: 'USB', file_copy: 'File copy', clipboard: 'Clipboard', printing: 'Print', browser_upload: 'Upload', bluetooth: 'Bluetooth', network: 'Network', phishing_url: 'Phish URL', phishing_email: 'Phish email', pii_discovery: 'PII found', screen_text: 'Screen text' };
+const CHANNELS = ['usb', 'file_copy', 'clipboard', 'printing', 'browser_upload', 'bluetooth', 'network', 'phishing_url', 'phishing_email', 'pii_discovery', 'screen_text', 'screenshot', 'webcam'];
+const SHORT = { usb: 'USB', file_copy: 'File copy', clipboard: 'Clipboard', printing: 'Print', browser_upload: 'Upload', bluetooth: 'Bluetooth', network: 'Network', phishing_url: 'Phish URL', phishing_email: 'Phish email', pii_discovery: 'PII found', screen_text: 'Screen text', screenshot: 'Screenshot', webcam: 'Webcam' };
 const OUTCOMES = [
   ['blocked', 'var(--crit)'],
   ['logged', 'var(--warn)'],

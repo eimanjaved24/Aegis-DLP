@@ -4,6 +4,30 @@ Run on 2026-12-20/21 on a Windows 10 development PC, on top of commit `e22e198` 
 
 **No real camera was used, and no phone was detected by a real camera.** See `WEBCAM_HARDWARE_VALIDATION.md`.
 
+## Re-check on 2026-12-22
+
+On `37c5d23` plus uncommitted work (Live Map and Charts fix, new dashboard test). Still no real camera.
+
+| Suite | Passed |
+|---|---|
+| Agent | 1,706 of 1,706 (43 webcam) |
+| Manager server (108 files) | 1,762 of 1,763 |
+| of these, webcam | 26, plus 6 new in `webcamDashboard.test.js`, plus 1 in the all-modules test |
+| All modules together (included above) | 21 of 21 |
+| Capture / detection / blackout libraries | 90 / 84 / 83, all passed (the 4 real-screen blackout tests did nothing, as below) |
+| Browser extension | 11 of 11 |
+| Dashboard build, live demo build | pass |
+
+**The one failure is not in this module.** `enforcementEngine.test.js` ("result ingest...") uses a fixed date,
+2026-12-15, and checks a 7-day summary, so it fails from 2026-12-22 on. It fails the same way without the changes here.
+
+`webcamDashboard.test.js` runs the whole signed-in dashboard in headless Edge against the real routes and migrations:
+synthetic events are sent to the agent route and appear on the page. It covers the empty and error states, detail,
+filters, sorting, paging, roles and MFA, the Live Map and Charts, and that no picture is shown or fetched. Sign-in and
+the Supabase REST reads are simulated. It is skipped where Edge or the node_modules folders are missing.
+
+The sections below describe the run of 2026-12-20/21.
+
 ## Automated tests
 
 | Suite | Passed | Before the integration |
@@ -45,4 +69,3 @@ then. The suite was run again from the start in four parts, one file at a time; 
 * Detection accuracy, CPU and memory over time.
 * Camera-class detection by a model. The fine-tuned model is absent.
 * Hosted Supabase. Migration 0067 has only run on PGlite.
-* The full signed-in dashboard with the webcam page in its own layout.

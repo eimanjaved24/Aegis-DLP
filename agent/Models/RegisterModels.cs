@@ -8,7 +8,16 @@ public record RegisterRequest(
     [property: JsonPropertyName("agent_version")] string AgentVersion,
     [property: JsonPropertyName("device_guid")] string DeviceGuid,
     [property: JsonPropertyName("logged_in_user")] string? LoggedInUser,
-    [property: JsonPropertyName("enrollment_code")] string EnrollmentCode);
+    [property: JsonPropertyName("enrollment_code")] string EnrollmentCode)
+{
+    // Platform report (EndpointPlatform.cs); omitted when not set.
+    [JsonPropertyName("platform"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Platform { get; init; }
+    [JsonPropertyName("os_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? OsName { get; init; }
+    [JsonPropertyName("architecture"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Architecture { get; init; }
+    [JsonPropertyName("kernel_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? KernelVersion { get; init; }
+    [JsonPropertyName("capabilities"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, EndpointDlp.Agent.Services.ModuleCapability>? Capabilities { get; init; }
+}
 
 public record RegisterResponse(
     [property: JsonPropertyName("token")] string Token,

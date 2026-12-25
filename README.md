@@ -1,5 +1,9 @@
 # Endpoint DLP
 
+> **Linux endpoints:** an Ubuntu agent and a Linux-hosted manager are described in
+> [docs/LINUX_AGENT_INSTALLATION.md](docs/LINUX_AGENT_INSTALLATION.md) and
+> [docs/LINUX_MODULE_SUPPORT_MATRIX.md](docs/LINUX_MODULE_SUPPORT_MATRIX.md). The rest of this file is about Windows.
+
 Started as "Milestone 1: Agent Registration" -- a Windows agent securely
 registers with a central Manager and shows up (live) in an admin console.
 Since then: endpoint management (add/remove/rename/group/search via
@@ -606,6 +610,23 @@ Full documentation: [`docs/network-monitoring.md`](docs/network-monitoring.md).
   (elevated; local, harmless test traffic only).
 * Migration `0043_network_monitoring.sql`; console: Policies (Network
   monitoring) and the Network Monitoring page.
+
+### Webcam security (`monitor_webcam`)
+
+Documentation: [`architecture`](docs/WEBCAM_INTEGRATION_ARCHITECTURE.md),
+[`policy guide`](docs/WEBCAM_POLICY_GUIDE.md),
+[`installation`](docs/WEBCAM_INSTALLATION_AND_CONFIGURATION.md).
+
+* Reports a phone seen by the webcam. **Log-only**: it never blanks, locks or
+  blocks anything, and is off until a policy enables it.
+* The image is analysed in memory in the signed-in user's session and
+  discarded. No image, frame or video is stored or sent.
+* Runs only for the active, unlocked console session.
+* Cameras are reported only by the fine-tuned model, which is not included.
+  **Not yet validated with a real webcam**
+  ([checklist](docs/WEBCAM_HARDWARE_VALIDATION.md)).
+* Migration `0067_webcam_security.sql`; console: Policies (Webcam security)
+  and the Webcam Security page.
 
 ### Print security (`monitor_printing`, `block_sensitive_printing`, legacy `block_printing`)
 

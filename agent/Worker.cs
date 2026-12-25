@@ -20,14 +20,17 @@ public class Worker : BackgroundService
     private readonly ConfigStore _configStore;
     private readonly IOptionsMonitor<AgentOptions> _options;
     private readonly AgentHealthCollector _healthCollector;
+    private readonly IEndpointPlatform _platform;
 
     public Worker(
         ILogger<Worker> logger,
         ManagerApiClient api,
         ConfigStore configStore,
         AgentHealthCollector healthCollector,
-        IOptionsMonitor<AgentOptions> options)
+        IOptionsMonitor<AgentOptions> options,
+        IEndpointPlatform? platform = null)
     {
+        _platform = platform ?? new WindowsEndpointPlatform();
         _logger = logger;
         _api = api;
         _configStore = configStore;
@@ -41,6 +44,10 @@ public class Worker : BackgroundService
 // ExecuteRestartAgent for where the marker gets written.
 private async Task CheckForUnexpectedRestartAsync(string apiToken, CancellationToken ct)
 {
+    // Windows Service Recovery only: under systemd a restart is an ordinary,
+    // journalled operation of root and says nothing about tampering.
+    if (!OperatingSystem.IsWindows()) return;
+
     var markerPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "EndpointDLP", "expected-restart.marker");
@@ -95,6 +102,12 @@ private static string AuthorizedStopMarkerPath => Path.Combine(
 
 public override async Task StopAsync(CancellationToken cancellationToken)
 {
+    if (!OperatingSystem.IsWindows())
+    {
+        await base.StopAsync(cancellationToken); // systemd: SIGTERM is a normal, clean stop
+        return;
+    }
+
     if (File.Exists(AuthorizedStopMarkerPath))
     {
         try { File.Delete(AuthorizedStopMarkerPath); } catch { /* best-effort */ }
@@ -202,13 +215,21 @@ public override async Task StopAsync(CancellationToken cancellationToken)
         // (e.g. a 401 mid-run) instead of minting a new one every time.
         var deviceGuid = _configStore.Load()?.DeviceGuid ?? Guid.NewGuid().ToString();
 
+        var platform = _platform.Report();
         var request = new RegisterRequest(
             Hostname: Environment.MachineName,
             OsVersion: RuntimeInformation.OSDescription,
             AgentVersion: AgentVersion,
             DeviceGuid: deviceGuid,
             LoggedInUser: LoggedInUserResolver.GetActiveConsoleUser(),
-            EnrollmentCode: _options.CurrentValue.EnrollmentCode);
+            EnrollmentCode: _options.CurrentValue.EnrollmentCode)
+        {
+            Platform = platform.Platform,
+            OsName = platform.OsName,
+            Architecture = platform.Architecture,
+            KernelVersion = platform.KernelVersion,
+            Capabilities = platform.Capabilities,
+        };
 
         var response = await _api.RegisterAsync(request, ct);
 
@@ -222,6 +243,7 @@ public override async Task StopAsync(CancellationToken cancellationToken)
     private HeartbeatRequest BuildHeartbeatRequest()
     {
         var health = _healthCollector.Collect();
+        var platform = _platform.Report();
         return new HeartbeatRequest(
             Hostname: Environment.MachineName,
             OsVersion: RuntimeInformation.OSDescription,
@@ -230,7 +252,14 @@ public override async Task StopAsync(CancellationToken cancellationToken)
             CpuUsagePercent: health.CpuUsagePercent,
             RamUsagePercent: health.RamUsagePercent,
             DiskUsagePercent: health.DiskUsagePercent,
-            UptimeSeconds: health.UptimeSeconds); 
+            UptimeSeconds: health.UptimeSeconds)
+        {
+            Platform = platform.Platform,
+            OsName = platform.OsName,
+            Architecture = platform.Architecture,
+            KernelVersion = platform.KernelVersion,
+            Capabilities = platform.Capabilities,
+        };
     }
 
     private static async Task<TimeSpan> DelayWithBackoff(TimeSpan backoff, CancellationToken ct)

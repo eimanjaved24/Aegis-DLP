@@ -83,17 +83,17 @@ function validateUserActivityEventItem(e, index, now = Date.now()) {
   if (isServiceSid(e.user_sid)) return `${at}.user_sid is a service or system account, not a person`;
   if (!oneOf(e.account_scope, ['local', 'domain', 'unknown'])) return `${at}.account_scope is not known`;
   if (!oneOf(e.session_kind, ['console', 'remote', 'unknown'])) return `${at}.session_kind is not known`;
-  if (!oneOf(e.source, ['scm', 'wts_reconcile', 'helper', 'agent'])) return `${at}.source is not known`;
+  if (!oneOf(e.source, ['scm', 'wts_reconcile', 'helper', 'agent', 'logind', 'logind_reconcile'])) return `${at}.source is not known`;
   if (!oneOf(e.confidence, ['confirmed', 'inferred'])) return `${at}.confidence is not known`;
 
   // Source / confidence rules (also enforced by the table).
-  if (SCM_TYPES.has(e.event_type) && (e.source !== 'scm' || e.confidence !== 'confirmed')) {
-    return `${at}: ${e.event_type} is reported by the Service Control Manager and is always confirmed`;
+  if (SCM_TYPES.has(e.event_type) && (!['scm', 'logind'].includes(e.source) || e.confidence !== 'confirmed')) {
+    return `${at}: ${e.event_type} is reported by the Service Control Manager (or systemd-logind) and is always confirmed`;
   }
-  if (e.event_type === 'session.observed' && (e.confidence !== 'inferred' || !['wts_reconcile', 'agent'].includes(e.source))) {
+  if (e.event_type === 'session.observed' && (e.confidence !== 'inferred' || !['wts_reconcile', 'logind_reconcile', 'agent'].includes(e.source))) {
     return `${at}: session.observed is always inferred (the start of the session was not seen)`;
   }
-  if (e.event_type === 'session.end_unobserved' && (e.confidence !== 'inferred' || !['wts_reconcile', 'agent'].includes(e.source))) {
+  if (e.event_type === 'session.end_unobserved' && (e.confidence !== 'inferred' || !['wts_reconcile', 'logind_reconcile', 'agent'].includes(e.source))) {
     return `${at}: session.end_unobserved is always inferred`;
   }
   if ((ACTIVITY_TYPES.includes(e.event_type) || APP_TYPES.includes(e.event_type)) && e.source !== 'helper') {

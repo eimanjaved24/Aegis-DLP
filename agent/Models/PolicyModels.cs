@@ -189,7 +189,18 @@ public record PolicyResponse(
 
 public record PolicyAckRequest(
     [property: JsonPropertyName("policy_ids")] List<string> PolicyIds,
-    [property: JsonPropertyName("resolved_hash")] string ResolvedHash);
+    [property: JsonPropertyName("resolved_hash")] string ResolvedHash)
+{
+    // Effective, enabled policies this platform cannot carry out. They are
+    // never in PolicyIds. Omitted by agents that support every type.
+    [JsonPropertyName("unsupported_policies"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<UnsupportedPolicyItem>? UnsupportedPolicies { get; init; }
+}
+
+public record UnsupportedPolicyItem(
+    [property: JsonPropertyName("policy_id")] string PolicyId,
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("reason")] string Reason);
 
 public record PolicyAckResponse(
     [property: JsonPropertyName("ok")] bool Ok,

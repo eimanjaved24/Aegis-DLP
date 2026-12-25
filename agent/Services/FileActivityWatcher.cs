@@ -56,6 +56,23 @@ namespace EndpointDlp.Agent.Services;
 // account or process performed a change, so activity by a service, a
 // scheduled task, or a remote session is still attributed to the console
 // user (or null if nobody is logged in).
+// Where the watched folders and their notifications come from on another
+// platform (Linux: logind users + inotify). Not registered on Windows, where
+// this class keeps using FileSystemWatcher and the registry as below.
+public sealed record FileWatchRoot(string Path, string LocationType, string? UserName);
+
+public interface IFileWatchHandle : IDisposable
+{
+    bool Healthy { get; } // false: the watch is gone; it is set up again on the next tick
+}
+
+public interface IFileActivityPlatform
+{
+    IReadOnlyList<FileWatchRoot> CurrentRoots();
+    // onEvent: create | modify | delete. Null when the root cannot be watched.
+    IFileWatchHandle? Watch(FileWatchRoot root, Action<FileSystemEventArgs, string> onEvent, Action<RenamedEventArgs> onRenamed);
+}
+
 [SupportedOSPlatform("windows")]
 public class FileActivityWatcher : BackgroundService
 {
@@ -238,8 +255,10 @@ public class FileActivityWatcher : BackgroundService
         // Optional so test harnesses that don't exercise classification can
         // omit it; the service always registers one (Program.cs). Null = no
         // classification summaries are recorded.
-        FileClassificationQueue? classificationQueue = null)
+        FileClassificationQueue? classificationQueue = null,
+        IFileActivityPlatform? platform = null)
     {
+        _platform = platform;
         _logger = logger;
         _api = api;
         _configStore = configStore;
@@ -345,9 +364,16 @@ public class FileActivityWatcher : BackgroundService
         {
             try
             {
-                ReconcileUserScopedWatchers();
-                ReconcileUsbWatchers();
-                PublishWatchedRoots();
+                if (_platform is not null)
+                {
+                    ReconcilePlatformWatchers(_platform);
+                }
+                else
+                {
+                    ReconcileUserScopedWatchers();
+                    ReconcileUsbWatchers();
+                    PublishWatchedRoots();
+                }
                 CleanupPiiDedupeCache();
                 await MaybeFlushAsync(stoppingToken);
                 await MaybeFlushPiiScanAsync(stoppingToken);
@@ -376,6 +402,31 @@ public class FileActivityWatcher : BackgroundService
 
         TeardownAll();
         _logger.LogInformation("File activity monitoring stopping. Any events still queued locally will resume flushing on next start.");
+    }
+
+    private readonly IFileActivityPlatform? _platform;
+    private readonly Dictionary<FileWatchRoot, IFileWatchHandle> _platformWatchers = new();
+
+    internal void ReconcilePlatformWatchers(IFileActivityPlatform platform)
+    {
+        var wanted = platform.CurrentRoots();
+        foreach (var (root, handle) in _platformWatchers.ToList())
+        {
+            if (handle.Healthy && wanted.Contains(root)) continue;
+            _logger.LogInformation("Stopping file activity monitoring of {LocationType} at {Path}.", root.LocationType, root.Path);
+            handle.Dispose();
+            _platformWatchers.Remove(root);
+        }
+        foreach (var root in wanted.Where(r => !_platformWatchers.ContainsKey(r)))
+        {
+            var handle = platform.Watch(root,
+                (e, type) => OnFsEvent(e, type, root.LocationType, root.UserName),
+                e => OnRenamed(e, root.LocationType, root.UserName));
+            if (handle is null) continue; // the platform logged why; retried next tick
+            _platformWatchers[root] = handle;
+            _logger.LogInformation("Watching {LocationType} at {Path}.", root.LocationType, root.Path);
+        }
+        _watchedRoots = _platformWatchers.Keys.Select(r => new WatchedRoot(r.Path, r.LocationType)).Distinct().ToList();
     }
 
     // Desktop/Downloads/Documents and mapped network drives are only ever
@@ -1367,6 +1418,12 @@ public class FileActivityWatcher : BackgroundService
             watcher.Dispose();
         }
         _usbWatchers.Clear();
+
+        foreach (var handle in _platformWatchers.Values)
+        {
+            handle.Dispose();
+        }
+        _platformWatchers.Clear();
 
         // Any scan still debouncing when the service stops is simply
         // dropped -- there's no queued item to lose (the scan itself

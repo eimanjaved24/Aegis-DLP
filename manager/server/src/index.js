@@ -50,6 +50,7 @@ const { startNetworkUebaJob } = require('./lib/network/networkUeba');
 const { refreshDueBaselines } = require('./lib/ueba/baseline/scheduler');
 const { pruneLiveness } = require('./lib/ueba/liveness');
 const { loadConfig: loadBaselineConfig } = require('./lib/ueba/baseline/config');
+const { trustProxySetting } = require('./lib/ip');
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -58,9 +59,8 @@ const allowedOrigins = (process.env.FRONTEND_ORIGIN || '')
   .map((s) => s.trim())
   .filter(Boolean);
 
-// Behind a reverse proxy (nginx/Caddy/etc. terminating TLS) in production,
-// this makes req.ip reflect X-Forwarded-For instead of the proxy's address.
-app.set('trust proxy', true);
+// Which proxies may name the client in X-Forwarded-For (see lib/ip.js).
+app.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
 
 app.use(helmet());
 app.use(
@@ -118,7 +118,9 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'internal error' });
 });
 
-app.listen(PORT, () => {
+// HOST (optional): the address to listen on, e.g. 127.0.0.1 behind a reverse
+// proxy. Unset = every interface, as before.
+app.listen(...(process.env.HOST ? [PORT, process.env.HOST] : [PORT]), () => {
   console.log(`Endpoint DLP manager API listening on port ${PORT}`);
   startOfflineSweeper();
   startNotifier();

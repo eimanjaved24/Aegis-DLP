@@ -2,6 +2,10 @@
 
 State of the repository at `e22e198` (main), before the integration.
 
+> Re-checked on 2026-12-22 at `37c5d23`, after the risk-engine merge. The integration described in
+> `WEBCAM_INTEGRATION_ARCHITECTURE.md` is committed (`fb03c59`) and still wired up. Two console defects were found
+> and fixed: the Live Map drew webcam and screenshot incidents as **USB**, and the Charts radar left both out.
+
 ## What exists and works
 
 | Component | Location | State |
